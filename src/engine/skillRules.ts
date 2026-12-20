@@ -156,7 +156,7 @@ export const SKILLS: Record<SkillId, SkillDef> = {
     uses: null,
     tagline: '无限制 · 主动',
     description:
-      '以自己为中心的 3×3 范围内所有存活玩家被拉入 2×2 死斗，自己固定先手；若范围内只有自己，则自己扣 0.5 点血量（无敌可挡）。死斗中只能使用普通操作。',
+      '以自己为中心的 3×3 范围内所有存活玩家被拉入 2×2 死斗，自己固定先手；若范围内只有自己，则自己扣 0.5 点血量（无敌可挡）。死斗中只能使用「了」「走 2 步」或普通攻击（搜区和查行列不可用）。',
   },
   returnSpear: {
     id: 'returnSpear',
@@ -214,7 +214,7 @@ export function validateActiveSkill(
 ): string | null {
   if (!player.alive) return '已死亡的玩家不能行动。';
   if (state.phase === 'duel' || player.inDuel) {
-    return '死斗中所有技能不可用（包括被动与触发技能），只能使用普通操作。';
+    return '死斗中所有技能不可用（包括被动与触发技能），只能使用「了」「走 2 步」或普通攻击。';
   }
   if (state.phase !== 'normal') return '当前阶段不能使用技能。';
   if (player.skillId !== skillId) {

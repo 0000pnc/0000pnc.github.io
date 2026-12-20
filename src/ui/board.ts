@@ -208,7 +208,7 @@ export function renderTurnBoard(
     colorVars(seatIndex),
     size === DUEL_SIZE
       ? '2×2 死斗棋盘，仅显示你的位置与合法目标格'
-      : '6×6 暗棋盘，仅显示你的位置与合法目标格',
+      : '6×6 雾中棋盘，仅显示你的位置与合法目标格',
   );
 }
 

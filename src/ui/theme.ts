@@ -11,12 +11,12 @@ export type PlayerColor = {
 };
 
 export const PLAYER_COLORS: PlayerColor[] = [
-  { name: '鎏金', main: '#f5b942', soft: 'rgba(245, 185, 66, 0.16)', ink: '#1d1403', glow: 'rgba(245, 185, 66, 0.42)' },
-  { name: '青碧', main: '#3dd6c6', soft: 'rgba(61, 214, 198, 0.15)', ink: '#03201d', glow: 'rgba(61, 214, 198, 0.38)' },
-  { name: '珊瑚', main: '#ff7d7d', soft: 'rgba(255, 125, 125, 0.15)', ink: '#2a0707', glow: 'rgba(255, 125, 125, 0.36)' },
-  { name: '藤紫', main: '#b89bff', soft: 'rgba(184, 155, 255, 0.16)', ink: '#170b33', glow: 'rgba(184, 155, 255, 0.38)' },
-  { name: '嫩芽', main: '#b2e35f', soft: 'rgba(178, 227, 95, 0.15)', ink: '#142004', glow: 'rgba(178, 227, 95, 0.34)' },
-  { name: '天蓝', main: '#77bcff', soft: 'rgba(119, 188, 255, 0.16)', ink: '#061b33', glow: 'rgba(119, 188, 255, 0.38)' },
+  { name: '灯金', main: '#f2c879', soft: 'rgba(242, 200, 121, 0.16)', ink: '#231703', glow: 'rgba(242, 200, 121, 0.44)' },
+  { name: '雾青', main: '#5fd6c4', soft: 'rgba(95, 214, 196, 0.15)', ink: '#03221e', glow: 'rgba(95, 214, 196, 0.4)' },
+  { name: '丹砂', main: '#ff9188', soft: 'rgba(255, 145, 136, 0.15)', ink: '#2c0a08', glow: 'rgba(255, 145, 136, 0.38)' },
+  { name: '暮紫', main: '#b9a4ff', soft: 'rgba(185, 164, 255, 0.16)', ink: '#180d35', glow: 'rgba(185, 164, 255, 0.4)' },
+  { name: '松绿', main: '#b8e07a', soft: 'rgba(184, 224, 122, 0.15)', ink: '#162205', glow: 'rgba(184, 224, 122, 0.36)' },
+  { name: '霜蓝', main: '#8cc9ff', soft: 'rgba(140, 201, 255, 0.16)', ink: '#082038', glow: 'rgba(140, 201, 255, 0.4)' },
 ];
 
 export function colorForSeat(seatIndex: number): PlayerColor {

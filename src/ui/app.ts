@@ -31,8 +31,10 @@ import {
 import type { HandoffPurpose, Selection, SetupEntry, UiState } from './types';
 import { initialOf } from './theme';
 import {
+  isSinglePlayerGame,
   renderAiView,
   renderHandoffView,
+  renderNotice,
   renderPickView,
   renderRefereeModal,
   renderResultView,
@@ -55,6 +57,9 @@ const DEFAULT_CONTROLLERS: PlayerController[] = ['human', 'ai', 'human', 'human'
 /** AI 自动选位/行动的展示延迟（毫秒），让玩家能看清公开日志的推进。 */
 const AI_PICK_DELAY_MS = 520;
 const AI_TURN_DELAY_MS = 720;
+/** 单人模式「AI 已全部行动完毕」提示条的展示时长（毫秒）。 */
+const NOTICE_DURATION_MS = 3000;
+const SINGLE_PLAYER_NOTICE = 'AI 已全部行动完毕';
 
 let root: HTMLElement;
 let game: GameState | null = null;
@@ -62,6 +67,7 @@ let lastConfig: GameConfig | null = null;
 let ui: UiState = createInitialUiState();
 let aiTimer: number | null = null;
 let aiRunId = 0;
+let noticeTimer: number | null = null;
 
 function createDefaultEntries(): SetupEntry[] {
   return DEFAULT_SKILLS.map((skillId, index) => ({
@@ -80,6 +86,7 @@ function createInitialUiState(): UiState {
     },
     handoff: null,
     ai: null,
+    notice: null,
     pickCoord: null,
     selection: null,
     boardTarget: null,
@@ -113,6 +120,26 @@ function scrollPageToTop(): void {
   window.scrollTo(0, 0);
 }
 
+function clearNotice(): void {
+  if (noticeTimer !== null) {
+    window.clearTimeout(noticeTimer);
+    noticeTimer = null;
+  }
+  ui.notice = null;
+}
+
+/** 显示单人模式的短暂提示条，并安排自动消失（不遮挡棋盘，也不需要玩家点击确认）。 */
+function showNotice(text: string): void {
+  clearNotice();
+  ui.notice = text;
+  noticeTimer = window.setTimeout(() => {
+    noticeTimer = null;
+    if (!ui.notice) return;
+    ui.notice = null;
+    if (ui.screen === 'pick' || ui.screen === 'turn') render();
+  }, NOTICE_DURATION_MS);
+}
+
 /** 取消尚未触发的 AI 计时器与遮罩，并使旧的异步回调失效。 */
 function clearAiPending(): void {
   aiRunId += 1;
@@ -121,6 +148,7 @@ function clearAiPending(): void {
     aiTimer = null;
   }
   ui.ai = null;
+  clearNotice();
 }
 
 function gotoHandoff(playerId: string, purpose: HandoffPurpose): void {
@@ -131,6 +159,29 @@ function gotoHandoff(playerId: string, purpose: HandoffPurpose): void {
   ui.handoff = { playerId, purpose };
   ui.screen = 'handoff';
   // 交接屏是 fixed 覆盖层；顺手把底层页面滚回顶部，下一位玩家进入回合时不会被留在页面中间。
+  scrollPageToTop();
+  render();
+}
+
+/**
+ * 轮到人类玩家选位/行动时的导航：
+ * - 单人模式（全场只有一名人类玩家，其余都是 AI）：不需要把设备交给别人，也不隐藏棋盘，
+ *   直接进入选位/回合页；如果刚才是 AI 在连续行动，只在页面顶部短暂提示「AI 已全部行动完毕」。
+ * - 多人热座：保持原有的全屏隐私交接屏。
+ */
+function gotoHumanStep(playerId: string, purpose: HandoffPurpose, fromAi: boolean): void {
+  if (!game) return;
+  if (!isSinglePlayerGame(game)) {
+    gotoHandoff(playerId, purpose);
+    return;
+  }
+  clearAiPending();
+  resetTurnUi();
+  ui.refereeOpen = false;
+  ui.pickCoord = null;
+  ui.handoff = null;
+  ui.screen = purpose === 'pick' ? 'pick' : 'turn';
+  if (fromAi) showNotice(SINGLE_PLAYER_NOTICE);
   scrollPageToTop();
   render();
 }
@@ -254,17 +305,18 @@ function executeAiStep(): void {
     return;
   }
 
-  proceedAfterStateChange();
+  proceedAfterStateChange(true);
 }
 
 /**
  * 任何「选位完成」或「行动结算完成」后的统一导航：
  * - 对局结束 → 结算页；
- * - 仍有玩家等待选位（主棋盘或死斗 2×2）→ 下一位选位者（AI 走自动遮罩，人类走隐私交接）；
- * - 否则（主回合或死斗回合）→ 当前行动者（AI 自动行动，人类走隐私交接）。
- * 眩晕的额外回合会让当前行动者仍是同一人；若该玩家是 AI 会自动继续，否则再次进入该玩家的隐私交接。
+ * - 仍有玩家等待选位（主棋盘或死斗 2×2）→ 下一位选位者（AI 走自动遮罩，人类走隐私交接/单人直接进入）；
+ * - 否则（主回合或死斗回合）→ 当前行动者（AI 自动行动，人类走隐私交接/单人直接进入）。
+ * 眩晕的额外回合会让当前行动者仍是同一人；若该玩家是 AI 会自动继续，否则回到该玩家的选位/回合页。
+ * @param fromAi 上一步是否由 AI 完成（用于单人模式在回到人类时显示「AI 已全部行动完毕」提示）。
  */
-function proceedAfterStateChange(): void {
+function proceedAfterStateChange(fromAi = false): void {
   if (!game) return;
   if (game.phase === 'gameOver') {
     showResultScreen();
@@ -274,17 +326,18 @@ function proceedAfterStateChange(): void {
   const picker = getCurrentPicker(game);
   if (picker) {
     if (picker.isAi) startAiStep(picker.id, 'pick');
-    else gotoHandoff(picker.id, 'pick');
+    else gotoHumanStep(picker.id, 'pick', fromAi);
     return;
   }
 
   const actor = getCurrentPlayer(game);
   if (actor.isAi) startAiStep(actor.id, 'turn');
-  else gotoHandoff(actor.id, 'turn');
+  else gotoHumanStep(actor.id, 'turn', fromAi);
 }
 
 function afterAction(): void {
   if (!game) return;
+  clearNotice();
 
   // 人类玩家的补刀待结算：同一玩家继续操作，不进行隐私交接。
   if (game.pendingFinisher && game.phase === 'normal') {
@@ -436,6 +489,7 @@ function handleClick(event: MouseEvent): void {
 
     case 'begin-handoff': {
       if (!game || ui.screen !== 'handoff' || !ui.handoff) return;
+      clearNotice();
       ui.screen = ui.handoff.purpose === 'pick' ? 'pick' : 'turn';
       ui.pickCoord = null;
       resetTurnUi();
@@ -484,12 +538,10 @@ function handleClick(event: MouseEvent): void {
           type: 'le',
           footStrengthTwo: inDuel ? false : canUseFootStrengthTwo(actor),
         };
-      } else if (
-        op === 'walkTwo' ||
-        op === 'searchArea' ||
-        op === 'inspectLine' ||
-        op === 'normalAttack'
-      ) {
+      } else if (op === 'searchArea' || op === 'inspectLine') {
+        if (inDuel) return; // 规则更新：死斗中不能进行搜区和查行列（按钮也不会渲染）。
+        ui.selection = { type: op };
+      } else if (op === 'walkTwo' || op === 'normalAttack') {
         ui.selection = { type: op };
       } else if (op === 'skill') {
         if (inDuel) return; // 死斗中技能按钮不渲染，这里再做一次防护。
@@ -795,11 +847,14 @@ function renderAppShell(): string {
   }
 
   const modal = game && ui.refereeOpen ? renderRefereeModal(game, ui) : '';
+  const notice =
+    ui.screen === 'pick' || ui.screen === 'turn' ? renderNotice(ui) : '';
   return `
     <div class="app-shell">
       ${renderTopbar(game, ui)}
       <main class="main">${body}</main>
     </div>
+    ${notice}
     ${modal}
   `;
 }

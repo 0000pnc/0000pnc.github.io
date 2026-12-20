@@ -218,7 +218,7 @@ describe('死斗选位（2×2）', () => {
 // ---------------------------------------------------------------------------
 
 describe('死斗内的战斗与信息规则', () => {
-  it('死斗中技能不可用；隐秘失效；搜区/查行列按 2×2 公开；死亡永久；存活者回到主棋盘原位置', () => {
+  it('死斗中技能与搜区/查行列均不可用；死亡永久；存活者回到主棋盘原位置', () => {
     const state = started([
       { skillId: 'domain', at: '3c' }, // p1 发动者
       { skillId: 'bow', at: '3d' }, // p2
@@ -235,15 +235,20 @@ describe('死斗内的战斗与信息规则', () => {
     expect(domainAgain.ok).toBe(false);
     if (!domainAgain.ok) expect(domainAgain.error).toContain('死斗中所有技能不可用');
 
-    // 死斗中不能指定场外玩家（p4）为搜区/查行列目标。
-    const outsideTarget = attempt(state, { type: 'searchArea', targetId: 'p4' });
-    expect(outsideTarget.ok).toBe(false);
-    if (!outsideTarget.ok) expect(outsideTarget.error).toContain('同一场死斗');
+    // 规则更新：死斗中不能进行搜区和查行列；非法尝试不消耗回合、不写公开日志。
+    const logCountBefore = state.publicLog.length;
+    const searchAttempt = attempt(state, { type: 'searchArea', targetId: 'p2' });
+    expect(searchAttempt.ok).toBe(false);
+    if (!searchAttempt.ok) expect(searchAttempt.error).toBe('死斗中不能进行「搜区」。');
+    const inspectAttempt = attempt(state, { type: 'inspectLine', targetId: 'p2', lineType: 'row' });
+    expect(inspectAttempt.ok).toBe(false);
+    if (!inspectAttempt.ok) expect(inspectAttempt.error).toBe('死斗中不能进行「查行列」。');
+    expect(state.publicLog.length).toBe(logCountBefore);
     expect(current(state)).toBe('p1');
 
-    // p1 搜区 p2：1b 在 2×2 中属于右上。
-    must(state, { type: 'searchArea', targetId: 'p2' });
-    expect(lastPublic(state)).toBe('玩家1 对 玩家2 执行「搜区」：玩家2 位于「右上」分区。');
+    // p1 走 2 步折返回 1a 空过一回合（公开出发位置 1a）。
+    must(state, { type: 'walkTwo', to: c('1a') });
+    expect(lastPublic(state)).toBe('玩家1 执行了普通操作「走 2 步」，出发位置为 1a。');
     expect(current(state)).toBe('p2');
 
     // p2 拥有弓箭，但死斗中主动技能不可用；非法尝试不消耗回合与次数。
@@ -251,41 +256,38 @@ describe('死斗内的战斗与信息规则', () => {
     expect(bowAttempt.ok).toBe(false);
     if (!bowAttempt.ok) expect(bowAttempt.error).toContain('死斗中所有技能不可用');
     expect(p(state, 'p2').skillUsesLeft).toBe(1);
+
+    // 即使目标不是隐秘玩家、或目标是同一场死斗的参与者，搜区/查行列在死斗中同样被拒绝。
+    const searchAlive = attempt(state, { type: 'searchArea', targetId: 'p3' });
+    expect(searchAlive.ok).toBe(false);
+    if (!searchAlive.ok) expect(searchAlive.error).toBe('死斗中不能进行「搜区」。');
+    const inspectAlive = attempt(state, { type: 'inspectLine', targetId: 'p3', lineType: 'col' });
+    expect(inspectAlive.ok).toBe(false);
+    if (!inspectAlive.ok) expect(inspectAlive.error).toBe('死斗中不能进行「查行列」。');
+    // 场外玩家也不可以成为目标（同样直接按死斗规则拒绝）。
+    const outsideTarget = attempt(state, { type: 'searchArea', targetId: 'p4' });
+    expect(outsideTarget.ok).toBe(false);
+    if (!outsideTarget.ok) expect(outsideTarget.error).toBe('死斗中不能进行「搜区」。');
     expect(current(state)).toBe('p2');
 
-    // 隐秘在死斗中失效：p2 可以搜区 p3（2a 在 2×2 中属于左下）。
-    must(state, { type: 'searchArea', targetId: 'p3' });
-    expect(lastPublic(state)).toBe('玩家2 对 玩家3 执行「搜区」：玩家3 位于「左下」分区。');
-    expect(current(state)).toBe('p3');
-
-    // p3 虽拥有隐秘，仍可正常查行列；2×2 中 p2 在 1b → 第 1 行；p3 在 2a → 同时公开自己所在列 a 列。
-    must(state, { type: 'inspectLine', targetId: 'p2', lineType: 'row' });
-    expect(lastPublic(state)).toBe(
-      '玩家3 对 玩家2 执行「查行列」，询问所在行：玩家2 位于第 1 行；玩家3 公开自己所在列为 a 列。',
-    );
-    expect(current(state)).toBe('p1');
-
-    // p1 查行列 p3 的列：2a → a 列；p1 在 1a → 同时公开自己所在行第 1 行。
-    must(state, { type: 'inspectLine', targetId: 'p3', lineType: 'col' });
-    expect(lastPublic(state)).toBe(
-      '玩家1 对 玩家3 执行「查行列」，询问所在列：玩家3 位于 a 列；玩家1 公开自己所在行为第 1 行。',
-    );
-    expect(current(state)).toBe('p2');
-    // 死斗 2×2 的公开事件同样让观察者按新规则更新：p2 现在知道 p1 在第 1 行。
-    const observer = buildObservation(state, 'p2');
-    expect(keySet(observer.beliefs.p1.candidates!)).toEqual(keySet([c('1a'), c('1b')]));
-    expect(observer.beliefs.p1.exact).toBe(false);
-    // p3 的位置此前已被 p2 搜区精确定位在 2a；查列 a 与之一致，仍为确切位置。
-    expect(observer.beliefs.p3).toEqual({ candidates: [{ row: 2, col: 0 }], exact: true });
-
-    // p2 走 2 步：2×2 内折返回 1b；公开出发位置 1b，不公开落点（同为 1b）。
+    // p2 走 2 步折返回 1b；公开出发位置 1b，不公开落点（同为 1b）。
     must(state, { type: 'walkTwo', to: c('1b') });
     expect(lastPublic(state)).toBe('玩家2 执行了普通操作「走 2 步」，出发位置为 1b。');
     expect(current(state)).toBe('p3');
+    // 观察者只能通过公开的出发位置推导：1b 走 2 步的可能落点为 1b 或对角 2a。
+    const observerAfterP2 = buildObservation(state, 'p1');
+    expect(observerAfterP2.beliefs.p2.exact).toBe(false);
+    expect(keySet(observerAfterP2.beliefs.p2.candidates!)).toEqual(keySet([c('1b'), c('2a')]));
 
-    // p3 搜区 p1（1a 左上）后轮到 p1。
-    must(state, { type: 'searchArea', targetId: 'p1' });
-    expect(lastPublic(state)).toBe('玩家3 对 玩家1 执行「搜区」：玩家1 位于「左上」分区。');
+    // p3 拥有隐秘但死斗中同样不能搜区/查行列；只能走 2 步折返回 2a。
+    const p3Search = attempt(state, { type: 'searchArea', targetId: 'p2' });
+    expect(p3Search.ok).toBe(false);
+    if (!p3Search.ok) expect(p3Search.error).toBe('死斗中不能进行「搜区」。');
+    const p3Inspect = attempt(state, { type: 'inspectLine', targetId: 'p2', lineType: 'row' });
+    expect(p3Inspect.ok).toBe(false);
+    if (!p3Inspect.ok) expect(p3Inspect.error).toBe('死斗中不能进行「查行列」。');
+    must(state, { type: 'walkTwo', to: c('2a') });
+    expect(lastPublic(state)).toBe('玩家3 执行了普通操作「走 2 步」，出发位置为 2a。');
     expect(current(state)).toBe('p1');
 
     // p1 普通攻击相邻的 1b：击杀 p2；p2 永久淘汰，死斗继续，跳过 p2 轮到 p3。
@@ -337,8 +339,8 @@ describe('死斗内的战斗与信息规则', () => {
     must(state, { type: 'domain' }, FIXED_RNG); // 死斗顺序 p1,p2,p3
     pickDuelPositions(state, { p1: '1a', p2: '1b', p3: '2b' });
 
-    // p1 搜区空过。
-    must(state, { type: 'searchArea', targetId: 'p2' });
+    // p1 走 2 步折返回 1a 空过（死斗中不能搜区/查行列）。
+    must(state, { type: 'walkTwo', to: c('1a') });
     expect(current(state)).toBe('p2');
 
     // p2 拥有足力健，但死斗中被动失效：不能以「了」走 2 格。

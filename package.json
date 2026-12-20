@@ -1,9 +1,9 @@
 {
-  "name": "anqi-board-game",
+  "name": "wuli-chess",
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "《暗棋棋盘》本地热座网页版 · 隐藏信息棋盘游戏",
+  "description": "《雾里棋》本地热座网页版 · 雾中落子的隐藏信息棋盘游戏",
   "engines": {
     "node": "^22.12.0 || ^24.0.0 || >=26.0.0"
   },

@@ -438,11 +438,8 @@ function candidatesForNormalAttack(
   return candidates;
 }
 
-function candidatesForInfo(
-  obs: Observation,
-  opponents: PublicPlayerView[],
-  inDuel: boolean,
-): ScoredAction[] {
+/** 主棋盘上的信息行动（搜区 / 查行列）；死斗中不能进行搜区和查行列，因此不在死斗评估。 */
+function candidatesForInfo(obs: Observation, opponents: PublicPlayerView[]): ScoredAction[] {
   const candidates: ScoredAction[] = [];
 
   const bowThreat = opponents.some((other) => other.alive && other.skillId === 'bow');
@@ -453,25 +450,20 @@ function candidatesForInfo(
 
     const searchGain = informationGain(obs, opponent, 'search');
     if (searchGain > 0.04) {
-      // 2×2 中四分区与格子一一对应，搜区能直接确定位置，权重更高。
-      const score = inDuel
-        ? 1.8 + 5.2 * Math.pow(searchGain, 1.2)
-        : 1.2 + 3.4 * Math.pow(searchGain, 1.25);
+      const score = 1.2 + 3.4 * Math.pow(searchGain, 1.25);
       addCandidate(candidates, { type: 'searchArea', targetId: opponent.id }, score);
     }
 
     for (const lineType of ['row', 'col'] as const) {
       const gain = informationGain(obs, opponent, lineType);
       if (gain <= 0.04) continue;
-      const base = inDuel
-        ? 1.0 + 2.9 * Math.pow(gain, 1.2)
-        : 1.2 + 3.2 * Math.pow(gain, 1.25);
+      const base = 1.2 + 3.2 * Math.pow(gain, 1.25);
       // 规则更新后的自我暴露成本：问目标所在行会公开自己所在列，问列会公开自己所在行，搜区不暴露自己。
       // 用乘法折扣（而不是固定减分）：信息量相当时优先搜区；残血或被弓箭手狙击时风险更高；
       // 同时保证信息行动仍优先于盲目攻击与移动，让 AI 能持续缩小范围直至锁定目标。
       const exposure = Math.min(
         0.35,
-        (inDuel ? 0.2 : 0.15) + (obs.self.hp <= 0.5 ? 0.05 : 0) + (bowThreat ? 0.05 : 0),
+        0.15 + (obs.self.hp <= 0.5 ? 0.05 : 0) + (bowThreat ? 0.05 : 0),
       );
       const score = base * (1 - exposure);
       if (score > 0) {
@@ -769,20 +761,20 @@ function chooseMainAction(obs: Observation, rng: Rng): GameAction {
     ...candidatesForLe(obs, opponents),
     ...candidatesForWalkTwo(obs, opponents),
     ...candidatesForSprint(obs, opponents),
-    ...candidatesForInfo(obs, opponents, false),
+    ...candidatesForInfo(obs, opponents),
     ...candidatesForFlashlight(obs, opponents),
     ...candidatesForSkills(obs, opponents),
   ];
   return pickBest(candidates, rng);
 }
 
+/** 死斗中只能使用普通操作 1「了」、2「走 2 步」、4「普通攻击」；不能进行搜区和查行列。 */
 function chooseDuelAction(obs: Observation, rng: Rng): GameAction {
   const opponents = aliveOpponents(obs);
   const candidates: ScoredAction[] = [
     ...candidatesForNormalAttack(obs, opponents),
     ...candidatesForLe(obs, opponents),
     ...candidatesForWalkTwo(obs, opponents),
-    ...candidatesForInfo(obs, opponents, true),
   ];
   return pickBest(candidates, rng);
 }

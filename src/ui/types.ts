@@ -50,6 +50,8 @@ export type UiState = {
   handoff: HandoffState | null;
   /** AI 正在思考/选位的自动流程（全屏遮罩，不显示任何私密信息）。 */
   ai: AiStep | null;
+  /** 单人模式的短暂提示（例如「AI 已全部行动完毕」）；只显示在选位/回合页顶部，不遮挡棋盘。 */
+  notice: string | null;
   pickCoord: Coord | null;
   selection: Selection | null;
   /** 移动、普通攻击、金刀、弓箭、诅咒、疾跑的棋盘目标格。 */

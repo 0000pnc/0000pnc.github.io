@@ -54,6 +54,51 @@ import {
 // 通用片段
 // ---------------------------------------------------------------------------
 
+/** 品牌徽记「雾里棋」：雾中棋盘、流动雾线与一点暖灯。 */
+function brandSigil(): string {
+  return `
+    <span class="brand-mark" aria-hidden="true">
+      <svg class="brand-sigil" viewBox="0 0 44 44" focusable="false">
+        <defs>
+          <linearGradient id="wuliMist" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#e6fff8" />
+            <stop offset="1" stop-color="#5fd6c4" />
+          </linearGradient>
+          <radialGradient id="wuliLamp" cx="0.38" cy="0.32" r="0.8">
+            <stop offset="0" stop-color="#fff4d6" />
+            <stop offset="0.55" stop-color="#f2c879" />
+            <stop offset="1" stop-color="#c48a3c" />
+          </radialGradient>
+        </defs>
+        <rect x="1.5" y="1.5" width="41" height="41" rx="12.5" fill="#0a2429" stroke="rgba(159,216,207,.34)" stroke-width="1" />
+        <g stroke="rgba(159,216,207,.26)" stroke-width="1" stroke-linecap="round" opacity=".8">
+          <path d="M13 14.5h18M13 21h18M13 27.5h18M18.5 11v20M25.5 11v20" />
+        </g>
+        <path d="M5.5 27.5c4.6-3.8 8.4 1.8 13.2-.8 4.8-2.6 7.6 1.4 11.4-1.4 2.8-2 5.4-1.6 8.4-.6" fill="none" stroke="url(#wuliMist)" stroke-width="2.2" stroke-linecap="round" />
+        <path d="M7 33.2c4-2.7 7.8 1 11.8-.8 4-1.8 7 .8 10.6-.8" fill="none" stroke="#9fd8cf" stroke-width="1.25" stroke-linecap="round" opacity=".5" />
+        <circle cx="27" cy="18" r="8.4" fill="none" stroke="rgba(242,200,121,.32)" stroke-width="1" />
+        <circle cx="27" cy="18" r="5" fill="url(#wuliLamp)" />
+      </svg>
+    </span>
+  `;
+}
+
+/** 单人模式：全场只有一名人类玩家，其余座位都是 AI（无需交接设备或隐藏棋盘）。 */
+export function isSinglePlayerGame(game: GameState): boolean {
+  return game.players.filter((player) => !player.isAi).length === 1;
+}
+
+/** 单人模式下的短暂提示条（固定在被左上/顶部、不遮挡棋盘与操作，由 app.ts 定时自动消失）。 */
+export function renderNotice(ui: UiState): string {
+  if (!ui.notice) return '';
+  return `
+    <div class="mode-notice" role="status" aria-live="polite">
+      <span class="mode-notice-icon" aria-hidden="true">${icon('check')}</span>
+      <span>${escapeHtml(ui.notice)}</span>
+    </div>
+  `;
+}
+
 function phaseLabel(game: GameState): string {
   if (game.phase === 'picking') return '秘密选位';
   if (game.phase === 'normal') return '正常回合';
@@ -151,10 +196,10 @@ export function renderTopbar(game: GameState | null, ui: UiState): string {
   return `
     <header class="topbar">
       <div class="brand">
-        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        ${brandSigil()}
         <div class="brand-text">
-          <span class="brand-name">暗棋棋盘</span>
-          <span class="brand-sub">HIDDEN BOARD · 机器裁判</span>
+          <span class="brand-name">雾里棋</span>
+          <span class="brand-sub">MIST-VEILED BOARD · 机器裁判</span>
         </div>
       </div>
       <div class="topbar-right">${right}</div>
@@ -213,7 +258,7 @@ function renderHeroVisual(): string {
   return `
     <div class="hero-visual" aria-hidden="true">
       <div class="mv-board">${cells}</div>
-      <div class="mv-caption">${icon('lock')} 其他人的位置，对你来说都是未知格</div>
+      <div class="mv-caption">${icon('lock')} 雾中藏子，其他人的位置对你都是未知格</div>
     </div>
   `;
 }
@@ -295,15 +340,19 @@ export function renderSetupView(ui: UiState): string {
     <div class="page setup-page">
       <div class="setup-top">
         <section class="hero">
-          <div class="eyebrow">${icon('sparkles')} 2–6 人 · 本地热座 · 隐藏信息</div>
-          <h1 class="hero-title"><span>暗棋</span><span class="hero-title-accent">棋盘</span></h1>
-          <p class="hero-lead">看不见对手，也别让对手看见你。</p>
+          <div class="eyebrow">${icon('sparkles')} 2–6 人 · 本地热座 · 雾中藏子</div>
+          <h1 class="hero-title">
+            <span class="hero-title-glyph hero-title-glyph--mist">雾</span>
+            <span class="hero-title-glyph hero-title-glyph--mid">里</span>
+            <span class="hero-title-glyph hero-title-accent">棋</span>
+          </h1>
+          <p class="hero-lead">雾里看不见对手，也别让对手看见你。</p>
           <p class="hero-desc">
-            在 6×6 的暗棋盘上秘密选位、试探、出手。机器裁判替你守住每一格秘密，
-            直到只剩最后一名存活者。
+            在 6×6 的雾中棋盘上秘密选位、试探、出手。机器裁判替你守住每一格秘密，
+            直到雾散，只剩最后一名存活者。
           </p>
           <div class="hero-chips">
-            <span class="hero-chip">${icon('grid')} 6×6 棋盘</span>
+            <span class="hero-chip">${icon('grid')} 6×6 雾中棋盘</span>
             <span class="hero-chip">${icon('domain')} 2×2 死斗</span>
             <span class="hero-chip">${icon('le')} 5 种普通操作</span>
             <span class="hero-chip">${icon('sparkles')} 15 种可选技能</span>
@@ -312,7 +361,7 @@ export function renderSetupView(ui: UiState): string {
           <div class="hero-points">
             <div class="hero-point">
               <span class="hero-point-icon">${icon('lock')}</span>
-              <div><b>位置私密，日志公开</b><p>选位与移动默认不公开，只有规则要求的信息才进入公开日志。</p></div>
+              <div><b>位置隐于雾中，日志公开</b><p>选位与移动隐于雾中，只有规则要求的信息才进入公开日志。</p></div>
             </div>
             <div class="hero-point">
               <span class="hero-point-icon">${icon('normalAttack')}</span>
@@ -325,7 +374,7 @@ export function renderSetupView(ui: UiState): string {
         <section class="panel setup-card" aria-labelledby="setup-title">
           <div class="panel-head">
             <div>
-              <span class="eyebrow">开一局</span>
+              <span class="eyebrow">雾起一局</span>
               <h2 id="setup-title">配置玩家与技能</h2>
             </div>
             <span class="count-badge">${count} 人局</span>
@@ -375,7 +424,7 @@ export function renderSetupView(ui: UiState): string {
         <div class="section-heading">
           <span class="eyebrow">技能图鉴</span>
           <h2 id="skill-guide-title">可选技能（15 种）</h2>
-          <p>每位玩家开局选择一个技能（可重复）。主动技能消耗一个回合；被动与触发技能在满足条件时自动生效。死斗中所有技能不可用，已生效的无敌仍可挡伤害。</p>
+          <p>每位玩家开局选择一个技能（可重复）。主动技能消耗一个回合；被动与触发技能在满足条件时自动生效。死斗中所有技能、搜区与查行列不可用（只能使用 了 / 走 2 步 / 普通攻击），已生效的无敌仍可挡伤害。</p>
         </div>
         <div class="skill-grid">${skillCards}</div>
         <p class="guide-footnote">
@@ -420,7 +469,7 @@ export function renderHandoffView(game: GameState, ui: UiState): string {
   } else if (isDuelTurn && game.duel) {
     eyebrow = '隐私交接 · 死斗回合';
     orderPosition = game.duel.order.indexOf(player.id) + 1;
-    desc = `死斗第 ${game.turnNumber} 回合，轮到你行动。点击按钮后才会显示你的死斗站位与行动面板；死斗中只能使用普通操作。`;
+    desc = `死斗第 ${game.turnNumber} 回合，轮到你行动。点击按钮后才会显示你的死斗站位与行动面板；死斗中只能使用「了」「走 2 步」或普通攻击（不能进行搜区和查行列）。`;
     buttonText = '开始死斗回合';
     meta = `死斗 · 第 ${game.turnNumber} 回合 · 行动顺序第 ${orderPosition} 位 / 共 ${game.duel.order.length} 人`;
   }
@@ -433,8 +482,8 @@ export function renderHandoffView(game: GameState, ui: UiState): string {
         <div class="handoff-grid"></div>
       </div>
       <div class="handoff-brand">
-        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-        <span>暗棋棋盘</span>
+        ${brandSigil()}
+        <span>雾里棋</span>
       </div>
       <section class="handoff-card" aria-labelledby="handoff-title">
         <div class="handoff-lock">${icon('lock')}</div>
@@ -498,7 +547,7 @@ export function renderAiView(game: GameState, ui: UiState): string {
     eyebrow = 'AI · 死斗回合';
     title = 'AI 正在思考死斗行动…';
     desc =
-      '死斗中只能使用普通操作；AI 只根据公开日志、自己的死斗位置与对对手位置的公开认知决策，不读取隐藏站位。';
+      '死斗中只能使用「了」「走 2 步」或普通攻击（不能进行搜区和查行列）；AI 只根据公开日志、自己的死斗位置与对对手位置的公开认知决策，不读取隐藏站位。';
     meta = `死斗 · 第 ${game.turnNumber} 回合 · 行动顺序 ${game.duel.currentIndex + 1}/${game.duel.order.length}`;
   } else {
     eyebrow = 'AI · 回合行动';
@@ -516,8 +565,8 @@ export function renderAiView(game: GameState, ui: UiState): string {
         <div class="handoff-grid"></div>
       </div>
       <div class="handoff-brand">
-        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-        <span>暗棋棋盘</span>
+        ${brandSigil()}
+        <span>雾里棋</span>
       </div>
       <section class="ai-card">
         <div class="ai-avatar" aria-hidden="true">
@@ -567,16 +616,21 @@ export function renderPickView(game: GameState, ui: UiState): string {
   const emptyHint = isDuelPick ? '请在 2×2 地图上选择一格' : '请在棋盘上选择一格';
   const confirmPrefix = isDuelPick ? '确认死斗站位' : '确认选择';
   const quickConfirm = isDuelPick ? '确认站位' : '确认选择';
+  const singlePlayer = isSinglePlayerGame(game);
   const footnote = isDuelPick
-    ? '确认后立即进入下一位死斗参与者的隐私交接；死斗站位不公开坐标。'
-    : '确认后立即进入下一位玩家的隐私交接。';
+    ? singlePlayer
+      ? '确认后立即进入下一位死斗参与者；死斗站位不公开坐标。'
+      : '确认后立即进入下一位死斗参与者的隐私交接；死斗站位不公开坐标。'
+    : singlePlayer
+      ? '确认后立即进入下一位玩家（AI 会自动行动）。'
+      : '确认后立即进入下一位玩家的隐私交接。';
 
   const rulesHtml = isDuelPick
     ? `
       <ul class="rule-list">
         <li>${icon('lock')} <span>死斗站位不会公开，也不会在公开日志中写入坐标。</span></li>
         <li>${icon('users')} <span>可与其他死斗参与者选择同一格。2×2 四格对应：1a 左上、1b 右上、2a 左下、2b 右下。</span></li>
-        <li>${icon('shield')} <span>死斗中只能使用普通操作，所有技能（含被动与触发）不可用；死亡永久。</span></li>
+        <li>${icon('shield')} <span>死斗中只能使用「了」「走 2 步」或普通攻击，不能进行搜区和查行列；所有技能（含被动与触发）不可用；死亡永久。</span></li>
         <li>${icon('eye')} <span>选位结束后由 ${escapeHtml(firstMover)}（领域发动者）先行动；唯一存活者回到进入死斗前的原位置。</span></li>
       </ul>
     `
@@ -677,9 +731,9 @@ function getPlayerNameSafe(game: GameState, playerId: string | undefined): strin
 function personalNote(actor: PlayerState, inDuel: boolean): string {
   if (inDuel) {
     if (actor.consecutiveLeCount >= 2) {
-      return '连续「了」已达上限（2 次），本回合必须选择其他普通操作；死斗中没有被动技能可以绕过限制。';
+      return '连续「了」已达上限（2 次），本回合只能选择「走 2 步」或普通攻击；死斗中没有被动技能可以绕过限制。';
     }
-    return '死斗中只能使用普通操作；所有技能（含被动与触发技能）失效；死亡永久，最后一人回到进入死斗前的原位置。';
+    return '死斗中只能使用「了」「走 2 步」或普通攻击（不能进行搜区和查行列）；所有技能（含被动与触发技能）失效；死亡永久，最后一人回到进入死斗前的原位置。';
   }
   if (actor.consecutiveLeCount >= 2) {
     return actor.skillId === 'footStrength'
@@ -927,15 +981,12 @@ function buildTurnVisual(game: GameState, actor: PlayerState, ui: UiState): Turn
       break;
     }
     case 'searchArea': {
-      caption = inDuel
-        ? '搜区：在行动面板选择一名其他死斗参与者并公开其 2×2 分区（隐秘在死斗中无效）。'
-        : '搜区：在行动面板选择一名其他存活玩家（隐秘玩家不可指定）。';
+      caption = '搜区：在行动面板选择一名其他存活玩家（隐秘玩家不可指定；死斗中不可用）。';
       break;
     }
     case 'inspectLine': {
-      caption = inDuel
-        ? '查行列：选择一名其他死斗参与者并询问其所在行或列（2×2 中行 1~2、列 a~b）；问行时同时公开自己所在列，问列时同时公开自己所在行。'
-        : '查行列：选择目标玩家并询问其所在行或列；问行时同时公开自己所在列，问列时同时公开自己所在行。';
+      caption =
+        '查行列：选择目标玩家并询问其所在行或列；问行时同时公开自己所在列，问列时同时公开自己所在行（死斗中不可用）。';
       break;
     }
     case 'flashlight': {
@@ -998,7 +1049,7 @@ function normalOpDescription(
     case 'walkTwo':
       return '恰好 2 步，可拐弯 · 公开出发位置';
     case 'searchArea':
-      return inDuel ? '令一名死斗参与者公开所在 2×2 分区' : '令一名其他存活玩家公开所在分区';
+      return '令一名其他存活玩家公开所在分区';
     case 'inspectLine':
       return '问目标行/列 · 同时公开自己的列/行';
     case 'normalAttack':
@@ -1011,10 +1062,12 @@ function isSelectionType(selection: UiState['selection'], type: string): boolean
 }
 
 function renderNormalOpButtons(actor: PlayerState, ui: UiState, inDuel: boolean): string {
-  return NORMAL_OPS.map(({ op, index, name, glyph }) => {
-    const disabled = op === 'le' && actor.consecutiveLeCount >= 2;
-    const selected = isSelectionType(ui.selection, op);
-    return `
+  // 规则更新：死斗中不能进行搜区（普通操作 3）与查行列（普通操作 5），面板只列出可用的 1 / 2 / 4。
+  return NORMAL_OPS.filter(({ op }) => !inDuel || (op !== 'searchArea' && op !== 'inspectLine'))
+    .map(({ op, index, name, glyph }) => {
+      const disabled = op === 'le' && actor.consecutiveLeCount >= 2;
+      const selected = isSelectionType(ui.selection, op);
+      return `
       <button
         type="button"
         class="${cx('op-btn', 'op-btn--' + op, selected && 'is-selected', disabled && 'is-disabled')}"
@@ -1032,7 +1085,8 @@ function renderNormalOpButtons(actor: PlayerState, ui: UiState, inDuel: boolean)
         <span class="op-index" aria-hidden="true">${index}</span>
       </button>
     `;
-  }).join('');
+    })
+    .join('');
 }
 
 function renderLockedSkillCard(): string {
@@ -1044,7 +1098,7 @@ function renderLockedSkillCard(): string {
           <b>技能已封锁</b>
           <span class="passive-status">死斗规则</span>
         </div>
-        <p>死斗中所有技能不可用（包括被动与触发技能），只能使用普通操作。已生效的无敌仍可挡伤害。</p>
+        <p>死斗中所有技能不可用（包括被动与触发技能），也不能进行搜区和查行列；只能使用「了」「走 2 步」或普通攻击。已生效的无敌仍可挡伤害。</p>
       </div>
     </div>
   `;
@@ -1419,7 +1473,7 @@ function renderSelectionDetail(
       glyph = 'domain';
       desc =
         '以自己为中心的 3×3 范围内所有存活玩家被拉入 2×2 死斗，你是死斗先手。若 3×3 内只有自己，则自己扣 0.5 点血量（无敌可挡），领域结束、不进入死斗。';
-      body = `<div class="callout callout-info">${icon('domain')}<span>死斗中只能使用普通操作，所有技能（含被动与触发）不可用；死亡永久，唯一存活者回到进入死斗前的原位置。</span></div>`;
+      body = `<div class="callout callout-info">${icon('domain')}<span>死斗中只能使用「了」「走 2 步」或普通攻击（不能进行搜区和查行列），所有技能（含被动与触发）不可用；死亡永久，唯一存活者回到进入死斗前的原位置。</span></div>`;
       confirmLabel = '确认发动「领域」';
       confirmEnabled = true;
       break;
@@ -1427,9 +1481,7 @@ function renderSelectionDetail(
     case 'searchArea': {
       title = '搜区';
       glyph = 'searchArea';
-      desc = actor.inDuel
-        ? '选择一名其他死斗参与者，机器裁判会公开其当前所在的 2×2 分区（左上 / 右上 / 左下 / 右下）。隐秘在死斗中失效，不能免疫搜区。'
-        : '选择一名其他存活玩家，机器裁判会公开其当前所在四分区（左上 / 右上 / 左下 / 右下）。隐秘玩家不能被指定。';
+      desc = '选择一名其他存活玩家，机器裁判会公开其当前所在四分区（左上 / 右上 / 左下 / 右下）。隐秘玩家不能被指定。死斗中不能进行搜区。';
       const target = ui.supportTargetId ? getPlayer(game, ui.supportTargetId) : undefined;
       const validTarget =
         target &&
@@ -1445,9 +1497,7 @@ function renderSelectionDetail(
     case 'inspectLine': {
       title = '查行列';
       glyph = 'inspectLine';
-      desc = actor.inDuel
-        ? '选择一名其他死斗参与者，指定询问其所在行或所在列；2×2 地图中行号为 1~2、列号为 a~b。规则更新：询问行时你必须同时公开自己所在列；询问列时你必须同时公开自己所在行。隐秘在死斗中失效。'
-        : '选择一名其他存活玩家，指定询问其所在行或所在列，机器裁判会公开真实答案。规则更新：询问行时你必须同时公开自己所在列；询问列时你必须同时公开自己所在行。隐秘玩家不能被指定。';
+      desc = '选择一名其他存活玩家，指定询问其所在行或所在列，机器裁判会公开真实答案。规则更新：询问行时你必须同时公开自己所在列；询问列时你必须同时公开自己所在行。隐秘玩家不能被指定。死斗中不能进行查行列。';
       const target = ui.supportTargetId ? getPlayer(game, ui.supportTargetId) : undefined;
       const validTarget =
         target &&
@@ -1650,7 +1700,7 @@ function renderActionColumn(
       ? '技能操作'
       : '被动 / 触发，不单独占用行动';
   const placeholderText = inDuel
-    ? '死斗中只能使用普通操作：从上方选择一项普通操作，再在棋盘或本面板中指定目标。'
+    ? '死斗中只能使用「了」「走 2 步」或普通攻击（搜区和查行列不可用）：从上方选择一项普通操作，再在棋盘或本面板中指定目标。'
     : '从上方选择一项普通操作或技能，再在棋盘或本面板中指定目标。';
 
   return `

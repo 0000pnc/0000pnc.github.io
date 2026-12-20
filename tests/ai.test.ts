@@ -27,7 +27,7 @@ import {
   chooseStartPosition,
   emergencyActions,
 } from '../src/ai/agent';
-import { FIXED_RNG, c, lastPublic, must, p, started } from './helpers';
+import { FIXED_RNG, attempt, c, lastPublic, must, p, started } from './helpers';
 
 function mulberry32(seed: number): () => number {
   let state = seed >>> 0;
@@ -250,16 +250,15 @@ describe('AI 信息集：信息对称保证', () => {
     expect(obs.beliefs.p2).toEqual({ candidates: null, exact: false });
   });
 
-  it('死斗开始时位置认知切换到 2×2 未知状态；2×2 搜区直接得到确切格；主棋盘认知保留', () => {
+  it('死斗中不能搜区/查行列；认知切换到 2×2 未知状态，走 2 步出发点与攻击未命中可更新认知', () => {
     const state = started([
       { name: 'AI甲', skillId: 'domain', at: '3c', controller: 'ai' },
       { name: '乙', skillId: 'bow', at: '3d' },
       { name: '丙', skillId: 'flashlight', at: '6f' },
     ]);
     must(state, { type: 'domain' }, FIXED_RNG);
-    // 死斗外的主棋盘认知：此时没有公开揭示过任何对手位置。
     pickStartPosition(state, 'p1', parseCoord('1a')!);
-    pickStartPosition(state, 'p2', parseCoord('2b')!);
+    pickStartPosition(state, 'p2', parseCoord('1b')!);
     expect(state.phase).toBe('duel');
 
     let obs = buildObservation(state, 'p1');
@@ -270,10 +269,27 @@ describe('AI 信息集：信息对称保证', () => {
     // 乙在主棋盘上的真实位置 3d 没有出现在死斗位置认知中。
     expect(JSON.stringify(obs.beliefs)).not.toContain('"row":3,"col":3');
 
-    // 2×2 中搜区（四分区）与格子一一对应：直接得到确切位置。
-    must(state, { type: 'searchArea', targetId: 'p2' });
+    // 规则更新：死斗中搜区和查行列都非法，也不会产生任何公开揭示事件。
+    const search = attempt(state, { type: 'searchArea', targetId: 'p2' });
+    expect(search.ok).toBe(false);
+    const inspect = attempt(state, { type: 'inspectLine', targetId: 'p2', lineType: 'row' });
+    expect(inspect.ok).toBe(false);
+    expect(buildObservation(state, 'p1').beliefs.p2).toEqual({ candidates: null, exact: false });
+
+    // p1 走 2 步折返回 1a：公开出发点 1a → 乙观察到的 p1 可能位置为 1a 或对角 2b。
+    must(state, { type: 'walkTwo', to: c('1a') });
+    const observerB = buildObservation(state, 'p2');
+    expect(keySet(observerB.beliefs.p1.candidates!)).toEqual(keySet([c('1a'), c('2b')]));
+    // p2 走 2 步折返回 1b：公开出发点 1b → p1 认为 p2 可能在 1b 或对角 2a。
+    must(state, { type: 'walkTwo', to: c('1b') });
     obs = buildObservation(state, 'p1');
-    expect(obs.beliefs.p2).toEqual({ candidates: [{ row: 2, col: 1 }], exact: true });
+    expect(obs.beliefs.p2.exact).toBe(false);
+    expect(keySet(obs.beliefs.p2.candidates!)).toEqual(keySet([c('1b'), c('2a')]));
+
+    // p1 攻击 2a 未命中：公开的「未命中」排除 2a，p1 由此确定 p2 在 1b。
+    must(state, { type: 'normalAttack', target: c('2a') });
+    obs = buildObservation(state, 'p1');
+    expect(obs.beliefs.p2).toEqual({ candidates: [{ row: 1, col: 1 }], exact: true });
     expect(obs.phase).toBe('duel');
   });
 });
@@ -325,7 +341,7 @@ describe('AI 决策（仅基于观察）', () => {
     expect(chooseAction(blind, mulberry32(3))).toEqual({ type: 'declineFinisher' });
   });
 
-  it('死斗 2×2 中：位置未知时优先搜区获取确切信息；已知斜对角敌人后移动靠近', () => {
+  it('死斗 2×2 中：AI 只使用 了/走 2 步/普通攻击，绝不选择搜区或查行列；已知斜对角敌人后移动靠近', () => {
     const state = started([
       { name: 'AI甲', skillId: 'domain', at: '3c', controller: 'ai' },
       { name: '乙', skillId: 'bow', at: '3d' },
@@ -335,19 +351,27 @@ describe('AI 决策（仅基于观察）', () => {
     pickStartPosition(state, 'p1', parseCoord('1a')!);
     pickStartPosition(state, 'p2', parseCoord('2b')!);
 
+    // 位置未知：死斗中不能搜区/查行列，AI 只能选择合法的普通行动（且每个选择都被裁判接受）。
     const firstObs = buildObservation(state, 'p1');
-    expect(chooseAction(firstObs, mulberry32(5))).toEqual({
-      type: 'searchArea',
-      targetId: 'p2',
-    });
+    const seenTypes = new Set<string>();
+    for (let seed = 1; seed <= 24; seed += 1) {
+      const action = chooseAction(firstObs, mulberry32(seed));
+      expect(['le', 'walkTwo', 'normalAttack']).toContain(action.type);
+      expect(action.type).not.toBe('searchArea');
+      expect(action.type).not.toBe('inspectLine');
+      seenTypes.add(action.type);
+      const clone = structuredClone(state);
+      const result = applyAction(clone, action, mulberry32(seed));
+      expect(result.ok).toBe(true);
+    }
+    expect(seenTypes.size).toBeGreaterThan(0);
 
-    // 搜区公开乙在 2b 后（此时轮到乙，但这里只测试 AI 基于更新后的观察如何决策）。
-    must(state, { type: 'searchArea', targetId: 'p2' });
-    const afterSearch = buildObservation(state, 'p1');
-    const action = chooseAction(afterSearch, mulberry32(5));
+    // 已知斜对角敌人在 2b：走向 1b 或 2a（同时与 2b 相邻），而不是走到敌人所在格 2b。
+    const knownObs = buildObservation(state, 'p1');
+    knownObs.beliefs.p2 = { candidates: [c('2b')], exact: true };
+    const action = chooseAction(knownObs, mulberry32(5));
     expect(action.type).toBe('le');
     if (action.type === 'le') {
-      // 1a 与 2b 斜对角：走向 1b 或 2a（同时与 2b 相邻），而不是走到敌人所在格 2b。
       expect(['1b', '2a']).toContain(formatCoord(action.to));
     }
   });

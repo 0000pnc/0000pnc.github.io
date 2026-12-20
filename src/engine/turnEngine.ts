@@ -1082,23 +1082,21 @@ function handleDomain(state: GameState, actor: PlayerState, rng: Rng): EngineRes
 }
 
 // ---------------------------------------------------------------------------
-// 死斗阶段（2×2 子地图）：只允许普通操作 1~5；技能（含被动）全部不可用
+// 死斗阶段（2×2 子地图）：只允许普通操作 1「了」、2「走 2 步」、4「普通攻击」；
+// 规则更新：普通操作 3「搜区」与 5「查行列」在死斗中不可用；技能（含被动）全部不可用
 // ---------------------------------------------------------------------------
 
-const DUEL_ORDINARY_ACTIONS = new Set<GameAction['type']>([
-  'le',
-  'walkTwo',
-  'searchArea',
-  'inspectLine',
-  'normalAttack',
-]);
+const DUEL_ORDINARY_ACTIONS = new Set<GameAction['type']>(['le', 'walkTwo', 'normalAttack']);
 
 function applyDuelAction(state: GameState, action: GameAction): EngineResult {
   if (!state.duel || state.duel.stage !== 'active') {
     return fail('死斗尚在选位阶段，不能执行行动。');
   }
+  if (action.type === 'searchArea' || action.type === 'inspectLine') {
+    return fail(`死斗中不能进行「${action.type === 'searchArea' ? '搜区' : '查行列'}」。`);
+  }
   if (!DUEL_ORDINARY_ACTIONS.has(action.type)) {
-    return fail('死斗中所有技能不可用（包括被动与触发技能），只能使用普通操作。');
+    return fail('死斗中所有技能不可用（包括被动与触发技能），只能使用「了」「走 2 步」或普通攻击。');
   }
 
   const actor = getCurrentPlayer(state);
@@ -1110,14 +1108,10 @@ function applyDuelAction(state: GameState, action: GameAction): EngineResult {
       return handleDuelLe(state, actor, action.to, action.footStrengthTwo === true);
     case 'walkTwo':
       return handleDuelWalkTwo(state, actor, action.to);
-    case 'searchArea':
-      return handleDuelSearchArea(state, actor, action.targetId);
-    case 'inspectLine':
-      return handleDuelInspectLine(state, actor, action.targetId, action.lineType);
     case 'normalAttack':
       return handleDuelNormalAttack(state, actor, action.target);
     default:
-      return fail('死斗中所有技能不可用（包括被动与触发技能），只能使用普通操作。');
+      return fail('死斗中所有技能不可用（包括被动与触发技能），只能使用「了」「走 2 步」或普通攻击。');
   }
 }
 
@@ -1160,48 +1154,6 @@ function handleDuelWalkTwo(state: GameState, actor: PlayerState, to: Coord): Eng
     `${actor.name} 执行了普通操作「走 2 步」，出发位置为 ${formatCoord(origin)}。`,
     { type: 'move_walkTwo', actorId: actor.id, origin: { ...origin } },
   );
-
-  concludeDuelAction(state, false);
-  return ok(state);
-}
-
-function handleDuelSearchArea(state: GameState, actor: PlayerState, targetId: string): EngineResult {
-  const resolved = resolveSupportTarget(state, actor, targetId);
-  if (!resolved.ok) return fail(resolved.error);
-
-  resetLeStreak(actor);
-  const targetPos = activePosition(resolved.target);
-  addPublicLog(
-    state,
-    'info',
-    `${actor.name} 对 ${resolved.target.name} 执行「搜区」：${describeQuadrantReveal(resolved.target)}`,
-    targetPos
-      ? {
-          type: 'reveal_quadrant',
-          targetId: resolved.target.id,
-          quadrant: quadrantOf(targetPos, 2),
-        }
-      : undefined,
-  );
-
-  concludeDuelAction(state, false);
-  return ok(state);
-}
-
-function handleDuelInspectLine(
-  state: GameState,
-  actor: PlayerState,
-  targetId: string,
-  lineType: 'row' | 'col',
-): EngineResult {
-  if (lineType !== 'row' && lineType !== 'col') return fail('查行列必须指定询问行或列。');
-  const resolved = resolveSupportTarget(state, actor, targetId);
-  if (!resolved.ok) return fail(resolved.error);
-
-  resetLeStreak(actor);
-  // 死斗 2×2 中同样适用：问行公开自己所在列（a/b），问列公开自己所在行（1/2）。
-  const publicInfo = describeInspectLine(actor, resolved.target, lineType);
-  addPublicLog(state, 'info', publicInfo.text, publicInfo.event);
 
   concludeDuelAction(state, false);
   return ok(state);
