@@ -1,0 +1,24 @@
+{
+  "name": "anqi-board-game",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "《暗棋棋盘》本地热座网页版 · 隐藏信息棋盘游戏",
+  "engines": {
+    "node": "^22.12.0 || ^24.0.0 || >=26.0.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4",
+    "vite-plugin-singlefile": "^2.3.4",
+    "vitest": "^5.1.2"
+  }
+}
