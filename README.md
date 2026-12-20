@@ -6,7 +6,7 @@
 
 ## 立即游玩
 
-**推荐：直接双击打开 `dist/index.html`。**
+**推荐：直接双击打开项目根目录的 `index.html`。**
 
 - 这是一个把 JS/CSS 全部内联后的自包含单文件，离线可用，不需要安装 Node.js 或启动服务器。
 - 默认 2 人局是 **玩家1（人类 · 弓箭） vs 玩家2（AI · 金刀）**，直接点「开始对局」即可与 AI 对战；每位玩家的控制方式（人类 / AI）都可以在设置页切换。
@@ -22,7 +22,7 @@ npm install       # 安装依赖
 npm run dev       # 启动开发服务器：http://127.0.0.1:5173
 npm test          # 运行 Vitest 测试（8 个文件、110 个用例）
 npm run typecheck # TypeScript 严格类型检查（含 tests）
-npm run build     # 重新生成自包含的 dist/index.html
+npm run build     # 重新生成根目录的自包含单文件 index.html（无 dist/）
 ```
 
 ## 已实现范围
@@ -128,8 +128,9 @@ npm run build     # 重新生成自包含的 dist/index.html
 
 ```text
 rules-v1.0.md              规则与实现规格原文（含走 2 步公开出发位置的澄清）
-index.html                 Vite 入口
+index.html                 可直接双击打开的自包含单文件（由 npm run build 生成，无需服务器）
 src/
+  index.html               页面源模板（Vite 开发服务器入口；构建时注入到根目录 index.html）
   main.ts                  挂载
   style.css                全部界面样式（响应式 / 动画 / 深色主题）
   engine/
@@ -160,10 +161,14 @@ tests/
   duel.test.ts             领域、死斗选位/行动/信息规则、被动失效、无敌、平局、回原位
   ai.test.ts               AI 信息对称（观察/决策不随隐藏信息变化）、位置认知推演、
                            决策质量、选位合法性、全 AI 自对弈（含死斗与全部 15 技能）
-dist/index.html            自包含可离线打开的单文件构建（含 favicon.svg）
+scripts/finalize-build.mjs 把单文件构建结果从临时目录移到根目录 index.html 并清理临时目录
+vite.config.ts             开发/构建配置（Vite 根为 src，单文件内联，无 dist 输出）
+vitest.config.ts           测试配置（tests/**/*.test.ts）
 ```
 
 引擎与 UI 分离：`src/engine/**` 不依赖 DOM，可以直接在 Node/Vitest 中测试。领域/死斗子状态机实现于 `turnEngine.ts` 的死斗部分，没有单独创建 `duelEngine.ts` 文件。AI 决策模块 `src/ai/agent.ts` 只导入 `Observation` 的类型，不导入也不接触 `GameState`；`src/ai/observation.ts` 是 AI 与真实对局状态之间的唯一桥梁。
+
+构建产物只有一个自包含的根目录 `index.html`（JS/CSS 全部内联，页面源模板在 `src/index.html`，入口脚本为 `src/main.ts`）；构建时使用临时目录 `.build-output/`，完成后由 `scripts/finalize-build.mjs` 移动并清理，因此仓库中不需要也不保留 `dist/` 文件夹。
 
 ## 测试说明
 

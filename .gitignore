@@ -1,4 +1,5 @@
 node_modules/
+.build-output/
 *.local
 .DS_Store
 Thumbs.db

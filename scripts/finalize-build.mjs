@@ -1,0 +1,22 @@
+/**
+ * 把 Vite 单文件构建结果从临时目录 .build-output/ 移到项目根目录的 index.html，
+ * 然后清理临时目录。这样仓库里不需要保留 dist/ 文件夹，根目录 index.html 可直接双击打开。
+ */
+import { copyFileSync, existsSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const projectRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
+const buildDir = join(projectRoot, '.build-output');
+const builtFile = join(buildDir, 'index.html');
+const targetFile = join(projectRoot, 'index.html');
+
+if (!existsSync(builtFile)) {
+  console.error('构建失败：未找到临时构建输出 .build-output/index.html');
+  process.exit(1);
+}
+
+copyFileSync(builtFile, targetFile);
+rmSync(buildDir, { recursive: true, force: true });
+
+console.log('已生成自包含单文件：index.html（已清理临时构建目录，无 dist/）');
