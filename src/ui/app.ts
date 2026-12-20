@@ -1,0 +1,830 @@
+/** 浏览器端控制器：持有对局与界面状态，负责事件委托、隐私交接与重绘。 */
+
+import {
+  Direction,
+  GameAction,
+  GameState,
+  PlayerController,
+  SkillId,
+  allCoords,
+  parseCoord,
+  getCurrentPicker,
+  getCurrentPlayer,
+} from '../engine/state';
+import {
+  EngineResult,
+  applyAction,
+  createGame,
+  pickStartPosition,
+  validateGameConfig,
+  type GameConfig,
+} from '../engine/turnEngine';
+import { canUseFootStrengthTwo } from '../engine/moveRules';
+import { isActiveSkill, isSkillId, SKILLS } from '../engine/skillRules';
+import { buildObservation } from '../ai/observation';
+import {
+  chooseAction,
+  chooseDuelStartPosition,
+  chooseStartPosition,
+  emergencyActions,
+} from '../ai/agent';
+import type { HandoffPurpose, Selection, SetupEntry, UiState } from './types';
+import { initialOf } from './theme';
+import {
+  renderAiView,
+  renderHandoffView,
+  renderPickView,
+  renderRefereeModal,
+  renderResultView,
+  renderSetupView,
+  renderTopbar,
+  renderTurnView,
+} from './views';
+
+const DEFAULT_COUNT = 2;
+const DEFAULT_SKILLS: SkillId[] = [
+  'bow',
+  'goldenBlade',
+  'stealth',
+  'curse',
+  'domain',
+  'sprint',
+];
+const DEFAULT_CONTROLLERS: PlayerController[] = ['human', 'ai', 'human', 'human', 'human', 'human'];
+
+/** AI 自动选位/行动的展示延迟（毫秒），让玩家能看清公开日志的推进。 */
+const AI_PICK_DELAY_MS = 520;
+const AI_TURN_DELAY_MS = 720;
+
+let root: HTMLElement;
+let game: GameState | null = null;
+let lastConfig: GameConfig | null = null;
+let ui: UiState = createInitialUiState();
+let aiTimer: number | null = null;
+let aiRunId = 0;
+
+function createDefaultEntries(): SetupEntry[] {
+  return DEFAULT_SKILLS.map((skillId, index) => ({
+    name: `玩家${index + 1}`,
+    skillId,
+    controller: DEFAULT_CONTROLLERS[index] ?? 'human',
+  }));
+}
+
+function createInitialUiState(): UiState {
+  return {
+    screen: 'setup',
+    setup: {
+      count: DEFAULT_COUNT,
+      entries: createDefaultEntries(),
+    },
+    handoff: null,
+    ai: null,
+    pickCoord: null,
+    selection: null,
+    boardTarget: null,
+    supportTargetId: null,
+    lineType: 'row',
+    lineIndex: null,
+    crushDirection: null,
+    finisherTarget: null,
+    error: null,
+    refereeOpen: false,
+  };
+}
+
+/** 清空当前回合内所有临时选择与目标（不改变屏幕与对局）。 */
+function resetTurnUi(): void {
+  ui.selection = null;
+  ui.boardTarget = null;
+  ui.supportTargetId = null;
+  ui.lineType = 'row';
+  ui.lineIndex = null;
+  ui.crushDirection = null;
+  ui.finisherTarget = null;
+  ui.error = null;
+}
+
+// ---------------------------------------------------------------------------
+// 屏幕切换
+// ---------------------------------------------------------------------------
+
+function scrollPageToTop(): void {
+  window.scrollTo(0, 0);
+}
+
+/** 取消尚未触发的 AI 计时器与遮罩，并使旧的异步回调失效。 */
+function clearAiPending(): void {
+  aiRunId += 1;
+  if (aiTimer !== null) {
+    window.clearTimeout(aiTimer);
+    aiTimer = null;
+  }
+  ui.ai = null;
+}
+
+function gotoHandoff(playerId: string, purpose: HandoffPurpose): void {
+  clearAiPending();
+  resetTurnUi();
+  ui.refereeOpen = false;
+  ui.pickCoord = null;
+  ui.handoff = { playerId, purpose };
+  ui.screen = 'handoff';
+  // 交接屏是 fixed 覆盖层；顺手把底层页面滚回顶部，下一位玩家进入回合时不会被留在页面中间。
+  scrollPageToTop();
+  render();
+}
+
+function startNewGame(config: GameConfig): void {
+  clearAiPending();
+  lastConfig = {
+    players: config.players.map((player) => ({ ...player })),
+  };
+  game = createGame(config);
+  proceedAfterStateChange();
+}
+
+function showResultScreen(): void {
+  clearAiPending();
+  resetTurnUi();
+  ui.handoff = null;
+  ui.refereeOpen = false;
+  ui.screen = 'result';
+  scrollPageToTop();
+  render();
+}
+
+/**
+ * AI 自动步骤：显示不含任何私密信息的 AI 遮罩，稍后只通过 Observation 做决策并执行。
+ * AI 的选位、回合、额外回合、死斗选位与死斗回合都走这一条路径。
+ */
+function startAiStep(playerId: string, purpose: HandoffPurpose): void {
+  if (!game) return;
+  clearAiPending();
+  resetTurnUi();
+  ui.refereeOpen = false;
+  ui.pickCoord = null;
+  ui.handoff = null;
+  ui.ai = { playerId, purpose };
+  ui.screen = 'ai';
+  scrollPageToTop();
+  render();
+
+  const runId = aiRunId;
+  aiTimer = window.setTimeout(
+    () => {
+      aiTimer = null;
+      if (runId !== aiRunId || !game || ui.screen !== 'ai' || !ui.ai) return;
+      executeAiStep();
+    },
+    purpose === 'pick' ? AI_PICK_DELAY_MS : AI_TURN_DELAY_MS,
+  );
+}
+
+/** 执行当前 AI 遮罩对应的一步；只把 buildObservation 的结果交给 AI 决策函数。 */
+function executeAiStep(): void {
+  if (!game || !ui.ai) return;
+  const step = ui.ai;
+  const playerId = step.playerId;
+  let result: EngineResult | null = null;
+
+  if (step.purpose === 'pick') {
+    const picker = getCurrentPicker(game);
+    if (!picker || picker.id !== playerId) {
+      proceedAfterStateChange();
+      return;
+    }
+    const obs = buildObservation(game, playerId);
+    const preferred =
+      obs.phase === 'duelPicking'
+        ? chooseDuelStartPosition(obs, Math.random)
+        : chooseStartPosition(obs, Math.random);
+    // 回退顺序也只来自观察中的公开棋盘尺寸；选位本身不读取任何隐藏位置。
+    for (const coord of [preferred, ...allCoords(obs.boardSize)]) {
+      const attempt = pickStartPosition(game, playerId, coord);
+      if (attempt.ok) {
+        result = attempt;
+        break;
+      }
+    }
+  } else {
+    const actor = getCurrentPlayer(game);
+    if (actor.id !== playerId) {
+      proceedAfterStateChange();
+      return;
+    }
+    const obs = buildObservation(game, playerId);
+    try {
+      const action = chooseAction(obs, Math.random);
+      result = applyAction(game, action);
+    } catch (error) {
+      console.error('AI 决策异常：', error);
+      result = null;
+    }
+    if (!result || !result.ok) {
+      // 理论上不会发生；若发生，仅尝试同样由 Observation 推导出的紧急回退行动。
+      for (const fallback of emergencyActions(obs)) {
+        const attempt = applyAction(game, fallback);
+        if (attempt.ok) {
+          result = attempt;
+          break;
+        }
+      }
+    }
+  }
+
+  if (!result || !result.ok) {
+    console.error('AI 无法完成行动：', result && !result.ok ? result.error : '未知原因');
+    return;
+  }
+
+  if (game.phase === 'gameOver') {
+    showResultScreen();
+    return;
+  }
+
+  // AI 的补刀待结算：不显示人类回合界面，直接再次进入 AI 思考遮罩。
+  if (game.pendingFinisher && game.phase === 'normal') {
+    const next = getCurrentPlayer(game);
+    if (next.isAi) {
+      startAiStep(next.id, 'turn');
+    } else {
+      afterAction();
+    }
+    return;
+  }
+
+  proceedAfterStateChange();
+}
+
+/**
+ * 任何「选位完成」或「行动结算完成」后的统一导航：
+ * - 对局结束 → 结算页；
+ * - 仍有玩家等待选位（主棋盘或死斗 2×2）→ 下一位选位者（AI 走自动遮罩，人类走隐私交接）；
+ * - 否则（主回合或死斗回合）→ 当前行动者（AI 自动行动，人类走隐私交接）。
+ * 眩晕的额外回合会让当前行动者仍是同一人；若该玩家是 AI 会自动继续，否则再次进入该玩家的隐私交接。
+ */
+function proceedAfterStateChange(): void {
+  if (!game) return;
+  if (game.phase === 'gameOver') {
+    showResultScreen();
+    return;
+  }
+
+  const picker = getCurrentPicker(game);
+  if (picker) {
+    if (picker.isAi) startAiStep(picker.id, 'pick');
+    else gotoHandoff(picker.id, 'pick');
+    return;
+  }
+
+  const actor = getCurrentPlayer(game);
+  if (actor.isAi) startAiStep(actor.id, 'turn');
+  else gotoHandoff(actor.id, 'turn');
+}
+
+function afterAction(): void {
+  if (!game) return;
+
+  // 人类玩家的补刀待结算：同一玩家继续操作，不进行隐私交接。
+  if (game.pendingFinisher && game.phase === 'normal') {
+    resetTurnUi();
+    ui.screen = 'turn';
+    ui.refereeOpen = false;
+    render();
+    return;
+  }
+
+  proceedAfterStateChange();
+}
+
+function submitAction(action: GameAction): void {
+  if (!game) return;
+  const result = applyAction(game, action);
+  if (!result.ok) {
+    ui.error = result.error;
+    render();
+    return;
+  }
+  afterAction();
+}
+
+// ---------------------------------------------------------------------------
+// 从界面状态构造引擎行动
+// ---------------------------------------------------------------------------
+
+function buildActionFromUi(): GameAction | string {
+  const selection = ui.selection;
+  if (!selection) return '请先选择一项行动。';
+
+  switch (selection.type) {
+    case 'le':
+      if (!ui.boardTarget) return '请在棋盘上选择落点。';
+      return {
+        type: 'le',
+        to: { ...ui.boardTarget },
+        footStrengthTwo: selection.footStrengthTwo,
+      };
+    case 'walkTwo':
+      if (!ui.boardTarget) return '请在棋盘上选择落点。';
+      return { type: 'walkTwo', to: { ...ui.boardTarget } };
+    case 'searchArea':
+      if (!ui.supportTargetId) return '请选择目标玩家。';
+      return { type: 'searchArea', targetId: ui.supportTargetId };
+    case 'inspectLine':
+      if (!ui.supportTargetId) return '请选择目标玩家。';
+      return { type: 'inspectLine', targetId: ui.supportTargetId, lineType: ui.lineType };
+    case 'normalAttack':
+      if (!ui.boardTarget) return '请在棋盘上选择攻击目标。';
+      return { type: 'normalAttack', target: { ...ui.boardTarget } };
+    case 'flashlight':
+      if (ui.lineIndex === null) return '请选择要照射的行或列。';
+      return { type: 'flashlight', lineType: ui.lineType, index: ui.lineIndex };
+    case 'heavyStrike':
+      return { type: 'heavyStrike' };
+    case 'goldenBlade':
+      if (!ui.boardTarget) return '请在棋盘上选择攻击目标。';
+      return { type: 'goldenBlade', target: { ...ui.boardTarget } };
+    case 'bow':
+      if (!ui.boardTarget) return '请在棋盘上选择攻击目标。';
+      return { type: 'bow', target: { ...ui.boardTarget } };
+    case 'curse':
+      if (!ui.boardTarget) return '请在棋盘上选择诅咒目标格。';
+      return { type: 'curse', target: { ...ui.boardTarget } };
+    case 'sprint':
+      if (!ui.boardTarget) return '请在棋盘上选择疾跑落点。';
+      return { type: 'sprint', to: { ...ui.boardTarget } };
+    case 'stun':
+      return { type: 'stun' };
+    case 'spikes':
+      return { type: 'spikes' };
+    case 'crush':
+      if (!ui.crushDirection) return '请选择大压的攻击方向。';
+      return { type: 'crush', direction: ui.crushDirection };
+    case 'invincible':
+      return { type: 'invincible' };
+    case 'domain':
+      return { type: 'domain' };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 事件处理
+// ---------------------------------------------------------------------------
+
+function focusRefereeClose(): void {
+  root.querySelector<HTMLElement>('[data-focus-key="referee-close"]')?.focus();
+}
+
+function clearSetupErrorDom(): void {
+  if (!ui.error) return;
+  ui.error = null;
+  root.querySelector('.setup-card .inline-error')?.remove();
+}
+
+function handleClick(event: MouseEvent): void {
+  const targetEl = event.target instanceof Element ? event.target : null;
+  if (!targetEl) return;
+  const actionEl = targetEl.closest<HTMLElement>('[data-action]');
+  if (!actionEl) return;
+  const action = actionEl.dataset.action;
+
+  // 点击遮罩空白处关闭裁判面板；点击弹窗内容不关闭。
+  if (action === 'referee-backdrop') {
+    if (targetEl === actionEl) {
+      ui.refereeOpen = false;
+      render();
+    }
+    return;
+  }
+
+  switch (action) {
+    case 'set-count': {
+      if (game) return;
+      const nextCount = Number(actionEl.dataset.count);
+      if (!Number.isInteger(nextCount) || nextCount < 2 || nextCount > 6) return;
+      // 「眩晕」仅双人局可用：离开 2 人局时把已选的眩晕回退为手电，避免留下不可用的技能。
+      if (nextCount !== 2) {
+        for (const entry of ui.setup.entries) {
+          if (entry.skillId === 'stun') entry.skillId = 'flashlight';
+        }
+      }
+      ui.setup.count = nextCount;
+      ui.error = null;
+      render();
+      return;
+    }
+
+    case 'start-game': {
+      if (game) return;
+      const config: GameConfig = {
+        players: ui.setup.entries.slice(0, ui.setup.count).map((entry) => ({
+          name: entry.name.trim(),
+          skillId: entry.skillId,
+          controller: entry.controller,
+        })),
+      };
+      const configError = validateGameConfig(config);
+      if (configError) {
+        ui.error = configError;
+        render();
+        return;
+      }
+      startNewGame(config);
+      return;
+    }
+
+    case 'begin-handoff': {
+      if (!game || ui.screen !== 'handoff' || !ui.handoff) return;
+      ui.screen = ui.handoff.purpose === 'pick' ? 'pick' : 'turn';
+      ui.pickCoord = null;
+      resetTurnUi();
+      scrollPageToTop();
+      render();
+      return;
+    }
+
+    case 'pick-cell': {
+      if (!game || ui.screen !== 'pick') return;
+      const coord = parseCoord(actionEl.dataset.coord ?? '');
+      if (!coord) return;
+      ui.pickCoord = coord;
+      ui.error = null;
+      render();
+      return;
+    }
+
+    case 'confirm-pick': {
+      if (!game || ui.screen !== 'pick' || !ui.pickCoord) return;
+      const picker = getCurrentPicker(game);
+      if (!picker) return;
+      const result = pickStartPosition(game, picker.id, ui.pickCoord);
+      if (!result.ok) {
+        ui.error = result.error;
+        render();
+        return;
+      }
+      ui.error = null;
+      ui.pickCoord = null;
+      proceedAfterStateChange();
+      return;
+    }
+
+    case 'select-op': {
+      if (!game || game.pendingFinisher) return;
+      if (game.phase !== 'normal' && game.phase !== 'duel') return;
+      const actor = getCurrentPlayer(game);
+      const inDuel = actor.inDuel;
+      const op = actionEl.dataset.op;
+      resetTurnUi();
+
+      if (op === 'le') {
+        if (actor.consecutiveLeCount >= 2) return;
+        ui.selection = {
+          type: 'le',
+          footStrengthTwo: inDuel ? false : canUseFootStrengthTwo(actor),
+        };
+      } else if (
+        op === 'walkTwo' ||
+        op === 'searchArea' ||
+        op === 'inspectLine' ||
+        op === 'normalAttack'
+      ) {
+        ui.selection = { type: op };
+      } else if (op === 'skill') {
+        if (inDuel) return; // 死斗中技能按钮不渲染，这里再做一次防护。
+        const usesLeft = actor.skillUsesLeft;
+        const available = usesLeft === null || usesLeft > 0;
+        if (!isActiveSkill(actor.skillId) || !available) return;
+        if (SKILLS[actor.skillId].requiresTwoPlayers && game.players.length !== 2) return;
+        ui.selection = { type: actor.skillId } as Selection;
+      } else {
+        return;
+      }
+      render();
+      return;
+    }
+
+    case 'cancel-selection': {
+      if (!game) return;
+      resetTurnUi();
+      render();
+      return;
+    }
+
+    case 'set-le-mode': {
+      if (!game || ui.selection?.type !== 'le') return;
+      const actor = getCurrentPlayer(game);
+      if (actor.inDuel) return; // 死斗中足力健失效，没有模式切换。
+      const mode = actionEl.dataset.mode;
+      if (mode !== 'one' && mode !== 'two') return;
+      if (mode === 'two' && !canUseFootStrengthTwo(actor)) return;
+      ui.selection = { type: 'le', footStrengthTwo: mode === 'two' };
+      ui.boardTarget = null;
+      ui.error = null;
+      render();
+      return;
+    }
+
+    case 'board-target': {
+      if (!game || (game.phase !== 'normal' && game.phase !== 'duel')) return;
+      const coord = parseCoord(actionEl.dataset.coord ?? '');
+      if (!coord) return;
+
+      if (game.pendingFinisher) {
+        ui.finisherTarget = coord;
+        ui.error = null;
+        render();
+        return;
+      }
+      if (!ui.selection) return;
+      // 只有需要点击棋盘目标格的行动才接受 board-target。
+      const needsBoardTarget =
+        ui.selection.type === 'le' ||
+        ui.selection.type === 'walkTwo' ||
+        ui.selection.type === 'normalAttack' ||
+        ui.selection.type === 'goldenBlade' ||
+        ui.selection.type === 'bow' ||
+        ui.selection.type === 'curse' ||
+        ui.selection.type === 'sprint';
+      if (!needsBoardTarget) return;
+
+      ui.boardTarget = coord;
+      ui.error = null;
+      render();
+      return;
+    }
+
+    case 'select-support-target': {
+      if (!game || !ui.selection) return;
+      if (ui.selection.type !== 'searchArea' && ui.selection.type !== 'inspectLine') return;
+      const playerId = actionEl.dataset.playerId;
+      if (!playerId) return;
+      ui.supportTargetId = playerId;
+      ui.error = null;
+      render();
+      return;
+    }
+
+    case 'set-line-type': {
+      if (!game || !ui.selection) return;
+      if (ui.selection.type !== 'inspectLine' && ui.selection.type !== 'flashlight') return;
+      const lineType = actionEl.dataset.lineType;
+      if (lineType !== 'row' && lineType !== 'col') return;
+      ui.lineType = lineType;
+      if (ui.selection.type === 'flashlight') ui.lineIndex = null;
+      ui.error = null;
+      render();
+      return;
+    }
+
+    case 'select-line-index': {
+      if (!game || ui.selection?.type !== 'flashlight') return;
+      const index = Number(actionEl.dataset.index);
+      if (!Number.isInteger(index) || index < 0 || index > 5) return;
+      ui.lineIndex = index;
+      ui.error = null;
+      render();
+      return;
+    }
+
+    case 'set-crush-direction': {
+      if (!game || ui.selection?.type !== 'crush') return;
+      const direction = actionEl.dataset.direction;
+      if (direction !== 'up' && direction !== 'right' && direction !== 'down' && direction !== 'left') {
+        return;
+      }
+      ui.crushDirection = direction as Direction;
+      ui.error = null;
+      render();
+      return;
+    }
+
+    case 'confirm-action': {
+      if (!game) return;
+      const built = buildActionFromUi();
+      if (typeof built === 'string') {
+        ui.error = built;
+        render();
+        return;
+      }
+      submitAction(built);
+      return;
+    }
+
+    case 'confirm-finisher': {
+      if (!game || !game.pendingFinisher || !ui.finisherTarget) return;
+      submitAction({ type: 'finisherAttack', target: { ...ui.finisherTarget } });
+      return;
+    }
+
+    case 'decline-finisher': {
+      if (!game || !game.pendingFinisher) return;
+      submitAction({ type: 'declineFinisher' });
+      return;
+    }
+
+    case 'open-referee': {
+      if (!game) return;
+      ui.refereeOpen = true;
+      render();
+      focusRefereeClose();
+      return;
+    }
+
+    case 'close-referee': {
+      ui.refereeOpen = false;
+      render();
+      return;
+    }
+
+    case 'play-again': {
+      if (!lastConfig) return;
+      startNewGame({ players: lastConfig.players.map((player) => ({ ...player })) });
+      return;
+    }
+
+    case 'back-to-setup': {
+      clearAiPending();
+      game = null;
+      lastConfig = null;
+      ui.refereeOpen = false;
+      ui.handoff = null;
+      ui.pickCoord = null;
+      ui.screen = 'setup';
+      resetTurnUi();
+      scrollPageToTop();
+      render();
+      return;
+    }
+
+    default:
+      return;
+  }
+}
+
+function handleInput(event: Event): void {
+  const el = event.target;
+  if (!(el instanceof HTMLInputElement)) return;
+  const indexAttr = el.dataset.setupName;
+  if (indexAttr === undefined) return;
+  const index = Number(indexAttr);
+  if (!Number.isInteger(index) || index < 0 || index >= ui.setup.entries.length) return;
+
+  ui.setup.entries[index].name = el.value;
+  const setupPlayer = el.closest('.setup-player');
+  const tokenEl = setupPlayer?.querySelector<HTMLElement>(`[data-token-for="${index}"] .token`);
+  if (tokenEl) {
+    tokenEl.textContent = initialOf(el.value);
+    tokenEl.title = el.value.trim() || `玩家${index + 1}`;
+  }
+  clearSetupErrorDom();
+}
+
+function handleChange(event: Event): void {
+  const el = event.target;
+  if (!(el instanceof HTMLSelectElement)) return;
+
+  // 控制方式：人类 / AI
+  const controllerAttr = el.dataset.setupController;
+  if (controllerAttr !== undefined) {
+    const index = Number(controllerAttr);
+    if (!Number.isInteger(index) || index < 0 || index >= ui.setup.entries.length) return;
+    if (el.value !== 'human' && el.value !== 'ai') return;
+    ui.setup.entries[index].controller = el.value;
+    el.classList.toggle('is-ai', el.value === 'ai');
+    clearSetupErrorDom();
+    return;
+  }
+
+  // 技能选择
+  const indexAttr = el.dataset.setupSkill;
+  if (indexAttr === undefined) return;
+  const index = Number(indexAttr);
+  if (!Number.isInteger(index) || index < 0 || index >= ui.setup.entries.length) return;
+  if (!isSkillId(el.value)) return;
+
+  ui.setup.entries[index].skillId = el.value;
+  const setupPlayer = el.closest('.setup-player');
+  const descEl = setupPlayer?.querySelector<HTMLElement>(`[data-skill-desc="${index}"]`);
+  if (descEl) descEl.textContent = SKILLS[el.value].description;
+  clearSetupErrorDom();
+}
+
+function handleKeydown(event: KeyboardEvent): void {
+  if (!ui.refereeOpen) return;
+
+  if (event.key === 'Escape') {
+    ui.refereeOpen = false;
+    render();
+    return;
+  }
+
+  // 简单的焦点陷阱：Tab 键只在弹窗内循环。
+  if (event.key === 'Tab') {
+    const modal = root.querySelector<HTMLElement>('.referee-modal');
+    if (!modal) return;
+    const focusables = Array.from(
+      modal.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    ).filter((el) => el.offsetParent !== null);
+    if (focusables.length === 0) return;
+
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+    const inside = active instanceof Node && modal.contains(active);
+
+    if (event.shiftKey) {
+      if (!inside || active === first) {
+        event.preventDefault();
+        last.focus();
+      }
+    } else if (active === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 渲染
+// ---------------------------------------------------------------------------
+
+function scrollLogsToBottom(): void {
+  for (const el of root.querySelectorAll<HTMLElement>('[data-log-scroll]')) {
+    el.scrollTop = el.scrollHeight;
+  }
+}
+
+function restoreFocus(focusKey: string | undefined): void {
+  if (!focusKey) return;
+  let el = root.querySelector<HTMLElement>(`[data-focus-key="${focusKey}"]`);
+
+  // 选定行动后操作列表被详情面板替换：把焦点交给「重选」按钮；
+  // 取消选择后菜单重新出现：把焦点交给第一个可用操作。
+  if (!el && focusKey.startsWith('op-')) {
+    el = root.querySelector<HTMLElement>('[data-focus-key="cancel-selection"]');
+  }
+  if (!el && focusKey === 'cancel-selection') {
+    el = root.querySelector<HTMLElement>('.op-btn:not([disabled])');
+  }
+  if (!el) return;
+  if (el instanceof HTMLButtonElement && el.disabled) return;
+  el.focus({ preventScroll: true });
+}
+
+function renderAppShell(): string {
+  if (ui.screen === 'handoff' && game && ui.handoff) {
+    return renderHandoffView(game, ui);
+  }
+  if (ui.screen === 'ai' && game && ui.ai) {
+    return renderAiView(game, ui);
+  }
+
+  let body = '';
+  if (!game || ui.screen === 'setup') {
+    body = renderSetupView(ui);
+  } else if (ui.screen === 'pick') {
+    body = renderPickView(game, ui);
+  } else if (ui.screen === 'turn') {
+    body = renderTurnView(game, ui);
+  } else {
+    body = renderResultView(game);
+  }
+
+  const modal = game && ui.refereeOpen ? renderRefereeModal(game, ui) : '';
+  return `
+    <div class="app-shell">
+      ${renderTopbar(game, ui)}
+      <main class="main">${body}</main>
+    </div>
+    ${modal}
+  `;
+}
+
+function render(): void {
+  const focusKey =
+    document.activeElement instanceof HTMLElement ? document.activeElement.dataset.focusKey : undefined;
+  root.innerHTML = renderAppShell();
+  restoreFocus(focusKey);
+  scrollLogsToBottom();
+}
+
+export function startApp(mount: HTMLElement): void {
+  root = mount;
+  root.addEventListener('click', handleClick);
+  root.addEventListener('input', handleInput);
+  root.addEventListener('change', handleChange);
+  document.addEventListener('keydown', handleKeydown);
+  if (aiTimer !== null) {
+    window.clearTimeout(aiTimer);
+    aiTimer = null;
+  }
+  aiRunId += 1;
+  game = null;
+  lastConfig = null;
+  ui = createInitialUiState();
+  render();
+}

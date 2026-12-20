@@ -1,0 +1,121 @@
+/**
+ * infoRules.ts — 搜区、查行列、手电与隐秘的信息公开规则。
+ *
+ * - 搜区、查行列只能指定「当前棋盘上的其他存活玩家」：
+ *   主棋盘阶段只能指定主棋盘上的玩家；死斗中只能指定同一场死斗的其他参与者；
+ * - 隐秘只免疫搜区与查行列，不免疫手电；
+ * - 死斗中被动技能全部失效，因此隐秘在死斗中不生效；
+ * - 手电公开所选行/列上全部存活玩家（主棋盘阶段）的真实位置，包括使用者自己；
+ * - 死斗 2×2 的四格分别对应左上（1a）、右上（1b）、左下（2a）、右下（2b）。
+ */
+
+import {
+  BOARD_SIZE,
+  COL_LETTERS,
+  GameState,
+  LineType,
+  PlayerState,
+  activePosition,
+  boardSizeFor,
+  formatCoord,
+  getPlayer,
+  quadrantOf,
+} from './state';
+
+export type SupportTargetResult =
+  | { ok: true; target: PlayerState }
+  | { ok: false; error: string };
+
+/** 隐秘是常驻被动；只有存活且未处于死斗（死斗中被动无效）时生效。 */
+export function isConcealed(player: PlayerState): boolean {
+  return player.alive && player.skillId === 'stealth' && !player.inDuel;
+}
+
+/**
+ * 校验搜区/查行列指定的目标。
+ * 死亡玩家、自己、不存在的玩家、不在同一棋盘的玩家、隐秘玩家都不可被指定。
+ */
+export function resolveSupportTarget(
+  state: GameState,
+  actor: PlayerState,
+  targetId: string,
+): SupportTargetResult {
+  if (targetId === actor.id) {
+    return { ok: false, error: '必须选择一名其他存活玩家作为目标。' };
+  }
+  const target = getPlayer(state, targetId);
+  if (!target) {
+    return { ok: false, error: '目标玩家不存在。' };
+  }
+  if (!target.alive) {
+    return { ok: false, error: '死亡玩家不能成为搜区或查行列的目标。' };
+  }
+  if (target.inDuel !== actor.inDuel) {
+    return {
+      ok: false,
+      error: actor.inDuel
+        ? '死斗中只能指定同一场死斗的其他参与者。'
+        : '目标不在当前棋盘上，不能被指定。',
+    };
+  }
+  if (isConcealed(target)) {
+    return { ok: false, error: `「隐秘」生效：${target.name} 不能被搜区或查行列指定为目标。` };
+  }
+  return { ok: true, target };
+}
+
+export function describeQuadrantReveal(target: PlayerState): string {
+  const pos = activePosition(target);
+  if (!pos) return `${target.name} 尚未选择位置。`;
+  const quadrant = quadrantOf(pos, boardSizeFor(target));
+  return `${target.name} 位于「${quadrant}」分区。`;
+}
+
+/** lineType 为 row 时公开第 row 行；为 col 时公开第 col 列。死斗中行号为 1~2、列号为 a~b。 */
+export function describeLineAnswer(target: PlayerState, lineType: LineType): string {
+  const pos = activePosition(target);
+  if (!pos) return `${target.name} 尚未选择位置。`;
+  if (lineType === 'row') {
+    return `${target.name} 位于第 ${pos.row} 行。`;
+  }
+  return `${target.name} 位于 ${COL_LETTERS[pos.col]} 列。`;
+}
+
+/** 行、列统一用 0~5 的序号；主棋盘行对应 1~6，列对应 a~f。 */
+export function validateLineIndex(index: number): string | null {
+  if (!Number.isInteger(index) || index < 0 || index >= BOARD_SIZE) {
+    return '必须选择棋盘上的一行或一列。';
+  }
+  return null;
+}
+
+export function lineLabel(lineType: LineType, index: number): string {
+  return lineType === 'row' ? `第 ${index + 1} 行` : `${COL_LETTERS[index]} 列`;
+}
+
+/** 所选行/列上的全部存活主棋盘玩家，按主行动顺序排列（手电只在主棋盘阶段可用）。 */
+export function getPlayersInLine(state: GameState, lineType: LineType, index: number): PlayerState[] {
+  return state.turnOrder
+    .map((id) => getPlayer(state, id))
+    .filter((player): player is PlayerState => !!player && player.alive && !player.inDuel)
+    .filter((player) => {
+      const pos = activePosition(player);
+      if (!pos) return false;
+      return lineType === 'row' ? pos.row === index + 1 : pos.col === index;
+    });
+}
+
+/** 把一组玩家及其真实位置格式化为公开文案。 */
+export function describeRevealedPositions(players: PlayerState[], lineType?: LineType): string {
+  if (players.length === 0) {
+    if (lineType === 'row') return '该行没有存活玩家。';
+    if (lineType === 'col') return '该列没有存活玩家。';
+    return '该行/列没有存活玩家。';
+  }
+  return players
+    .map((player) => {
+      const pos = activePosition(player);
+      return `${player.name}：${pos ? formatCoord(pos) : '位置未知'}`;
+    })
+    .join('；');
+}

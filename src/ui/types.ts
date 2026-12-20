@@ -1,0 +1,69 @@
+import type { Coord, Direction, LineType, PlayerController, SkillId } from '../engine/state';
+
+export type Screen = 'setup' | 'handoff' | 'pick' | 'ai' | 'turn' | 'result';
+
+export type SetupEntry = {
+  name: string;
+  skillId: SkillId;
+  controller: PlayerController;
+};
+
+export type AiStep = {
+  playerId: string;
+  purpose: HandoffPurpose;
+};
+
+export type Selection =
+  | { type: 'le'; footStrengthTwo: boolean }
+  | { type: 'walkTwo' }
+  | { type: 'searchArea' }
+  | { type: 'inspectLine' }
+  | { type: 'normalAttack' }
+  | { type: 'flashlight' }
+  | { type: 'heavyStrike' }
+  | { type: 'goldenBlade' }
+  | { type: 'bow' }
+  | { type: 'curse' }
+  | { type: 'sprint' }
+  | { type: 'stun' }
+  | { type: 'spikes' }
+  | { type: 'crush' }
+  | { type: 'invincible' }
+  | { type: 'domain' };
+
+export type SelectionType = Selection['type'];
+
+export type HandoffPurpose = 'pick' | 'turn';
+
+export type HandoffState = {
+  playerId: string;
+  purpose: HandoffPurpose;
+};
+
+export type UiState = {
+  screen: Screen;
+  setup: {
+    count: number;
+    /** 固定保存 6 个席位，切换人数时不丢失已填写的名字与技能。 */
+    entries: SetupEntry[];
+  };
+  handoff: HandoffState | null;
+  /** AI 正在思考/选位的自动流程（全屏遮罩，不显示任何私密信息）。 */
+  ai: AiStep | null;
+  pickCoord: Coord | null;
+  selection: Selection | null;
+  /** 移动、普通攻击、金刀、弓箭、诅咒、疾跑的棋盘目标格。 */
+  boardTarget: Coord | null;
+  /** 搜区、查行列的目标玩家 id。 */
+  supportTargetId: string | null;
+  /** 查行列 / 手电询问的是行还是列。 */
+  lineType: LineType;
+  /** 手电选择的行/列序号（0~5）。 */
+  lineIndex: number | null;
+  /** 大压选择的攻击方向。 */
+  crushDirection: Direction | null;
+  /** 待结算补刀的追加攻击目标格。 */
+  finisherTarget: Coord | null;
+  error: string | null;
+  refereeOpen: boolean;
+};

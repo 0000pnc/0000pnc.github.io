@@ -1,0 +1,105 @@
+import { expect } from 'vitest';
+import {
+  Coord,
+  GameAction,
+  GameState,
+  PlayerState,
+  SkillId,
+  formatCoord,
+  getCurrentPlayer,
+  parseCoord,
+  requirePlayer,
+} from '../src/engine/state';
+import {
+  EngineResult,
+  Rng,
+  applyAction,
+  createGame,
+  pickStartPosition,
+} from '../src/engine/turnEngine';
+
+/** 常数 rng=0.999999999 时 Fisher-Yates 不交换任何元素，顺序恒为 p1..pN。 */
+export const FIXED_RNG = () => 0.999999999;
+
+export type PlayerSpec = {
+  skillId: SkillId;
+  at: string;
+  name?: string;
+  controller?: 'human' | 'ai';
+};
+
+/** 创建并完成选位的对局；固定行动顺序为 p1 → p2 → …，当前行动者为 p1。 */
+export function started(specs: PlayerSpec[]): GameState {
+  const state = createGame(
+    {
+      players: specs.map((spec, index) => ({
+        name: spec.name ?? `玩家${index + 1}`,
+        skillId: spec.skillId,
+        controller: spec.controller,
+      })),
+    },
+    FIXED_RNG,
+  );
+  expect(state.turnOrder).toEqual(specs.map((_, index) => `p${index + 1}`));
+
+  for (const id of state.turnOrder) {
+    const index = Number(id.slice(1)) - 1;
+    const coord = parseCoord(specs[index].at);
+    if (!coord) throw new Error(`测试坐标无效：${specs[index].at}`);
+    const result = pickStartPosition(state, id, coord);
+    if (!result.ok) throw new Error(`选位失败：${result.error}`);
+  }
+  return state;
+}
+
+/** 断言行动合法并返回原 state。 */
+export function must(state: GameState, action: GameAction, rng?: Rng): GameState {
+  const result = applyAction(state, action, rng);
+  if (!result.ok) throw new Error(`预期行动合法，但被拒绝：${result.error}`);
+  return result.state;
+}
+
+export function attempt(state: GameState, action: GameAction, rng?: Rng): EngineResult {
+  return applyAction(state, action, rng);
+}
+
+export function c(text: string): Coord {
+  const coord = parseCoord(text);
+  if (!coord) throw new Error(`测试坐标无效：${text}`);
+  return coord;
+}
+
+export function p(state: GameState, id: string): PlayerState {
+  return requirePlayer(state, id);
+}
+
+export function pos(state: GameState, id: string): string {
+  const player = p(state, id);
+  if (!player.position) throw new Error(`${id} 尚未选位`);
+  return formatCoord(player.position);
+}
+
+/** 当前实际行动者：正常阶段为主行动顺序当前玩家；死斗进行中为死斗当前玩家。 */
+export function current(state: GameState): string {
+  return getCurrentPlayer(state).id;
+}
+
+export function lastPublic(state: GameState): string {
+  return state.publicLog[state.publicLog.length - 1]?.text ?? '';
+}
+
+export function allPublicText(state: GameState): string {
+  return state.publicLog.map((entry) => entry.text).join('\n');
+}
+
+export function allPrivateText(state: GameState, id: string): string {
+  return (state.privateLogs[id] ?? []).map((entry) => entry.text).join('\n');
+}
+
+/**
+ * 用「手电」照射第 6 行来空过当前回合。
+ * 仅用于当前玩家技能为手电的测试角色。
+ */
+export function flashPass(state: GameState): GameState {
+  return must(state, { type: 'flashlight', lineType: 'row', index: 5 });
+}

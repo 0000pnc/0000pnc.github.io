@@ -1,0 +1,1003 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0a0f1e" />
+    <meta
+      name="description"
+      content="《暗棋棋盘》本地热座网页版：2~6 人隐藏信息棋盘游戏，由机器担任裁判。"
+    />
+    <title>暗棋棋盘 · 隐藏信息棋盘游戏</title>
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <script type="module" crossorigin>(function(){let e=document.createElement(`link`).relList;if(e&&e.supports&&e.supports(`modulepreload`))return;for(let e of document.querySelectorAll(`link[rel="modulepreload"]`))t(e);new MutationObserver(e=>{for(let n of e)if(n.type===`childList`)for(let e of n.addedNodes)e.tagName===`LINK`&&e.rel===`modulepreload`&&t(e)}).observe(document,{childList:!0,subtree:!0});function t(e){var t;if(e.ep)return;e.ep=!0;let n=(t={},e.integrity&&(t.integrity=e.integrity),e.referrerPolicy&&(t.referrerPolicy=e.referrerPolicy),t.credentials=e.crossOrigin===`use-credentials`?`include`:e.crossOrigin===`anonymous`?`omit`:`same-origin`,t);fetch(e.href,n)}})();var e=[`a`,`b`,`c`,`d`,`e`,`f`],t=[`up`,`right`,`down`,`left`];function n(e,t=6){return!!e&&Number.isInteger(e.row)&&Number.isInteger(e.col)&&e.row>=1&&e.row<=t&&e.col>=0&&e.col<t}function r(t){return`${t.row}${e[t.col]}`}function i(t){return`${t.row}${e[t.col]??`?`}`}function a(t){let n=/^([1-6])([a-f])$/.exec(t.trim());return n?{row:Number(n[1]),col:e.indexOf(n[2])}:null}function o(e,t){return!!e&&!!t&&e.row===t.row&&e.col===t.col}function s(e,t){return Math.abs(e.row-t.row)+Math.abs(e.col-t.col)}function c(e,t=6){return[{row:e.row-1,col:e.col},{row:e.row,col:e.col+1},{row:e.row+1,col:e.col},{row:e.row,col:e.col-1}].filter(e=>n(e,t))}function l(e,t=6){return[{row:e.row-1,col:e.col-1},{row:e.row-1,col:e.col+1},{row:e.row+1,col:e.col-1},{row:e.row+1,col:e.col+1}].filter(e=>n(e,t))}function u(e=6){let t=[];for(let n=1;n<=e;n+=1)for(let r=0;r<e;r+=1)t.push({row:n,col:r});return t}function d(e,t=6){let n=t/2,r=e.row<=Math.ceil(n),i=e.col<n;return r?i?`左上`:`右上`:i?`左下`:`右下`}function f(t,n=6){return e.slice(0,n).map((e,n)=>({row:t,col:n}))}function p(e,t=6){return Array.from({length:t},(t,n)=>({row:n+1,col:e}))}function m(e){switch(e){case`up`:return{row:-1,col:0};case`right`:return{row:0,col:1};case`down`:return{row:1,col:0};case`left`:return{row:0,col:-1}}}function h(e,t,n=1){let r=m(t);return{row:e.row+r.row*n,col:e.col+r.col*n}}function g(e){return e.inDuel?e.duelPosition??null:e.position}function _(e,t){e.inDuel?e.duelPosition={...t}:e.position={...t}}function ee(e){return e.inDuel?2:6}function v(e,t){return e.players.find(e=>e.id===t)}function y(e,t){let n=v(e,t);if(!n)throw Error(`玩家不存在：${t}`);return n}function te(e){return e.players.filter(e=>e.alive)}function ne(e){return e.turnOrder.map(t=>v(e,t)).filter(e=>!!e)}function re(e){return e.duel?e.duel.order.map(t=>v(e,t)).filter(e=>!!e):[]}function ie(e){let t=e.turnOrder[e.currentPlayerIndex];if(!t)throw Error(`当前没有可行动的玩家。`);return y(e,t)}function b(e){if(e.phase===`duel`){if(!e.duel||e.duel.stage!==`active`)throw Error(`死斗尚在选位阶段，当前没有行动玩家。`);let t=e.duel.order[e.duel.currentIndex];if(!t)throw Error(`当前没有可行动的死斗玩家。`);return y(e,t)}return ie(e)}function x(e){if(e.phase===`picking`){let t=e.turnOrder[e.pickIndex];return t?y(e,t):null}if(e.phase===`duel`&&e.duel?.stage===`picking`){let t=e.duel.order[e.duel.pickIndex];return t?y(e,t):null}return null}function ae(e){return e.alive&&e.invincibleTurns>0}function S(e,t){return e.players.findIndex(e=>e.id===t)}function oe(e,t,n,r){let i={id:e.nextLogId,turn:e.turnNumber,kind:t,text:n,...r?{event:r}:{}};return e.nextLogId+=1,i}function C(e,t,n,r){let i=oe(e,t,n,r);return e.publicLog.push(i),i}function w(e,t,n,r){let i=oe(e,n,r);return(e.privateLogs[t]??(e.privateLogs[t]=[])).push(i),i}function se(e,t=6){return c(e,t)}function ce(e,t=6){let n=new Map;for(let r of c(e,t))for(let e of c(r,t))n.set(`${e.row},${e.col}`,e);return[...n.values()]}function le(e,t,n=6){return ce(e,n).some(e=>o(e,t))}function ue(e,t,r,i=6){let a=g(e);return a?n(t,i)?e.consecutiveLeCount>=2?`不能连续三个自己的回合使用「了」，本回合请选择其他行动。`:r?e.inDuel?`死斗中被动技能无效，不能触发「足力健」。`:e.skillId===`footStrength`?e.footStrengthUsedLastTurn?`「足力健」不能连续两个自己的回合都触发走 2 格。`:le(a,t,i)?null:`足力健的「了」只能走到恰好 2 步可达的格子（可拐弯）。`:`只有拥有「足力健」的玩家才能用「了」走 2 格。`:function(e,t){return Math.abs(e.row-t.row)+Math.abs(e.col-t.col)===1}(a,t)?null:`「了」只能走到上下左右相邻的 1 格。`:`目标格不在棋盘内。`:`尚未选择初始位置，无法移动。`}function de(e,t,r=6){let i=g(e);return i?n(t,r)?le(i,t,r)?null:`「走 2 步」必须沿上下左右恰好走 2 步（可以拐弯）。`:`目标格不在棋盘内。`:`尚未选择初始位置，无法移动。`}function et(e){return e.alive&&!e.inDuel&&e.skillId===`footStrength`&&e.consecutiveLeCount<2&&!e.footStrengthUsedLastTurn}function tt(e,t){let n=g(e);if(!n)return[];let r=e.inDuel?2:6;return t===`le`?e.consecutiveLeCount>=2?[]:se(n,r):t===`walkTwo`?ce(n,r):t===`sprint`?e.inDuel?[]:function(e){let t=g(e);return t?u(ee(e)).filter(e=>s(t,e)<=6):[]}(e):et(e)?ce(n,r):[]}function nt(e){return e.killedIds.length>0||e.selfKilled?`death`:e.hit||e.selfBlocked?`combat`:`action`}function rt(e){e.hp=0,e.alive=!1}function it(e,t){return t.map(t=>v(e,t)?.name).filter(e=>!!e).join(`、`)}function at(e,t,n,r=`未命中任何玩家。`){let i=it(e,t),a=it(e,n);return i&&a?`命中：${i} 死亡；${a} 处于无敌，未受伤。`:i?`命中：${i} 死亡。`:a?`命中，但 ${a} 处于无敌，未受伤。`:r}function T(e,t,n,r={}){let i=g(t);if(!i)throw Error(`攻击者尚未选择初始位置。`);let a=o(i,n),s=e.players.filter(e=>e.alive&&e.id!==t.id&&e.inDuel===t.inDuel&&o(g(e),n)),c=[],l=[];for(let e of s)ae(e)?l.push(e.id):(rt(e),c.push(e.id));let u=!1,d=!1;return r.selfHarm!==!1&&a&&s.length===0&&(ae(t)?d=!0:(rt(t),u=!0)),{target:n,targetWasOwnCell:a,hit:s.length>0,killedIds:c,blockedIds:l,selfKilled:u,selfBlocked:d}}function E(e,t,n){return t.hit?at(e,t.killedIds,t.blockedIds):t.selfKilled?`未命中其他玩家；${n} 死亡。`:t.selfBlocked?`未命中其他玩家；无敌生效，${n} 未受伤。`:`未命中任何玩家。`}function ot(e,t=6){let n=g(e);return n?[n,...c(n,t)]:[]}function st(e,t,r=6){return g(e)?n(t,r)?ot(e,r).some(e=>o(e,t))?null:`普通攻击只能攻击自己所在格或上下左右相邻格。`:`目标格不在棋盘内。`:`尚未选择初始位置，无法攻击。`}function ct(e,t=6){let n=g(e);return n?l(n,t):[]}function lt(e,t,r=6){return g(e)?n(t,r)?ct(e,r).some(e=>o(e,t))?null:`「金刀」只能攻击斜对角相邻的 1 格。`:`目标格不在棋盘内。`:`尚未选择初始位置，无法攻击。`}function ut(e=6){return u(e)}function dt(e,t=6){return n(e,t)?null:`目标格不在棋盘内。`}function en(e,t=6){return n(e,t)?null:`目标格不在棋盘内。`}function tn(e,t=6){let r=g(e);if(!r)return[];let i=[];for(let e=-1;e<=1;e+=1)for(let a=-1;a<=1;a+=1){if(e===0&&a===0)continue;let o={row:r.row+e,col:r.col+a};n(o,t)&&i.push(o)}return i}function nn(e,r=6){let i=g(e);if(!i)return[];let a=[];for(let e of t)for(let t of[1,2]){let o=h(i,e,t);n(o,r)&&a.push(o)}return a}function rn(e,t,r=6){let i=g(e);if(!i)return[];let a=[];for(let e=1;e<=3;e+=1){let o=h(i,t,e);n(o,r)&&a.push(o)}return a}function an(e,t,n){let i=new Set(n.map(r)),a=e.players.filter(e=>{var n;return e.alive&&e.id!==t.id&&e.inDuel===t.inDuel&&i.has((n=g(e))?r(n):``)}),o=[],s=[];for(let e of a)ae(e)?s.push(e.id):(rt(e),o.push(e.id));return{targets:n.map(e=>({...e})),killedIds:o,blockedIds:s}}function on(e,t){return at(e,t.killedIds,t.blockedIds)}function sn(e,t=.5){if(ae(e))return{blocked:!0,died:!1};let n=Math.round((e.hp-t)*10)/10;return n<=0?(e.hp=0,e.alive=!1,{blocked:!1,died:!0}):(e.hp=n,{blocked:!1,died:!1})}function cn(e,t,n){let r=g(t);if(!r)throw Error(`施放者尚未选择初始位置。`);let i=o(r,n),a=e.players.filter(e=>e.alive&&e.id!==t.id&&e.inDuel===t.inDuel&&o(g(e),n)),s=[],c=[],l=[];for(let e of a){let t=sn(e,.5);t.blocked?c.push(e.id):(s.push(e.id),t.died&&l.push(e.id))}let u=!1,d=!1,f=!1;if(a.length===0&&i){let e=sn(t,.5);e.blocked?d=!0:(u=!0,e.died&&(f=!0))}return{target:n,targetWasOwnCell:i,hit:a.length>0,affectedIds:s,blockedIds:c,diedIds:l,selfAffected:u,selfBlocked:d,selfDied:f}}function ln(e,t,n){if(t.hit){let n=it(e,t.affectedIds),r=it(e,t.blockedIds),i=it(e,t.diedIds),a=[];return n&&a.push(t.affectedIds.length>1?`${n} 各扣 0.5 点血量`:`${n} 扣除 0.5 点血量`),r&&a.push(`${r} 处于无敌，未扣血`),i&&a.push(`${i} 死亡`),`命中：${a.join(`；`)}。`}return t.selfBlocked?`未命中其他玩家；无敌生效，${n} 未扣血。`:t.selfDied?`未命中其他玩家；${n} 扣除 0.5 点血量后死亡。`:t.selfAffected?`未命中其他玩家；${n} 扣除 0.5 点血量。`:`未命中任何玩家。`}function un(e,t){return e.inDuel?{eligible:!1,reason:`死斗中技能（包括被动与触发技能）不可用。`}:e.skillId===`finisher`?e.skillUsesLeft!==null&&e.skillUsesLeft<=0?{eligible:!1,reason:`「补刀」次数已用完。`}:e.alive?t.hit?{eligible:!1,reason:`普通攻击已命中 ${i(t.target)} 内的玩家（即使被无敌挡下），不触发补刀。`}:t.selfKilled?{eligible:!1,reason:`自己已死亡，不能补刀。`}:{eligible:!0}:{eligible:!1,reason:`自己已死亡，不能补刀。`}:{eligible:!1,reason:`未拥有「补刀」。`}}function dn(e){return e.alive&&e.skillId===`stealth`&&!e.inDuel}function er(e,t,n){if(n===t.id)return{ok:!1,error:`必须选择一名其他存活玩家作为目标。`};let r=v(e,n);return r?r.alive?r.inDuel===t.inDuel?dn(r)?{ok:!1,error:`「隐秘」生效：${r.name} 不能被搜区或查行列指定为目标。`}:{ok:!0,target:r}:{ok:!1,error:t.inDuel?`死斗中只能指定同一场死斗的其他参与者。`:`目标不在当前棋盘上，不能被指定。`}:{ok:!1,error:`死亡玩家不能成为搜区或查行列的目标。`}:{ok:!1,error:`目标玩家不存在。`}}function tr(e){let t=g(e);if(!t)return`${e.name} 尚未选择位置。`;let n=d(t,ee(e));return`${e.name} 位于「${n}」分区。`}function nr(t,n){let r=g(t);return r?n===`row`?`${t.name} 位于第 ${r.row} 行。`:`${t.name} 位于 ${e[r.col]} 列。`:`${t.name} 尚未选择位置。`}function rr(t,n){return t===`row`?`第 ${n+1} 行`:`${e[n]} 列`}var ir=[`flashlight`,`heavyStrike`,`goldenBlade`,`bow`,`curse`,`footStrength`,`sprint`,`stun`,`spikes`,`crush`,`finisher`,`invincible`,`domain`,`returnSpear`,`stealth`],D={flashlight:{id:`flashlight`,name:`手电`,kind:`active`,uses:null,tagline:`无限制 · 主动`,description:`选择一行或一列，公开该行/列上所有存活玩家的真实位置，包括自己。`},heavyStrike:{id:`heavyStrike`,name:`重击`,kind:`active`,uses:1,tagline:`1 次 · 主动`,description:`攻击周围一圈 8 格（不含自己所在格）；需公开自己的位置，并公开结果。`},goldenBlade:{id:`goldenBlade`,name:`金刀`,kind:`active`,uses:6,tagline:`6 次 · 主动`,description:`攻击斜对角相邻的 1 格。裁判内部扣除次数；公开日志只显示攻击目标与结果，不出现技能名。`},bow:{id:`bow`,name:`弓箭`,kind:`active`,uses:1,tagline:`1 次 · 主动`,description:`攻击棋盘上任意一格。攻击自己所在格时按普通攻击规则结算。`},curse:{id:`curse`,name:`诅咒`,kind:`active`,uses:4,tagline:`4 次 · 主动`,description:`对任意一格施放诅咒：格内有其他存活玩家时，他们各扣 0.5 点血量；诅咒自己所在格且格内无其他玩家时，自己扣 0.5 点血量；无敌可挡。公开目标格与结果。`},footStrength:{id:`footStrength`,name:`足力健`,kind:`passive`,uses:null,tagline:`无限制 · 被动`,description:`使用「了」时可选择走 2 格，但不能连续两个自己的回合都触发；仍然计入连续「了」，不公开位置。死斗中无效。`},sprint:{id:`sprint`,name:`疾跑`,kind:`active`,uses:2,tagline:`2 次 · 主动`,description:`本回合移动至多 6 格，可拐弯、可不走满、可穿过或与其他玩家重叠；不公开出发位置与落点，并清空连续「了」计数。`},stun:{id:`stun`,name:`眩晕`,kind:`active`,uses:2,tagline:`2 次 · 主动 · 仅双人`,description:`仅双人模式可用。对方接下来的 2 个回合被跳过，你立即获得 2 个额外行动回合；然后轮到对方正常行动。`,requiresTwoPlayers:!0},spikes:{id:`spikes`,name:`尖刺`,kind:`active`,uses:1,tagline:`1 次 · 主动`,description:`同时攻击上下左右距离 1 和 2 的十字 8 格（不含自己所在格）；需公开自己的位置，并公开结果。`},crush:{id:`crush`,name:`大压`,kind:`active`,uses:2,tagline:`2 次 · 主动`,description:`选择上下左右一个方向，攻击该方向距离 1~3 的格子（不含自己所在格）；公开被攻击的格子与结果。`},finisher:{id:`finisher`,name:`补刀`,kind:`trigger`,uses:4,tagline:`4 次 · 触发`,description:`普通攻击未命中任何其他玩家时，可立即再普通攻击一次；不可连锁，不占用额外回合。死斗中无效。`},invincible:{id:`invincible`,name:`无敌`,kind:`active`,uses:1,tagline:`1 次 · 主动`,description:`使用当回合立即免疫所有伤害，并连续免疫 5 个自己的回合（含当前回合），第 6 个自己的回合开始前失效；可挡死斗伤害与诅咒/领域扣半。`},domain:{id:`domain`,name:`领域`,kind:`active`,uses:null,tagline:`无限制 · 主动`,description:`以自己为中心的 3×3 范围内所有存活玩家被拉入 2×2 死斗，自己固定先手；若范围内只有自己，则自己扣 0.5 点血量（无敌可挡）。死斗中只能使用普通操作。`},returnSpear:{id:`returnSpear`,name:`回马枪`,kind:`passive`,uses:null,tagline:`无限制 · 被动`,description:`进行普通操作 2「走 2 步」时，同时攻击出发点格内的其他玩家；不对足力健的「了」或疾跑生效，死斗中无效。触发只记入裁判侧。`},stealth:{id:`stealth`,name:`隐秘`,kind:`passive`,uses:null,tagline:`常驻 · 被动`,description:`不能被「搜区」和「查行列」指定为目标；不免疫「手电」。死斗中无效。`}};function ar(e){return ir.includes(e)}function or(e){return D[e]}function O(e){return D[e].name}function sr(e){return D[e].kind===`active`}function k(e,t,n){return t.alive?e.phase===`duel`||t.inDuel?`死斗中所有技能不可用（包括被动与触发技能），只能使用普通操作。`:e.phase===`normal`?t.skillId===n?sr(n)?D[n].requiresTwoPlayers&&e.players.length!==2?`「${O(n)}」仅在双人模式可用。`:t.skillUsesLeft!==null&&t.skillUsesLeft<=0?`「${O(n)}」的使用次数已用完。`:null:`「${O(n)}」不是主动技能，不能单独作为技能操作使用。`:`你的技能是「${O(t.skillId)}」，不能使用「${O(n)}」。`:`当前阶段不能使用技能。`:`已死亡的玩家不能行动。`}function A(e,t){return t.skillUsesLeft!==null&&(t.skillUsesLeft=Math.max(0,t.skillUsesLeft-1),w(e,t.id,`skill`,`裁判记录：扣除「${O(t.skillId)}」1 次，剩余 ${t.skillUsesLeft} 次。`)),t.skillUsesLeft}function j(e){return{ok:!0,state:e}}function M(e){return{ok:!1,error:e}}function cr(e,t){let n=[...e];for(let e=n.length-1;e>0;--e){let r=t(),i=Math.floor((Number.isFinite(r)?Math.min(Math.max(r,0),.999999999):0)*(e+1));[n[e],n[i]]=[n[i],n[e]]}return n}function lr(e){if(!e||!Array.isArray(e.players))return`对局配置无效。`;if(e.players.length<2||e.players.length>6)return`玩家人数必须为 2~6 人。`;let t=new Set;for(let n=0;n<e.players.length;n+=1){let r=e.players[n],i=(r.name??``).trim();if(!i)return`玩家 ${n+1} 需要一个名字。`;if(i.length>12)return`玩家 ${n+1} 的名字不能超过 12 个字符。`;if(t.has(i))return`玩家名字不能重复：${i}。`;if(t.add(i),!ar(r.skillId))return`玩家 ${n+1} 选择了不支持的技能。`;if(r.skillId===`stun`&&e.players.length!==2)return`「眩晕」仅在双人模式可用，请更换玩家 ${n+1}（${i}）的技能。`;if(r.controller!==void 0&&r.controller!==`human`&&r.controller!==`ai`)return`玩家 ${n+1} 的控制方式无效。`}return null}function ur(e,t=Math.random){let n=lr(e);if(n)throw Error(n);let r=e.players.map((e,t)=>({id:`p${t+1}`,name:e.name.trim(),isAi:e.controller===`ai`,position:null,hp:1,alive:!0,skillId:e.skillId,skillUsesLeft:function(e){return D[e].uses}(e.skillId),consecutiveLeCount:0,invincibleTurns:0,footStrengthUsedLastTurn:!1,extraTurns:0,stunSkipTurns:0,inDuel:!1})),i=cr(r.map(e=>e.id),t),a={};for(let e of r)a[e.id]=[];let o={players:r,turnOrder:i,currentPlayerIndex:0,phase:`picking`,turnNumber:0,pickIndex:0,pendingFinisher:null,duel:null,winnerIds:[],result:null,publicLog:[],privateLogs:a,nextLogId:1};return C(o,`system`,`对局开始：随机决定选位顺序与行动顺序为 ${i.map(e=>y(o,e).name).join(` → `)}。`),o}function dr(e,t,r){if(e.phase===`duel`&&e.duel?.stage===`picking`){let a=e.duel,o=x(e);if(!o)return M(`当前没有等待死斗选位的玩家。`);if(o.id!==t){let n=v(e,t);return M(n?`还没轮到 ${n.name} 选择死斗站位。`:`玩家不存在，无法选位。`)}return n(r,a.mapSize)?(o.duelPosition={...r},w(e,o.id,`duel`,`死斗秘密站位：${i(r)}。`),C(e,`duel`,`${o.name} 已秘密选好死斗站位。`),a.pickIndex+=1,a.pickIndex>=a.order.length&&(a.stage=`active`,a.currentIndex=0,C(e,`duel`,`所有死斗参与者已秘密选好站位，死斗正式开始！先手：${y(e,a.order[0]).name}。`)),j(e)):M(`死斗站位必须在 2×2 地图内（1a、1b、2a、2b）。`)}if(e.phase!==`picking`)return M(`当前不在选位阶段。`);let a=x(e);if(!a)return M(`当前没有等待选位的玩家。`);if(a.id!==t){let n=v(e,t);return M(n?`还没轮到 ${n.name} 选位。`:`玩家不存在，无法选位。`)}return n(r)?(a.position={...r},w(e,a.id,`system`,`秘密选择初始位置：${i(r)}。`),C(e,`system`,`${a.name} 已秘密选好初始位置。`),e.pickIndex+=1,e.pickIndex>=e.turnOrder.length&&(e.phase=`normal`,e.currentPlayerIndex=0,e.turnNumber=1,C(e,`system`,`所有玩家已选好初始位置，对局正式开始。`)),j(e)):M(`初始位置必须在棋盘内。`)}function ei(e,t){let n=e.turnOrder.length;for(let r=1;r<=n;r+=1){let i=(t+r)%n;if(v(e,e.turnOrder[i])?.alive)return i}return t}function ti(e,t){e.alive&&(e.invincibleTurns>0&&--e.invincibleTurns,e.footStrengthUsedLastTurn=t)}function ni(e,t){let n=ie(e);if(ti(n,t),e.turnNumber+=1,n.alive&&n.extraTurns>0){--n.extraTurns;return}let r=ei(e,e.currentPlayerIndex);e.currentPlayerIndex=r;let i=v(e,e.turnOrder[r]);if(i&&i.alive)for(;i.stunSkipTurns>0;)--i.stunSkipTurns,C(e,`stun`,`${i.name} 的回合被跳过（眩晕，剩余 ${i.stunSkipTurns} 个跳过回合）。`),e.turnNumber+=1}function ri(e){if(e.phase===`gameOver`)return!0;if(e.phase===`duel`)return!1;let t=te(e);if(t.length>1)return!1;if(e.phase=`gameOver`,e.pendingFinisher=null,e.pickIndex<e.turnOrder.length&&(e.pickIndex=e.turnOrder.length),t.length===1){let n=t[0];e.result=`winner`,e.winnerIds=[n.id],C(e,`system`,`对局结束：${n.name} 是最后的存活者，获得胜利！`)}else e.result=`draw`,e.winnerIds=[],C(e,`system`,`对局结束：本次结算后无存活者，本局平局。`);return!0}function N(e,t){ri(e)||ni(e,t)}function P(e){e.consecutiveLeCount=0}function ii(e,t){return e.length>0?`death`:t.length>0?`combat`:`skill`}function ai(e,t,n=Math.random){if(e.phase===`gameOver`)return M(`对局已经结束，不能继续行动。`);if(e.phase===`picking`||e.phase===`duel`&&e.duel?.stage===`picking`)return M(`选位阶段尚未完成，不能执行行动。`);if(e.phase===`duel`)return to(e,t);if(e.phase!==`normal`)return M(`当前游戏阶段不支持该行动。`);let r=b(e);if(!r.alive)return M(`当前玩家已死亡，无法行动。`);if(!g(r))return M(`当前玩家尚未选择初始位置。`);if(e.pendingFinisher)return e.pendingFinisher.playerId===r.id?t.type===`finisherAttack`?di(e,r,t.target):t.type===`declineFinisher`?ea(e,r):M(`「补刀」尚未结算：请选择追加攻击目标，或放弃补刀。`):M(`补刀状态异常：当前行动玩家与待补刀玩家不一致。`);switch(t.type){case`le`:return oi(e,r,t.to,t.footStrengthTwo===!0);case`walkTwo`:return si(e,r,t.to);case`searchArea`:return ci(e,r,t.targetId);case`inspectLine`:return li(e,r,t.targetId,t.lineType);case`normalAttack`:return ui(e,r,t.target);case`flashlight`:return ta(e,r,t.lineType,t.index);case`heavyStrike`:return na(e,r);case`goldenBlade`:return ra(e,r,t.target);case`bow`:return ia(e,r,t.target);case`curse`:return aa(e,r,t.target);case`sprint`:return oa(e,r,t.to);case`stun`:return sa(e,r);case`spikes`:return ca(e,r);case`crush`:return la(e,r,t.direction);case`invincible`:return ua(e,r);case`domain`:return da(e,r,n);case`finisherAttack`:case`declineFinisher`:return M(`当前没有待结算的「补刀」。`);default:return M(`未知的行动类型。`)}}function oi(e,t,r,a){if(!n(r))return M(`目标格不在棋盘内。`);let o=ue(t,r,a);return o?M(o):(_(t,r),t.consecutiveLeCount+=1,a&&w(e,t.id,`action`,`裁判记录：触发「足力健」，本次「了」走 2 格并到达 ${i(r)}（位置不公开）。`),C(e,`action`,`${t.name} 执行了普通操作「了」。`,{type:`move`,actorId:t.id,kind:`le`}),N(e,a),j(e))}function si(e,t,n){let r=g(t);if(!r)return M(`尚未选择初始位置，无法移动。`);let a=de(t,n);if(a)return M(a);if(_(t,n),P(t),C(e,`action`,`${t.name} 执行了普通操作「走 2 步」，出发位置为 ${i(r)}。`,{type:`move_walkTwo`,actorId:t.id,origin:{...r}}),t.alive&&t.skillId===`returnSpear`&&!t.inDuel){let n=T(e,t,r,{selfHarm:!1}),a=E(e,n,t.name);w(e,t.id,`skill`,`裁判记录：触发「回马枪」，攻击出发点 ${i(r)}，结果：${a}`),n.hit&&C(e,nt(n),`${t.name} 攻击 ${i(r)}：${a}`)}return N(e,!1),j(e)}function ci(e,t,n){let r=er(e,t,n);if(!r.ok)return M(r.error);P(t);let i=g(r.target);return C(e,`info`,`${t.name} 对 ${r.target.name} 执行「搜区」：${tr(r.target)}`,i?{type:`reveal_quadrant`,targetId:r.target.id,quadrant:d(i,r.target.inDuel?2:6)}:void 0),N(e,!1),j(e)}function li(e,t,n,r){if(r!==`row`&&r!==`col`)return M(`查行列必须指定询问行或列。`);let i=er(e,t,n);if(!i.ok)return M(i.error);P(t);let a=r===`row`?`所在行`:`所在列`,o=g(i.target);return C(e,`info`,`${t.name} 对 ${i.target.name} 执行「查行列」，询问${a}：${nr(i.target,r)}`,o?{type:`reveal_line`,targetId:i.target.id,lineType:r,index:r===`row`?o.row-1:o.col}:void 0),N(e,!1),j(e)}function ui(e,t,n){let r=st(t,n);if(r)return M(r);P(t);let a=T(e,t,n),o=E(e,a,t.name);return C(e,nt(a),`${t.name} 攻击 ${i(n)}：${o}`),un(t,a).eligible?(e.pendingFinisher={playerId:t.id},w(e,t.id,`skill`,`「补刀」触发：普通攻击未命中任何玩家，可追加一次普通攻击（剩余 ${t.skillUsesLeft??`∞`} 次）。等待玩家选择。`),j(e)):(N(e,!1),j(e))}function di(e,t,n){if(!e.pendingFinisher||e.pendingFinisher.playerId!==t.id)return M(`当前没有待结算的「补刀」。`);if(!t.alive)return M(`自己已死亡，不能补刀。`);if(t.skillId!==`finisher`)return M(`未拥有「补刀」，不能追加攻击。`);let r=t.skillUsesLeft;if(r===null||r<=0)return M(`「补刀」次数已用完。`);let a=st(t,n);if(a)return M(a);t.skillUsesLeft=r-1,e.pendingFinisher=null;let o=T(e,t,n),s=E(e,o,t.name);return w(e,t.id,`skill`,`发动「补刀」：追加普通攻击 ${i(n)}（剩余 ${t.skillUsesLeft} 次）。`),C(e,nt(o),`${t.name} 再次攻击 ${i(n)}：${s}`),N(e,!1),j(e)}function ea(e,t){return!e.pendingFinisher||e.pendingFinisher.playerId!==t.id?M(`当前没有待结算的「补刀」。`):(e.pendingFinisher=null,w(e,t.id,`skill`,`放弃发动「补刀」。`),N(e,!1),j(e))}function ta(e,t,n,r){let a=k(e,t,`flashlight`);if(a)return M(a);if(n!==`row`&&n!==`col`)return M(`手电必须选择一行或一列。`);let o=!Number.isInteger(r)||r<0||r>=6?`必须选择棋盘上的一行或一列。`:null;if(o)return M(o);P(t);let s=function(e,t,n){return e.turnOrder.map(t=>v(e,t)).filter(e=>!!e&&e.alive&&!e.inDuel).filter(e=>{let r=g(e);return r?t===`row`?r.row===n+1:r.col===n:!1})}(e,n,r),c=`${n===`col`?` `:``}${rr(n,r)}`;return C(e,`info`,`${t.name} 使用「手电」照射${c}：${function(e,t){return e.length===0?t===`row`?`该行没有存活玩家。`:t===`col`?`该列没有存活玩家。`:`该行/列没有存活玩家。`:e.map(e=>{let t=g(e);return`${e.name}：${t?i(t):`位置未知`}`}).join(`；`)}(s,n)}`,{type:`reveal_positions`,positions:s.map(e=>({playerId:e.id,coord:g(e)})).filter(e=>!!e.coord).map(e=>({playerId:e.playerId,coord:{...e.coord}}))}),N(e,!1),j(e)}function na(e,t){let n=k(e,t,`heavyStrike`);if(n)return M(n);let r=g(t);if(!r)return M(`尚未选择初始位置，无法使用「重击」。`);P(t),A(e,t);let a=tn(t),o=an(e,t,a),s=on(e,o);return C(e,ii(o.killedIds,o.blockedIds),`${t.name} 使用「重击」，公开自己的位置：${i(r)}；结果：${s}`,{type:`reveal_positions`,positions:[{playerId:t.id,coord:{...r}}]}),w(e,t.id,`skill`,`裁判记录：使用「重击」，位置 ${i(r)}，覆盖 ${a.map(i).join(`、`)}；结果：${s}`),N(e,!1),j(e)}function ra(e,t,n){let r=k(e,t,`goldenBlade`);if(r)return M(r);let a=lt(t,n);if(a)return M(a);P(t),A(e,t);let o=T(e,t,n),s=E(e,o,t.name);return C(e,nt(o),`${t.name} 攻击 ${i(n)}：${s}`),w(e,t.id,`skill`,`裁判记录：使用「金刀」攻击 ${i(n)}，结果：${s}`),N(e,!1),j(e)}function ia(e,t,n){let r=k(e,t,`bow`);if(r)return M(r);let a=dt(n);if(a)return M(a);P(t),A(e,t);let o=T(e,t,n),s=E(e,o,t.name);return C(e,nt(o),`${t.name} 使用「弓箭」攻击 ${i(n)}：${s}`),w(e,t.id,`skill`,`裁判记录：使用「弓箭」攻击 ${i(n)}，结果：${s}`),N(e,!1),j(e)}function aa(e,t,n){let r=k(e,t,`curse`);if(r)return M(r);let a=en(n);if(a)return M(a);P(t),A(e,t);let o=cn(e,t,n),s=ln(e,o,t.name);return C(e,o.diedIds.length>0||o.selfDied?`death`:o.affectedIds.length>0||o.blockedIds.length>0||o.selfAffected||o.selfBlocked?`combat`:`skill`,`${t.name} 使用「诅咒」诅咒 ${i(n)}：${s}`),w(e,t.id,`skill`,`裁判记录：使用「诅咒」诅咒 ${i(n)}，结果：${s}`),N(e,!1),j(e)}function oa(e,t,r){let a=k(e,t,`sprint`);if(a)return M(a);let o=g(t);if(!o)return M(`尚未选择初始位置，无法移动。`);let c=function(e,t){let r=g(e);return r?e.inDuel?`死斗中所有技能不可用（包括被动技能）。`:n(t,6)?s(r,t)>6?`「疾跑」一回合最多移动 6 格（可拐弯、可不走满）。`:null:`目标格不在棋盘内。`:`尚未选择初始位置，无法移动。`}(t,r);return c?M(c):(P(t),A(e,t),_(t,r),C(e,`skill`,`${t.name} 使用「疾跑」。`,{type:`move`,actorId:t.id,kind:`sprint`}),w(e,t.id,`skill`,`裁判记录：使用「疾跑」，从 ${i(o)} 移动至 ${i(r)}（出发位置与落点均不公开）；剩余 ${t.skillUsesLeft??`∞`} 次。`),N(e,!1),j(e))}function sa(e,t){let n=k(e,t,`stun`);if(n)return M(n);if(e.players.length!==2)return M(`「眩晕」仅在双人模式可用。`);let r=e.players.find(e=>e.id!==t.id&&e.alive);return r?(P(t),A(e,t),t.extraTurns+=2,r.stunSkipTurns+=2,C(e,`stun`,`${t.name} 使用「眩晕」：${r.name} 接下来的 2 个回合将被跳过，${t.name} 立即获得 2 个额外行动回合。`),w(e,t.id,`stun`,`裁判记录：使用「眩晕」，自己额外行动回合 +2（当前待执行 ${t.extraTurns}），${r.name} 跳过回合 +2（当前待跳过 ${r.stunSkipTurns}）。`),N(e,!1),j(e)):M(`没有可眩晕的对手。`)}function ca(e,t){let n=k(e,t,`spikes`);if(n)return M(n);let r=g(t);if(!r)return M(`尚未选择初始位置，无法使用「尖刺」。`);P(t),A(e,t);let a=nn(t),o=an(e,t,a),s=on(e,o);return C(e,ii(o.killedIds,o.blockedIds),`${t.name} 使用「尖刺」，公开自己的位置：${i(r)}；结果：${s}`,{type:`reveal_positions`,positions:[{playerId:t.id,coord:{...r}}]}),w(e,t.id,`skill`,`裁判记录：使用「尖刺」，位置 ${i(r)}，覆盖 ${a.map(i).join(`、`)}；结果：${s}`),N(e,!1),j(e)}function la(e,n,r){let a=k(e,n,`crush`);if(a)return M(a);if(!t.includes(r))return M(`大压必须选择上下左右一个方向。`);if(!g(n))return M(`尚未选择初始位置，无法使用「大压」。`);P(n),A(e,n);let o=rn(n,r),s=an(e,n,o),c=on(e,s),l=o.length>0?`攻击 ${o.map(i).join(`、`)}`:`该方向没有可攻击的格子`;return C(e,ii(s.killedIds,s.blockedIds),`${n.name} 使用「大压」，${l}：${c}`),w(e,n.id,`skill`,`裁判记录：使用「大压」，方向 ${r}，覆盖 ${o.length>0?o.map(i).join(`、`):`无`}；结果：${c}`),N(e,!1),j(e)}function ua(e,t){let n=k(e,t,`invincible`);return n?M(n):(P(t),A(e,t),t.invincibleTurns=5,C(e,`skill`,`${t.name} 使用「无敌」：本回合立即免疫伤害，并连续 5 个自己的回合免疫伤害。`),w(e,t.id,`skill`,`裁判记录：「无敌」生效，含当前回合共 5 个自己的回合免疫伤害（使用后剩余次数 ${t.skillUsesLeft??`∞`}）。`),N(e,!1),j(e))}function da(e,t,n){let r=k(e,t,`domain`);if(r)return M(r);let a=g(t);if(!a)return M(`尚未选择初始位置，无法发动「领域」。`);P(t);let o=ne(e).filter(e=>{if(!e.alive||e.inDuel)return!1;let t=g(e);return!!t&&function(e,t){return Math.max(Math.abs(e.row-t.row),Math.abs(e.col-t.col))}(t,a)<=1});if(o.length<=1){let n=sn(t,.5),r;return r=n.blocked?`${t.name} 使用「领域」：3×3 范围内没有其他存活玩家；无敌生效，${t.name} 未扣血。`:n.died?`${t.name} 使用「领域」：3×3 范围内没有其他存活玩家，${t.name} 扣除 0.5 点血量后死亡。`:`${t.name} 使用「领域」：3×3 范围内没有其他存活玩家，${t.name} 扣除 0.5 点血量。`,C(e,n.died?`death`:`skill`,r),w(e,t.id,`skill`,`裁判记录：${r}`),N(e,!1),j(e)}let s=o.filter(e=>e.id!==t.id),c=[t.id,...cr(s.map(e=>e.id),n)];e.phase=`duel`,e.pendingFinisher=null,e.duel={participants:o.map(e=>e.id),order:c,currentIndex:0,mapSize:2,stage:`picking`,pickIndex:0,activatorId:t.id};for(let e of o)e.inDuel=!0,e.originalPosition=e.position?{...e.position}:void 0,e.duelPosition=void 0,e.consecutiveLeCount=0;C(e,`skill`,`${t.name} 使用「领域」：将 ${s.map(e=>e.name).join(`、`)} 拉入 2×2 死斗！参与者：${o.map(e=>e.name).join(`、`)}；死斗先手：${t.name}。`),C(e,`duel`,`死斗开始：参与者按死斗行动顺序秘密选择 2×2 初始站位，可重叠。`,{type:`duel_start`,participants:o.map(e=>e.id)});for(let n of o){let r=c.indexOf(n.id)+1;w(e,n.id,`duel`,`裁判记录：进入死斗，主棋盘原位置 ${n.position?i(n.position):`未知`} 已记录；死斗行动顺序第 ${r} 位${n.id===t.id?`（领域发动者先手）`:``}。`)}return j(e)}var eo=new Set([`le`,`walkTwo`,`searchArea`,`inspectLine`,`normalAttack`]);function to(e,t){if(!e.duel||e.duel.stage!==`active`)return M(`死斗尚在选位阶段，不能执行行动。`);if(!eo.has(t.type))return M(`死斗中所有技能不可用（包括被动与触发技能），只能使用普通操作。`);let n=b(e);if(!n.alive)return M(`当前死斗玩家已死亡，无法行动。`);if(!n.inDuel||!g(n))return M(`当前玩家尚未选好死斗站位。`);switch(t.type){case`le`:return no(e,n,t.to,t.footStrengthTwo===!0);case`walkTwo`:return ro(e,n,t.to);case`searchArea`:return io(e,n,t.targetId);case`inspectLine`:return ao(e,n,t.targetId,t.lineType);case`normalAttack`:return oo(e,n,t.target);default:return M(`死斗中所有技能不可用（包括被动与触发技能），只能使用普通操作。`)}}function no(e,t,r,i){if(i)return M(`死斗中被动技能无效，不能触发「足力健」。`);if(!n(r,2))return M(`目标格不在 2×2 死斗地图内。`);let a=ue(t,r,!1,2);return a?M(a):(_(t,r),t.consecutiveLeCount+=1,C(e,`action`,`${t.name} 执行了普通操作「了」。`,{type:`move`,actorId:t.id,kind:`le`}),so(e,!1),j(e))}function ro(e,t,n){let r=g(t);if(!r)return M(`尚未选好死斗站位，无法移动。`);let a=de(t,n,2);return a?M(a):(_(t,n),P(t),C(e,`action`,`${t.name} 执行了普通操作「走 2 步」，出发位置为 ${i(r)}。`,{type:`move_walkTwo`,actorId:t.id,origin:{...r}}),so(e,!1),j(e))}function io(e,t,n){let r=er(e,t,n);if(!r.ok)return M(r.error);P(t);let i=g(r.target);return C(e,`info`,`${t.name} 对 ${r.target.name} 执行「搜区」：${tr(r.target)}`,i?{type:`reveal_quadrant`,targetId:r.target.id,quadrant:d(i,2)}:void 0),so(e,!1),j(e)}function ao(e,t,n,r){if(r!==`row`&&r!==`col`)return M(`查行列必须指定询问行或列。`);let i=er(e,t,n);if(!i.ok)return M(i.error);P(t);let a=r===`row`?`所在行`:`所在列`,o=g(i.target);return C(e,`info`,`${t.name} 对 ${i.target.name} 执行「查行列」，询问${a}：${nr(i.target,r)}`,o?{type:`reveal_line`,targetId:i.target.id,lineType:r,index:r===`row`?o.row-1:o.col}:void 0),so(e,!1),j(e)}function oo(e,t,n){let r=st(t,n,2);if(r)return M(r);P(t);let a=T(e,t,n),o=E(e,a,t.name);return C(e,nt(a),`${t.name} 攻击 ${i(n)}：${o}`),so(e,!1),j(e)}function so(e,t){ti(b(e),t);let n=re(e).filter(e=>e.alive);if(n.length>1){let t=e.duel,n=t.order.length;for(let r=1;r<=n;r+=1){let i=(t.currentIndex+r)%n;if(v(e,t.order[i])?.alive){t.currentIndex=i;break}}e.turnNumber+=1}else co(e,n[0]??null)}function co(e,t){let n=e.duel;if(!n)return;let r=[...n.participants];for(let t of r){let n=y(e,t);n.originalPosition&&(n.position={...n.originalPosition}),n.inDuel=!1,n.duelPosition=void 0,n.originalPosition=void 0}e.duel=null,e.phase=`normal`,t?(C(e,`duel`,`死斗结束：${t.name} 是唯一存活者，回到进入死斗前的原位置。`,{type:`duel_end`,survivorId:t.id}),N(e,!1)):(C(e,`duel`,`死斗结束：死斗中无存活者。`,{type:`duel_end`,survivorId:null}),C(e,`system`,`对局结束：死斗中无存活者，本局平局。`),e.phase=`gameOver`,e.result=`draw`,e.winnerIds=[],e.pendingFinisher=null)}function lo(){return{candidates:null,exact:!1}}function uo(e,t){return u(t).filter(n=>d(n,t)===e)}function es(e,t,n){return!Number.isInteger(t)||t<0||t>=n?[]:e===`row`?f(t+1,n):p(t,n)}function ts(e,t){if(e.candidates&&e.candidates.length>0){let n=new Set(t.map(r)),i=e.candidates.filter(e=>n.has(r(e)));if(i.length>0)return{candidates:i,exact:i.length===1}}return{candidates:t,exact:t.length===1}}function ns(e,t){return e.players.find(e=>e.id===t)?.skillId??null}function rs(e,t,n){let i=t.context===`duel`?2:6,a=t.context===`duel`?t.duel:t.main;switch(n.type){case`reveal_positions`:for(let e of n.positions)a.set(e.playerId,{candidates:[{...e.coord}],exact:!0});return;case`reveal_quadrant`:{let e=uo(n.quadrant,i),t=a.get(n.targetId)??lo();a.set(n.targetId,ts(t,e));return}case`reveal_line`:{let e=es(n.lineType,n.index,i),t=a.get(n.targetId)??lo();a.set(n.targetId,ts(t,e));return}case`move_walkTwo`:{let e=cs(n.origin,i);a.set(n.actorId,{candidates:e,exact:e.length===1});return}case`move`:{let o=a.get(n.actorId)??lo(),c=null;if(o.exact&&o.candidates&&o.candidates.length===1){let a=o.candidates[0];if(n.kind===`sprint`)c=u(i).filter(e=>s(a,e)<=6);else if(t.context===`main`&&ns(e,n.actorId)===`footStrength`){let e=new Set,t=[];for(let n of[...ss(a,i),...cs(a,i)]){let i=r(n);e.has(i)||(e.add(i),t.push(n))}c=t}else c=ss(a,i)}a.set(n.actorId,{candidates:c,exact:c!==null&&c.length===1});return}case`duel_start`:t.context=`duel`,t.duel=new Map;return;case`duel_end`:t.context=`main`,t.duel=new Map}}function is(e){let t={context:`main`,main:new Map,duel:new Map};for(let n of e.publicLog)n.event&&rs(e,t,n.event);return t}function as(e){return{candidates:e.candidates?e.candidates.map(e=>({...e})):null,exact:e.exact}}function os(e,t){let n=y(e,t),r=e.phase===`picking`?`picking`:e.phase===`normal`?`main`:e.phase===`gameOver`?`gameOver`:e.duel?.stage===`picking`?`duelPicking`:`duel`,i=r===`duel`||r===`duelPicking`?2:6,a=x(e),o=null;(e.phase===`normal`||e.phase===`duel`&&e.duel?.stage===`active`)&&(o=b(e));let s=is(e),c=s.context===`duel`?s.duel:s.main,l={};for(let t of e.players)if(t.id===n.id){let e=g(t);l[t.id]=e?{candidates:[{...e}],exact:!0}:lo()}else l[t.id]=as(c.get(t.id)??lo());let u=g(n),d={id:n.id,name:n.name,skillId:n.skillId,alive:n.alive,hp:n.hp,activePosition:u?{...u}:null,mainPosition:n.position?{...n.position}:null,duelPosition:n.duelPosition?{...n.duelPosition}:null,skillUsesLeft:n.skillUsesLeft,consecutiveLeCount:n.consecutiveLeCount,invincibleTurns:n.invincibleTurns,footStrengthUsedLastTurn:n.footStrengthUsedLastTurn,extraTurns:n.extraTurns,stunSkipTurns:n.stunSkipTurns,inDuel:n.inDuel,isAi:n.isAi},f=e.players.map(e=>({id:e.id,name:e.name,skillId:e.skillId,alive:e.alive,hp:e.hp,isSelf:e.id===n.id,isAi:e.isAi,inDuel:e.inDuel}));return{selfId:n.id,phase:r,turnNumber:e.turnNumber,boardSize:i,self:d,players:f,mainOrder:[...e.turnOrder],currentMainIndex:e.currentPlayerIndex,currentActorId:o?.id??null,currentPickerId:a?.id??null,duel:e.duel?{participants:[...e.duel.participants],order:[...e.duel.order],currentIndex:e.duel.currentIndex,stage:e.duel.stage,pickIndex:e.duel.pickIndex,activatorId:e.duel.activatorId,mapSize:2}:null,beliefs:l,pendingFinisher:e.phase===`normal`&&e.pendingFinisher?.playerId===n.id}}function ss(e,t){return[{row:e.row-1,col:e.col},{row:e.row,col:e.col+1},{row:e.row+1,col:e.col},{row:e.row,col:e.col-1}].filter(e=>function(e,t){return e.row>=1&&e.row<=t&&e.col>=0&&e.col<t&&Number.isInteger(e.row)&&Number.isInteger(e.col)}(e,t))}function cs(e,t){let n=new Map;for(let i of ss(e,t))for(let e of ss(i,t))n.set(r(e),e);return[...n.values()]}var ls=6,us=2,ds=[`up`,`right`,`down`,`left`];function ec(e){let t=e();return Number.isFinite(t)?Math.min(Math.max(t,0),.999999999):0}function F(e,t){return Number.isInteger(e.row)&&Number.isInteger(e.col)&&e.row>=1&&e.row<=t&&e.col>=0&&e.col<t}function I(e,t){return!!e&&!!t&&e.row===t.row&&e.col===t.col}function tc(e){return`${e.row},${e.col}`}function nc(e){let t=[];for(let n=1;n<=e;n+=1)for(let r=0;r<e;r+=1)t.push({row:n,col:r});return t}function L(e,t){return[{row:e.row-1,col:e.col},{row:e.row,col:e.col+1},{row:e.row+1,col:e.col},{row:e.row,col:e.col-1}].filter(e=>F(e,t))}function rc(e,t){return[{row:e.row-1,col:e.col-1},{row:e.row-1,col:e.col+1},{row:e.row+1,col:e.col-1},{row:e.row+1,col:e.col+1}].filter(e=>F(e,t))}function ic(e,t){let n=new Map;for(let r of L(e,t))for(let e of L(r,t))n.set(tc(e),e);return[...n.values()]}function ac(e,t,n){switch(t){case`up`:return{row:e.row-n,col:e.col};case`right`:return{row:e.row,col:e.col+n};case`down`:return{row:e.row+n,col:e.col};case`left`:return{row:e.row,col:e.col-n}}}function oc(e,t){return Math.abs(e.row-t.row)+Math.abs(e.col-t.col)}function sc(e,t,n){if(t<0||t>=n)return[];let r=[];if(e===`row`)for(let e=0;e<n;e+=1)r.push({row:t+1,col:e});else for(let e=1;e<=n;e+=1)r.push({row:e,col:t});return r}function cc(e){return e.phase===`duel`||e.phase===`duelPicking`}function lc(e){return e.players.filter(t=>t.alive&&t.id!==e.selfId&&function(e,t){return t.inDuel===cc(e)}(e,t))}function R(e,t){return e.beliefs[t]??{candidates:null,exact:!1}}function uc(e){return e.boardSize*e.boardSize}function dc(e,t,n){let r=R(e,t);return r.candidates?r.candidates.length===0?0:r.candidates.some(e=>I(e,n))?1/r.candidates.length:0:1/uc(e)}function el(e,t,n){let r=R(e,t),i=new Set(n.map(tc));if(!r.candidates)return Math.min(1,i.size/uc(e));if(r.candidates.length===0)return 0;let a=0;for(let e of r.candidates)i.has(tc(e))&&(a+=1);return a/r.candidates.length}function z(e,t,n){let r=0;for(let i of n)r+=el(e,i.id,t);return r}function B(e,t,n){return n.filter(n=>{let r=R(e,n.id);return r.exact&&r.candidates&&r.candidates.length===1&&t.some(e=>I(e,r.candidates[0]))}).length}function tl(e,t){let n=R(e,t.id);return n.exact?0:n.candidates?Math.min(1,n.candidates.length/uc(e)):1}function nl(e,t){let n=t/2,r=e.row<=Math.ceil(n),i=e.col<n;return`${r?`T`:`B`}${i?`L`:`R`}`}function rl(e,t,n){let r=R(e,t.id);if(r.exact)return 0;let i=r.candidates??nc(e.boardSize),a=i.length;if(a<=1)return 0;let o=new Map;for(let t of i){let r=n===`search`?nl(t,e.boardSize):n===`row`?`r${t.row}`:`c${t.col}`;o.set(r,(o.get(r)??0)+1)}let s=0;for(let e of o.values())s+=e*e/a;return Math.max(0,1-s/a)}function il(e,t){return!(!t.alive||t.id===e.selfId||t.inDuel!==cc(e)||!cc(e)&&t.skillId===`stealth`)}function al(e,t){if(e.length===0)throw Error(`AI 没有可用的候选行动。`);let n=e[0],r=-1/0;for(let i of e){let e=i.score+ec(t)*.001;e>r&&(n=i,r=e)}return n.action}function ol(e,t,n,r){let i=e.self.activePosition;if(!i)return-1/0;let a=e.boardSize,o=z(e,[t],r),s=L(t,a),c=z(e,s,r),l=B(e,s,r),u=function(e,t){let n=(t+1)/2,r=(t-1)/2,i=t+(t-1),a=Math.abs(e.row-n)+Math.abs(e.col-r);return Math.max(0,1-a/i)}(t,a),d=0;for(let n of r){let r=R(e,n.id);if(!r.candidates||r.candidates.length===0)continue;let i=0;for(let e of r.candidates)i+=oc(t,e);d-=.3*(i/r.candidates.length)}return I(t,i)?n*.55+u*.12-o*1.4+d:n+c*2+l*1.2-o*1.8+u*.2+d}function V(e,t,n){Number.isFinite(n)&&e.push({action:t,score:n})}function sl(e,t){let n=e.self.activePosition;if(!n)return[];let r=[],i=e.self;if(i.consecutiveLeCount>=2)return r;for(let i of L(n,e.boardSize))V(r,{type:`le`,to:i},ol(e,i,1,t));if(e.phase===`main`&&i.skillId===`footStrength`&&!i.footStrengthUsedLastTurn)for(let i of ic(n,e.boardSize))V(r,{type:`le`,to:i,footStrengthTwo:!0},ol(e,i,1.05,t)+.05);return r}function cl(e,t){let n=e.self.activePosition;if(!n)return[];let r=[],i=e.phase===`main`&&e.self.skillId===`returnSpear`,a=z(e,[n],t),o=B(e,[n],t);for(let s of ic(n,e.boardSize)){let n=ol(e,s,.62,t);i&&(n+=a*3.5+o*2.5),V(r,{type:`walkTwo`,to:s},n)}return r}function ll(e,t){if(e.phase!==`main`)return[];let n=e.self;if(n.skillId!==`sprint`||n.skillUsesLeft!==null&&n.skillUsesLeft<=0)return[];let r=n.activePosition;if(!r)return[];let i=[],a=n.consecutiveLeCount>=2?.7:.42;for(let n of nc(ls))oc(r,n)>6||V(i,{type:`sprint`,to:n},ol(e,n,a,t)-.1);return i}function ul(e,t){let n=e.self.activePosition;if(!n)return[];let r=[],i=[n,...L(n,e.boardSize)];for(let a of i){let i=I(a,n),o=z(e,[a],t),s=B(e,[a],t);if(i){if(o>=.45||s>0){let e=6.2+o*4+s*3;V(r,{type:`normalAttack`,target:a},e)}}else o>0&&V(r,{type:`normalAttack`,target:a},2.2+o*5.5+s*2.5)}return r}function dl(e,t,n){let r=[];for(let i of t){if(!il(e,i)||tl(e,i)<=.001)continue;let t=rl(e,i,`search`);if(t>.04){let e=n?1.8+5.2*t**1.2:1.2+3.4*t**1.25;V(r,{type:`searchArea`,targetId:i.id},e)}for(let t of[`row`,`col`]){let a=rl(e,i,t);if(a<=.04)continue;let o=n?1+2.9*a**1.2:1.2+3.2*a**1.25;V(r,{type:`inspectLine`,targetId:i.id,lineType:t},o)}}return r}function eu(e,t){if(e.phase!==`main`||e.self.skillId!==`flashlight`)return[];let n=[],r=e.boardSize;for(let i of[`row`,`col`])for(let a=0;a<r;a+=1){let o=sc(i,a,r),s=0;for(let n of t)n.alive&&(tl(e,n)<=.02||(s+=el(e,n.id,o)));s>.05&&V(n,{type:`flashlight`,lineType:i,index:a},1.05+1.6*s)}return n}function H(e,t){return e.phase!==`main`||e.self.skillId!==t?!1:e.self.skillUsesLeft===null||e.self.skillUsesLeft>0}function tu(e,t){if(e.phase!==`main`)return[];let n=[],r=e.self,i=r.activePosition;if(!i)return n;let a=e.boardSize,o=t.length>0;if(H(e,`goldenBlade`))for(let r of rc(i,a)){let i=z(e,[r],t),a=B(e,[r],t);(i>=.2||a>0)&&V(n,{type:`goldenBlade`,target:r},2.8+7*i+a*3)}if(H(e,`bow`))for(let r of nc(a)){let a=I(r,i),o=z(e,[r],t),s=B(e,[r],t);if(s>0)V(n,{type:`bow`,target:r},5+7*o+s*3);else if(o>=.3){if(a&&o<.6)continue;V(n,{type:`bow`,target:r},4.2+6*o-(a?1.2:0))}}if(H(e,`heavyStrike`)){let r=[];for(let e=-1;e<=1;e+=1)for(let t=-1;t<=1;t+=1){if(e===0&&t===0)continue;let n={row:i.row+e,col:i.col+t};F(n,a)&&r.push(n)}let o=z(e,r,t),s=B(e,r,t);(o>=.5||s>0)&&V(n,{type:`heavyStrike`},2.4+5*o+s*1.5)}if(H(e,`spikes`)){let r=[];for(let e of ds)for(let t of[1,2]){let n=ac(i,e,t);F(n,a)&&r.push(n)}let o=z(e,r,t),s=B(e,r,t);(o>=.5||s>0)&&V(n,{type:`spikes`},2.4+5*o+s*1.5)}if(H(e,`crush`))for(let r of ds){let o=[];for(let e=1;e<=3;e+=1){let t=ac(i,r,e);F(t,a)&&o.push(t)}if(o.length===0)continue;let s=z(e,o,t),c=B(e,o,t);(s>=.5||c>0)&&V(n,{type:`crush`,direction:r},2.3+5*s+c*1.5)}if(H(e,`curse`))for(let r of nc(a)){let a=I(r,i),o=0,s=0;for(let n of t){if(!n.alive)continue;let t=dc(e,n.id,r);if(t<=0)continue;o+=t*(n.hp<=.5?3:1.2);let i=R(e,n.id);i.exact&&i.candidates&&I(i.candidates[0],r)&&(s+=1)}o<=.05||a&&s===0&&el(e,e.selfId,[r])>0&&z(e,[r],t)<.5||V(n,{type:`curse`,target:r},1.55+2.2*o+s*.5)}if(H(e,`stun`)&&e.players.length===2&&o&&V(n,{type:`stun`},9),H(e,`invincible`)&&r.invincibleTurns===0){let o=[];for(let e=-2;e<=2;e+=1)for(let t=-2;t<=2;t+=1){if(e===0&&t===0)continue;let n={row:i.row+e,col:i.col+t};F(n,a)&&o.push(n)}let s=z(e,o,t);(r.hp<=.5||s>=.6)&&V(n,{type:`invincible`},3.3+(r.hp<=.5?2.5:0)+s*1.5)}if(H(e,`domain`)&&o){let o=[];for(let e=-1;e<=1;e+=1)for(let t=-1;t<=1;t+=1){let n={row:i.row+e,col:i.col+t};F(n,a)&&o.push(n)}let s=z(e,o,t),c=B(e,o,t);(s>=.6||c>0)&&V(n,{type:`domain`},3.6+2*s+c*1-(r.hp<=.5?.8:0))}return n}function nu(e,t=Math.random){let n=nc(ls);return n[Math.floor(ec(t)*n.length)]}function ru(e,t=Math.random){let n=nc(us);return{...n[Math.floor(ec(t)*n.length)]}}function iu(e,t){let n=e.self.activePosition;if(!n)return{type:`declineFinisher`};let r=lc(e),i=[],a=[n,...L(n,e.boardSize)];for(let t of a){let a=I(t,n),o=z(e,[t],r),s=B(e,[t],r);a?(o>=.5||s>0)&&V(i,{type:`finisherAttack`,target:t},4.5+o*4+s*4):o>0&&V(i,{type:`finisherAttack`,target:t},o*6+s*3)}if(i.length===0)return{type:`declineFinisher`};let o=i[0],s=-1/0;for(let e of i){let n=e.score+ec(t)*.001;n>s&&(o=e,s=n)}return o.score>=1?o.action:{type:`declineFinisher`}}function au(e,t){let n=lc(e);return al([...ul(e,n),...sl(e,n),...cl(e,n),...ll(e,n),...dl(e,n,!1),...eu(e,n),...tu(e,n)],t)}function ou(e,t=Math.random){if(!e.self.alive)throw Error(`AI 玩家已死亡，不能行动。`);if(e.phase===`duelPicking`||e.phase===`picking`||e.phase===`gameOver`)throw Error(`当前不是 AI 可执行行动的阶段。`);return e.phase===`duel`?function(e,t){let n=lc(e);return al([...ul(e,n),...sl(e,n),...cl(e,n),...dl(e,n,!0)],t)}(e,t):e.pendingFinisher?iu(e,t):au(e,t)}function su(e){let t=[];if(!e.self.alive)return t;if(e.phase===`duel`){let n=e.self.activePosition;if(n){if(e.self.consecutiveLeCount<2)for(let e of L(n,us))t.push({type:`le`,to:e});for(let e of ic(n,us))t.push({type:`walkTwo`,to:e})}return t}if(e.phase!==`main`)return t;if(e.pendingFinisher)return t.push({type:`declineFinisher`}),t;let n=e.self.activePosition;if(n){if(e.self.consecutiveLeCount<2)for(let e of L(n,ls))t.push({type:`le`,to:e});for(let e of ic(n,ls))t.push({type:`walkTwo`,to:e})}for(let n of lc(e))il(e,n)&&t.push({type:`searchArea`,targetId:n.id});return t}var cu={"&":`&amp;`,"<":`&lt;`,">":`&gt;`,'"':`&quot;`,"'":`&#39;`};function U(e){return String(e??``).replace(/[&<>"']/g,e=>cu[e]??e)}function W(...e){return e.filter(Boolean).join(` `)}var lu=[{name:`鎏金`,main:`#f5b942`,soft:`rgba(245, 185, 66, 0.16)`,ink:`#1d1403`,glow:`rgba(245, 185, 66, 0.42)`},{name:`青碧`,main:`#3dd6c6`,soft:`rgba(61, 214, 198, 0.15)`,ink:`#03201d`,glow:`rgba(61, 214, 198, 0.38)`},{name:`珊瑚`,main:`#ff7d7d`,soft:`rgba(255, 125, 125, 0.15)`,ink:`#2a0707`,glow:`rgba(255, 125, 125, 0.36)`},{name:`藤紫`,main:`#b89bff`,soft:`rgba(184, 155, 255, 0.16)`,ink:`#170b33`,glow:`rgba(184, 155, 255, 0.38)`},{name:`嫩芽`,main:`#b2e35f`,soft:`rgba(178, 227, 95, 0.15)`,ink:`#142004`,glow:`rgba(178, 227, 95, 0.34)`},{name:`天蓝`,main:`#77bcff`,soft:`rgba(119, 188, 255, 0.16)`,ink:`#061b33`,glow:`rgba(119, 188, 255, 0.38)`}];function G(e){let t=function(e){return lu[(e%lu.length+lu.length)%lu.length]}(e);return`--pc:${t.main};--pc-soft:${t.soft};--pc-ink:${t.ink};--pc-glow:${t.glow};`}function uu(e){let t=e.trim();if(!t)return`?`;let n=t.replace(/^玩家\s*/,``)||t;return Array.from(n)[0]??`?`}function K(e,t,n={}){let{size:r=`md`,self:i=!1,extraClass:a=``,title:o}=n,s=o??e;return`<span class="token token--${r}${i?` token--self`:``}${a?` ${a}`:``}" style="${G(t)}" title="${U(s)}" aria-hidden="true">${U(uu(e))}</span>`}var du={le:`
+    <path d="M5 14.5c0-1.7.9-3.2 1.2-5.1C6.5 7 7.6 4 9.8 4c1.7 0 2.7 1.5 2.7 3.4 0 2.7-1.6 4.6-1.6 7.1v.5a2.45 2.45 0 0 1-4.9 0Z"/>
+    <path d="M19 19.5c0-1.7-.9-3.2-1.2-5.1-.3-2.4-1.4-5.4-3.6-5.4-1.7 0-2.7 1.5-2.7 3.4 0 2.7 1.6 4.6 1.6 7.1v.5a2.45 2.45 0 0 0 4.9 0Z"/>
+    <path d="M4.5 17h5"/><path d="M14.5 8h5"/>
+  `,walkTwo:`
+    <path d="m4 17 5-5-5-5"/><path d="m11 17 5-5-5-5"/><path d="M20 6v12"/>
+  `,searchArea:`
+    <path d="M3 6.5 9 3l6 3 6-3v14.5l-6 3-6-3-6 3V6.5Z"/>
+    <path d="M9 3v14.5"/><path d="M15 6v14.5"/>
+    <circle cx="12" cy="11" r="1.3" fill="currentColor" stroke="none"/>
+  `,normalAttack:`
+    <circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.2"/>
+    <path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>
+  `,inspectLine:`
+    <path d="M3 6h18M3 12h8M3 18h6"/>
+    <circle cx="16" cy="15" r="4"/><path d="m19 18 3 3"/>
+  `,flashlight:`
+    <path d="M8 2h8l-1.5 6h-5L8 2Z"/><path d="M9.5 8v5.5a2.5 2.5 0 0 0 5 0V8"/>
+    <path d="M12 16v3"/><path d="M10 21h4"/><path d="M19 5h2M17.5 8.5l1.5 1.5"/>
+  `,heavyStrike:`
+    <path d="m15 12-8.5 8.5a2.12 2.12 0 0 1-3-3L12 9"/>
+    <path d="M17.64 15 22 10.64"/>
+    <path d="m20.91 11.7-1.25-1.25a3.5 3.5 0 0 1-.93-2.25v-.86L16.01 4.6a5.56 5.56 0 0 0-3.94-1.64H9l.92.82A6.18 6.18 0 0 1 12 8.4v1.56l2 2h2.47l2.26 1.91"/>
+  `,goldenBlade:`
+    <path d="M14.5 17.5 3 6V3h3l11.5 11.5"/><path d="m13 19 6-6"/>
+    <path d="m16 16 4 4"/><path d="m19 21 2-2"/>
+  `,bow:`
+    <path d="M5 19 19 5"/><path d="M13 5h6v6"/><path d="m3 21 3-1-2-2-1 3Z"/>
+    <path d="M8.5 8.5a6 6 0 0 0 7 7"/>
+  `,curse:`
+    <path d="M12 2a8 8 0 0 0-8 8c0 2.5 1.1 4.5 3 6v3a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2v-3c1.9-1.5 3-3.5 3-6a8 8 0 0 0-8-8Z"/>
+    <circle cx="9" cy="12" r="1.2" fill="currentColor" stroke="none"/>
+    <circle cx="15" cy="12" r="1.2" fill="currentColor" stroke="none"/>
+    <path d="M10 18v3M14 18v3"/>
+  `,footStrength:`
+    <path d="M3 8h11a3 3 0 1 0-3-3"/><path d="M3 12h15a3 3 0 1 1-3 3"/><path d="M3 16h7"/>
+  `,sprint:`
+    <path d="m9 6 5 6-5 6"/><path d="m15 6 5 6-5 6"/><path d="M2 9h4M2 15h4"/>
+  `,stun:`
+    <circle cx="11" cy="13" r="8"/><path d="M11 9a4 4 0 1 1-4 4"/>
+    <path d="m19 2 .9 2.1L22 5l-2.1.9L19 8l-.9-2.1L16 5l2.1-.9L19 2Z"/>
+  `,spikes:`
+    <path d="M12 2 14.6 9.4 22 12l-7.4 2.6L12 22l-2.6-7.4L2 12l7.4-2.6L12 2Z"/>
+    <circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/>
+  `,crush:`
+    <path d="M12 3v13"/><path d="m7 11 5 5 5-5"/><path d="M4 21h16"/><path d="M8 3h8"/>
+  `,finisher:`
+    <path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/>
+    <path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>
+  `,invincible:`
+    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/>
+  `,domain:`
+    <rect x="3" y="3" width="18" height="18" rx="3"/><rect x="7.5" y="7.5" width="9" height="9" rx="1.5"/>
+    <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/>
+  `,returnSpear:`
+    <path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 6 6v5"/><path d="m17 17 3 3 3-3"/>
+  `,stealth:`
+    <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 10 8 10 8a18.5 18.5 0 0 1-2.16 3.19"/>
+    <path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3 8 10 8a9.74 9.74 0 0 0 5.39-1.61"/>
+    <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><path d="m2 2 20 20"/>
+  `,lock:`
+    <rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+    <circle cx="12" cy="16" r="1.2" fill="currentColor" stroke="none"/>
+  `,referee:`
+    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>
+  `,eye:`
+    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>
+  `,play:`<path d="m7 4 13 8-13 8V4Z"/>`,restart:`<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>`,close:`<path d="M18 6 6 18M6 6l12 12"/>`,crown:`<path d="m2 7 5 4 5-7 5 7 5-4-2 12H4L2 7Z"/><path d="M4 19h16"/>`,check:`<path d="m5 12 4 4L19 6"/>`,info:`<circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><circle cx="12" cy="8" r=".8" fill="currentColor" stroke="none"/>`,alert:`<path d="M10.3 3.7 2.4 17a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.7a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4"/><circle cx="12" cy="17" r=".8" fill="currentColor" stroke="none"/>`,arrowRight:`<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>`,users:`
+    <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/>
+    <path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+  `,grid:`<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/>`,shield:`<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/>`,sparkles:`
+    <path d="m12 3-1.9 5.1L5 10l5.1 1.9L12 17l1.9-5.1L19 10l-5.1-1.9L12 3Z"/>
+    <path d="M5 3v4M3 5h4M19 17v4M17 19h4"/>
+  `,chevronRight:`<path d="m9 18 6-6-6-6"/>`,minus:`<path d="M5 12h14"/>`};function q(e,t=``){return`<svg class="icon${t?` ${t}`:``}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${du[e]}</svg>`}var ed={flashlight:`flashlight`,heavyStrike:`heavyStrike`,goldenBlade:`goldenBlade`,bow:`bow`,curse:`curse`,footStrength:`footStrength`,sprint:`sprint`,stun:`stun`,spikes:`spikes`,crush:`crush`,finisher:`finisher`,invincible:`invincible`,domain:`domain`,returnSpear:`returnSpear`,stealth:`stealth`};function td(t,n,r=``,i=``,a=`6×6 棋盘`){let o=e.slice(0,n),s=Array.from({length:n},(e,t)=>t+1);return`
+    <div class="board-frame${n===2?` board-frame--duel`:``} ${r}"${i?` style="${i}"`:``}>
+      <div class="board-top" aria-hidden="true">
+        <span class="board-corner"></span>
+        <div class="col-labels${n===2?` col-labels--duel`:``}">
+          ${o.map(e=>`<span>${e}</span>`).join(``)}
+        </div>
+      </div>
+      <div class="board-main">
+        <div class="row-labels${n===2?` row-labels--duel`:``}" aria-hidden="true">
+          ${s.map(e=>`<span>${e}</span>`).join(``)}
+        </div>
+        <div class="board-grid${n===2?` board-grid--duel`:``}" role="group" aria-label="${a}">
+          ${t}
+        </div>
+      </div>
+    </div>
+  `}function nd(e){return`<span class="cell-coord" aria-hidden="true">${e}</span>`}function rd(e,t){return t===2?`<span class="duel-quadrant" aria-hidden="true">${d(e,t)}</span>`:``}function id(e,t,n=6){let i=[],a=n===2;for(let s=1;s<=n;s+=1)for(let c=0;c<n;c+=1){let l={row:s,col:c},u=r(l),d=o(e,l),f=d?K(t.name,t.seatIndex,{size:`lg`,title:`${t.name} 的${a?`死斗`:`初始`}位置：${u}`}):``;i.push(`
+        <button
+          type="button"
+          class="${W(`cell`,`cell--pick`,d&&`is-selected`)}"
+          data-action="pick-cell"
+          data-coord="${u}"
+          data-focus-key="pick-${u}"
+          aria-label="选择 ${u} 作为${a?`死斗`:`初始`}位置"
+          aria-pressed="${d}"
+        >
+          ${rd(l,n)}
+          ${nd(u)}
+          <span class="cell-content">${f}</span>
+        </button>
+      `)}return td(i.join(``),n,`board-frame--pick`,G(t.seatIndex),`${a?`选择死斗站位的 2×2 地图`:`选择初始位置的 6×6 棋盘`}`)}function ad(e,t,n,i,a=6){let s=g(e);if(!s)return``;let c=[];for(let l of u(a)){let u=r(l),d=n.get(u),f=i?.has(u)??!1,p=o(s,l),m=p?K(e.name,t,{size:`lg`,self:!0,title:`你的位置：${u}`}):``,h=`${rd(l,a)}${nd(u)}<span class="cell-content">${m}</span>`;if(d&&d.interactive!==!1){let e=d.tone===`attack`?`攻击`:d.tone===`curse`?`诅咒`:d.tone===`info`?`选择`:`移动`;c.push(`
+        <button
+          type="button"
+          class="${W(`cell`,`cell--target`,`hl-${d.tone}`,f&&`is-preview`,p&&`is-own`,d.selected&&`is-selected`)}"
+          data-action="board-target"
+          data-coord="${u}"
+          data-focus-key="cell-${u}"
+          aria-label="${e}目标格 ${u}${p?`（你当前所在格）`:``}"
+          aria-pressed="${d.selected===!0}"
+        >
+          ${h}
+        </button>
+      `)}else d?c.push(`
+        <div
+          class="${W(`cell`,`cell--preview`,`is-preview`,`hl-${d.tone}`,p&&`is-own`,d.selected&&`is-selected`)}"
+          data-coord="${u}"
+          aria-label="${u}（技能范围）"
+        >
+          ${h}
+        </div>
+      `):c.push(`
+        <div class="${W(`cell`,f&&`is-preview`,p&&`is-own`)}" data-coord="${u}">
+          ${h}
+        </div>
+      `)}return td(c.join(``),a,`board-frame--turn`,G(t),a===2?`2×2 死斗棋盘，仅显示你的位置与合法目标格`:`6×6 暗棋盘，仅显示你的位置与合法目标格`)}function od(e){let t=new Map,n=e.phase===`duel`;for(let i of te(e)){if(i.inDuel!==n)continue;let a=g(i);if(!a)continue;let o=r(a),s=t.get(o)??[];s.push({player:i,seatIndex:S(e,i.id)}),t.set(o,s)}return t}function sd(e){let t=e.phase===`duel`&&!!e.duel,n=t?2:6,i=od(e),a=[];for(let e of u(n)){let t=r(e),o=i.get(t)??[],s=o.map(({player:e,seatIndex:n})=>K(e.name,n,{size:`sm`,title:`${e.name}：${t}`})).join(``);a.push(`
+      <div class="${W(`cell`,`cell--referee`,o.length>0&&`is-occupied`,o.length>=5&&`is-crowded`)}" data-coord="${t}">
+        ${rd(e,n)}
+        ${nd(t)}
+        <span class="cell-content cell-content--stack">${s}</span>
+      </div>
+    `)}return td(a.join(``),n,`board-frame--referee`,``,t?`裁判视角：死斗参与者 2×2 真实站位`:`裁判视角：全部存活玩家真实位置`)}function cd(e){return e?`<div class="inline-error" role="alert">${q(`alert`)}<span>${U(e)}</span></div>`:``}function ld(e){return e?r(e):null}function ud(e){return e.skillId===`footStrength`||e.skillId===`stealth`||e.skillId===`returnSpear`?`常驻生效`:e.skillUsesLeft===null?`∞ 无限制`:`${e.skillUsesLeft} 次`}var dd={up:{arrow:`↑`,name:`上`},right:{arrow:`→`,name:`右`},down:{arrow:`↓`,name:`下`},left:{arrow:`←`,name:`左`}};function ef(e){return`${dd[e].arrow} ${dd[e].name}`}function tf(e){switch(e){case`flashlight`:return`公开一行或一列上所有存活玩家的位置`;case`heavyStrike`:return`攻击周围一圈 8 格 · 公开自己位置与结果`;case`goldenBlade`:return`攻击斜对角相邻 1 格 · 公开日志不显示技能名`;case`bow`:return`攻击场上任意一格`;case`curse`:return`诅咒任意格：其他玩家各扣 0.5；独自在目标格则自扣 0.5`;case`sprint`:return`至多移动 6 格 · 不公开出发位置与落点`;case`stun`:return`仅双人：对方跳过 2 回合，自己获得 2 个额外回合`;case`spikes`:return`攻击十字距离 1~2 的 8 格 · 公开自己位置与结果`;case`crush`:return`选一个方向，攻击距离 1~3 的格子 · 公开攻击格与结果`;case`invincible`:return`立即免疫伤害，连续 5 个自己的回合`;case`domain`:return`3×3 内所有玩家进入 2×2 死斗；仅自己则扣 0.5`;default:return D[e].tagline}}function nf(e,t){let n=``;if(t.screen===`setup`)n=`<span class="version-pill">规则 v1.0 · 完整技能</span>`;else if(e&&(t.screen===`turn`||t.screen===`result`))n=`
+      <div class="topbar-status"><span class="status-dot"></span><span>${t.screen===`result`?`对局结束`:e.phase===`duel`?`死斗 · 第 ${e.turnNumber} 回合`:`第 ${e.turnNumber} 回合`}</span></div>
+      <button
+        type="button"
+        class="btn btn-ghost btn-sm"
+        data-action="open-referee"
+        data-focus-key="top-referee"
+        aria-label="打开裁判面板"
+        title="裁判面板（仅裁判查看）"
+      >
+        ${q(`referee`)}<span>裁判面板</span>
+      </button>
+    `;else if(e&&t.screen===`pick`){let t=e.phase===`duel`&&e.duel?.stage===`picking`;n=`<span class="topbar-phase">${q(`lock`)} ${t?`死斗选位中`:`秘密选位中`}</span>`}return`
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <div class="brand-text">
+          <span class="brand-name">暗棋棋盘</span>
+          <span class="brand-sub">HIDDEN BOARD · 机器裁判</span>
+        </div>
+      </div>
+      <div class="topbar-right">${n}</div>
+    </header>
+  `}function rf(e,t){let n=e.publicLog,r=n.length?`<ol class="log-list">${n.map((e,t)=>function(e,t){let n=e.turn===0?`选位`:`T${e.turn}`;return`
+    <li class="log-item log-item--${e.kind}${t?` is-latest`:``}">
+      <span class="log-turn">${n}</span>
+      <p>${U(e.text)}</p>
+    </li>
+  `}(e,t===n.length-1)).join(``)}</ol>`:`<p class="empty-note">暂无公开记录。</p>`;return`
+    <section class="log-column">
+      <div class="panel log-card${t===`result`?` log-card--result`:``}">
+        <div class="panel-title-row">
+          <h3>${q(`eye`)} 公开日志</h3>
+          <span class="log-count">${n.length} 条 · 所有人可见</span>
+        </div>
+        <div class="log-scroll" data-log-scroll tabindex="0" aria-label="公开日志">${r}</div>
+      </div>
+    </section>
+  `}function af(){return`
+    <div class="hero-visual" aria-hidden="true">
+      <div class="mv-board">${Array.from({length:36},(e,t)=>{let n=Math.floor(t/6),r=t%6;return n===2&&r===2?`<span class="mv-cell mv-cell--self">${K(`你`,0,{size:`sm`,self:!0})}</span>`:[4,13,26,31].includes(t)?`<span class="mv-cell mv-cell--unknown">?</span>`:n===2&&(r===3||r===4)?`<span class="mv-cell mv-cell--beam"></span>`:`<span class="mv-cell"></span>`}).join(``)}</div>
+      <div class="mv-caption">${q(`lock`)} 其他人的位置，对你来说都是未知格</div>
+    </div>
+  `}function of(e){let{count:t,entries:n}=e.setup,r=ir.filter(e=>t===2||e!==`stun`),i=n.slice(0,t).map((e,t)=>{let n=t,i=D[e.skillId];return`
+        <div class="setup-player" data-seat="${n}" style="${G(n)}">
+          <div class="setup-token" data-token-for="${n}">
+            ${K(e.name,n,{size:`md`,title:`玩家 ${t+1}`})}
+          </div>
+          <div class="setup-fields">
+            <div class="setup-input-row">
+              <label class="sr-only" for="setup-name-${t}">玩家 ${t+1} 的名字</label>
+              <input
+                id="setup-name-${t}"
+                class="input name-input"
+                type="text"
+                maxlength="12"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="玩家 ${t+1}"
+                value="${U(e.name)}"
+                data-setup-name="${t}"
+              />
+              <label class="sr-only" for="setup-skill-${t}">玩家 ${t+1} 的技能</label>
+              <select id="setup-skill-${t}" class="input select skill-select" data-setup-skill="${t}">
+                ${r.map(t=>`<option value="${t}"${t===e.skillId?` selected`:``}>${D[t].name} · ${D[t].tagline}</option>`).join(``)}
+              </select>
+              <label class="sr-only" for="setup-controller-${t}">玩家 ${t+1} 的控制方式</label>
+              <select
+                id="setup-controller-${t}"
+                class="input select controller-select${e.controller===`ai`?` is-ai`:``}"
+                data-setup-controller="${t}"
+                title="控制方式：人类热座玩家或本地 AI"
+              >
+                <option value="human"${e.controller===`human`?` selected`:``}>人类</option>
+                <option value="ai"${e.controller===`ai`?` selected`:``}>AI</option>
+              </select>
+            </div>
+            <p class="setup-skill-desc" data-skill-desc="${t}">${U(i.description)}</p>
+          </div>
+        </div>
+      `}).join(``),a=ir.map(e=>{let t=D[e];return`
+      <article class="skill-card" data-skill="${e}">
+        <div class="skill-card-head">
+          <span class="skill-glyph">${q(ed[e])}</span>
+          <div>
+            <h3>${t.name}</h3>
+            <span class="skill-tag">${t.tagline}</span>
+          </div>
+        </div>
+        <p>${U(t.description)}</p>
+      </article>
+    `}).join(``);return`
+    <div class="page setup-page">
+      <div class="setup-top">
+        <section class="hero">
+          <div class="eyebrow">${q(`sparkles`)} 2–6 人 · 本地热座 · 隐藏信息</div>
+          <h1 class="hero-title"><span>暗棋</span><span class="hero-title-accent">棋盘</span></h1>
+          <p class="hero-lead">看不见对手，也别让对手看见你。</p>
+          <p class="hero-desc">
+            在 6×6 的暗棋盘上秘密选位、试探、出手。机器裁判替你守住每一格秘密，
+            直到只剩最后一名存活者。
+          </p>
+          <div class="hero-chips">
+            <span class="hero-chip">${q(`grid`)} 6×6 棋盘</span>
+            <span class="hero-chip">${q(`domain`)} 2×2 死斗</span>
+            <span class="hero-chip">${q(`le`)} 5 种普通操作</span>
+            <span class="hero-chip">${q(`sparkles`)} 15 种可选技能</span>
+            <span class="hero-chip">${q(`users`)} AI 对手 · 信息对称</span>
+          </div>
+          <div class="hero-points">
+            <div class="hero-point">
+              <span class="hero-point-icon">${q(`lock`)}</span>
+              <div><b>位置私密，日志公开</b><p>选位与移动默认不公开，只有规则要求的信息才进入公开日志。</p></div>
+            </div>
+            <div class="hero-point">
+              <span class="hero-point-icon">${q(`normalAttack`)}</span>
+              <div><b>一回合，一次行动</b><p>普通操作或技能二选一。攻击自己所在空格，连自己也会出局。</p></div>
+            </div>
+          </div>
+          ${af()}
+        </section>
+
+        <section class="panel setup-card" aria-labelledby="setup-title">
+          <div class="panel-head">
+            <div>
+              <span class="eyebrow">开一局</span>
+              <h2 id="setup-title">配置玩家与技能</h2>
+            </div>
+            <span class="count-badge">${t} 人局</span>
+          </div>
+
+          <div class="field-block">
+            <span class="field-label" id="count-label">玩家人数</span>
+            <div class="segmented segmented--count" role="group" aria-labelledby="count-label">
+              ${[2,3,4,5,6].map(e=>`
+                    <button
+                      type="button"
+                      class="${W(`seg-btn`,e===t&&`is-active`)}"
+                      data-action="set-count"
+                      data-count="${e}"
+                      data-focus-key="count-${e}"
+                      aria-pressed="${e===t}"
+                    >${e}</button>
+                  `).join(``)}
+            </div>
+          </div>
+
+          <div class="setup-players">${i}</div>
+
+          ${cd(e.error)}
+
+          <div class="setup-foot">
+            <p class="setup-note">
+              ${q(`info`)}
+              <span>技能选择公开；初始位置按随机顺序秘密选择，可以重叠。选位顺序即行动顺序；「眩晕」仅双人局可选。</span>
+            </p>
+            <p class="setup-note setup-note--ai">
+              ${q(`users`)}
+              <span>AI 玩家与人类信息对称：只读取公开日志、自己的位置与状态，不查看对手隐藏位置或裁判私记；轮到 AI 时会自动行动。</span>
+            </p>
+            <button type="button" class="btn btn-primary btn-lg btn-block" data-action="start-game" data-focus-key="start-game">
+              ${q(`play`)} 开始对局
+            </button>
+          </div>
+        </section>
+      </div>
+
+      <section class="skill-guide" aria-labelledby="skill-guide-title">
+        <div class="section-heading">
+          <span class="eyebrow">技能图鉴</span>
+          <h2 id="skill-guide-title">可选技能（15 种）</h2>
+          <p>每位玩家开局选择一个技能（可重复）。主动技能消耗一个回合；被动与触发技能在满足条件时自动生效。死斗中所有技能不可用，已生效的无敌仍可挡伤害。</p>
+        </div>
+        <div class="skill-grid">${a}</div>
+        <p class="guide-footnote">
+          ${q(`info`)} 完整规则见 <code>rules-v1.0.md</code>。「眩晕」仅在 2 人局出现；选择「领域」会把 3×3 内的存活玩家拉入 2×2 死斗。AI 对手仅使用公开信息与自己的私密信息进行决策。
+        </p>
+      </section>
+    </div>
+  `}function sf(e,t){if(!t.handoff)return``;let n=v(e,t.handoff.playerId);if(!n)return``;let r=S(e,t.handoff.playerId),i=t.handoff.purpose===`pick`,a=i&&e.phase===`duel`&&e.duel?.stage===`picking`,o=!i&&e.phase===`duel`&&!!e.duel,s=`隐私交接 · 准备行动`,c=e.turnOrder.indexOf(n.id)+1,l=`第 ${e.turnNumber} 回合，轮到你行动。点击按钮后才会显示你的位置与行动面板。`,u=`开始回合`,d=`第 ${e.turnNumber} 回合 · 行动顺序第 ${c} 位`;return i&&a&&e.duel?(s=`隐私交接 · 死斗选位`,c=e.duel.pickIndex+1,l=`轮到你秘密选择死斗初始站位（2×2 地图，可重叠）。请确认其他玩家看不到屏幕，再开始选位。`,u=`选择死斗站位`,d=`死斗选位第 ${c} 位 · 共 ${e.duel.order.length} 人`):i?(s=`隐私交接 · 秘密选位`,c=e.pickIndex+1,l=`轮到你秘密选择初始位置。请确认其他玩家看不到屏幕，再开始选位。`,u=`开始选位`,d=`选位顺序第 ${c} 位 · 共 ${e.turnOrder.length} 人`):o&&e.duel&&(s=`隐私交接 · 死斗回合`,c=e.duel.order.indexOf(n.id)+1,l=`死斗第 ${e.turnNumber} 回合，轮到你行动。点击按钮后才会显示你的死斗站位与行动面板；死斗中只能使用普通操作。`,u=`开始死斗回合`,d=`死斗 · 第 ${e.turnNumber} 回合 · 行动顺序第 ${c} 位 / 共 ${e.duel.order.length} 人`),`
+    <div class="handoff-screen" style="${G(r)}">
+      <div class="handoff-bg" aria-hidden="true">
+        <span class="handoff-orb handoff-orb--a"></span>
+        <span class="handoff-orb handoff-orb--b"></span>
+        <div class="handoff-grid"></div>
+      </div>
+      <div class="handoff-brand">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <span>暗棋棋盘</span>
+      </div>
+      <section class="handoff-card" aria-labelledby="handoff-title">
+        <div class="handoff-lock">${q(`lock`)}</div>
+        <span class="eyebrow">${s}</span>
+        <h1 id="handoff-title">请将设备交给</h1>
+        <div class="handoff-player">
+          ${K(n.name,r,{size:`lg`,title:n.name})}
+          <span>${U(n.name)}</span>
+        </div>
+        <p class="handoff-desc">${U(l)}</p>
+        <div class="handoff-points">
+          <span>${q(`eye`)} 其他玩家请暂时移开视线</span>
+          <span>${q(`lock`)} 点击按钮前不显示任何私密信息</span>
+        </div>
+        <button
+          type="button"
+          class="btn btn-primary btn-lg btn-block"
+          data-action="begin-handoff"
+          data-focus-key="begin-handoff"
+        >
+          <span>我是 ${U(n.name)} · ${u}</span>${q(`arrowRight`)}
+        </button>
+        <p class="handoff-meta">${d}</p>
+      </section>
+    </div>
+  `}function cf(e,t){let n=t.ai;if(!n)return``;let r=v(e,n.playerId);if(!r)return``;let i=S(e,n.playerId),a=e.phase===`duel`&&e.duel?.stage===`picking`,o=e.phase===`duel`&&e.duel?.stage===`active`,s=`AI · 自动行动`,c=`AI 正在思考行动…`,l=`AI 只根据公开日志、自己的位置/技能/状态与公开揭示过的信息决策，不会读取对手隐藏位置或裁判私记。`,u=`第 ${e.turnNumber} 回合`;return n.purpose===`pick`?a&&e.duel?(s=`AI · 死斗秘密选位`,c=`AI 正在秘密选择死斗站位…`,l=`2×2 死斗站位不公开坐标；AI 只依据公开信息随机选择，不读取其他参与者的站位。`,u=`死斗选位第 ${e.duel.pickIndex+1} 位 · 共 ${e.duel.order.length} 人`):(s=`AI · 秘密选位`,c=`AI 正在秘密选择初始位置…`,l=`初始位置不会公开；AI 只根据自己的技能与公开信息随机选择，不读取其他玩家的位置。`,u=`选位顺序第 ${e.pickIndex+1} 位 · 共 ${e.turnOrder.length} 人`):o&&e.duel?(s=`AI · 死斗回合`,c=`AI 正在思考死斗行动…`,l=`死斗中只能使用普通操作；AI 只根据公开日志、自己的死斗位置与对对手位置的公开认知决策，不读取隐藏站位。`,u=`死斗 · 第 ${e.turnNumber} 回合 · 行动顺序 ${e.duel.currentIndex+1}/${e.duel.order.length}`):(s=`AI · 回合行动`,c=`AI 正在思考行动…`,l=`AI 只根据公开日志、自己的位置/技能/状态、公开揭示与公开推算出的信息决策，不会读取对手隐藏位置或裁判私记。`,u=`第 ${e.turnNumber} 回合 · 行动顺序 ${e.currentPlayerIndex+1}/${e.turnOrder.length}`),`
+    <div class="ai-screen" style="${G(i)}" role="status" aria-live="polite" aria-label="AI 玩家行动中">
+      <div class="handoff-bg" aria-hidden="true">
+        <span class="handoff-orb handoff-orb--a"></span>
+        <span class="handoff-orb handoff-orb--b"></span>
+        <div class="handoff-grid"></div>
+      </div>
+      <div class="handoff-brand">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <span>暗棋棋盘</span>
+      </div>
+      <section class="ai-card">
+        <div class="ai-avatar" aria-hidden="true">
+          ${K(r.name,i,{size:`lg`,title:r.name})}
+        </div>
+        <span class="eyebrow">${s}</span>
+        <h1>${c}</h1>
+        <div class="ai-player">
+          ${K(r.name,i,{size:`sm`,title:r.name})}
+          <span>${U(r.name)}</span>
+          <em class="ai-chip">AI</em>
+        </div>
+        <p class="ai-desc">${l}</p>
+        <div class="ai-thinking" aria-hidden="true"><i></i><i></i><i></i></div>
+        <p class="ai-meta">${u}</p>
+        <p class="ai-privacy">${q(`lock`)} <span>不显示 AI 的私密状态；它只掌握与人类玩家相同的信息</span></p>
+      </section>
+    </div>
+  `}function lf(e,t){let n=x(e);if(!n)return``;let r=S(e,n.id),i=t.pickCoord,a=ld(i),o=e.phase===`duel`&&e.duel?.stage===`picking`,s=o?2:6,c=o&&e.duel?e.duel.pickIndex:e.pickIndex,l=o&&e.duel?e.duel.order.length:e.turnOrder.length,u=o?uf(e,e.duel?.order[0]):uf(e,e.turnOrder[0]),d=o?`死斗选位`:`秘密选位`,f=o?`死斗站位`:`初始位置`,p=o?`选择你的死斗初始站位`:`选择你的初始位置`,m=o?`点击 2×2 地图任意一格作为死斗站位。四格对应左上（1a）、右上（1b）、左下（2a）、右下（2b）；可与其他参与者重叠。`:`点击任意一格。初始位置可以与其他玩家重叠，但不会公开给其他人。`,h=o?`请在 2×2 地图上选择一格`:`请在棋盘上选择一格`,g=o?`确认死斗站位`:`确认选择`,_=o?`确认站位`:`确认选择`,ee=o?`确认后立即进入下一位死斗参与者的隐私交接；死斗站位不公开坐标。`:`确认后立即进入下一位玩家的隐私交接。`,v=o?`
+      <ul class="rule-list">
+        <li>${q(`lock`)} <span>死斗站位不会公开，也不会在公开日志中写入坐标。</span></li>
+        <li>${q(`users`)} <span>可与其他死斗参与者选择同一格。2×2 四格对应：1a 左上、1b 右上、2a 左下、2b 右下。</span></li>
+        <li>${q(`shield`)} <span>死斗中只能使用普通操作，所有技能（含被动与触发）不可用；死亡永久。</span></li>
+        <li>${q(`eye`)} <span>选位结束后由 ${U(u)}（领域发动者）先行动；唯一存活者回到进入死斗前的原位置。</span></li>
+      </ul>
+    `:`
+      <ul class="rule-list">
+        <li>${q(`lock`)} <span>初始位置不会公开，也不会写入公开日志。</span></li>
+        <li>${q(`users`)} <span>可以和其他玩家选择同一格，之后移动也能穿过或停在同格。</span></li>
+        <li>${q(`shield`)} <span>初始血量为 1；被攻击命中通常会直接淘汰。</span></li>
+        <li>${q(`eye`)} <span>选位顺序就是行动顺序，选位结束后由 ${U(u)} 先行动。</span></li>
+      </ul>
+    `;return`
+    <div class="page pick-page" style="${G(r)}">
+      <div class="pick-grid">
+        <section class="board-column">
+          <div class="turn-heading">
+            <div>
+              <div class="eyebrow">
+                <span class="turn-chip">${d}</span>
+                <span>${o?`死斗选位顺序`:`选位顺序`} ${c+1}/${l}</span>
+              </div>
+              <h1><span class="name-accent">${U(n.name)}</span>，${p}</h1>
+            </div>
+            <span class="privacy-pill">${q(`lock`)} 位置不公开</span>
+          </div>
+          <div class="panel board-panel">
+            ${id(i,{name:n.name,seatIndex:r},s)}
+            <div class="board-caption">
+              ${q(o?`domain`:`grid`)}
+              <span>${m}</span>
+            </div>
+          </div>
+        </section>
+
+        <aside class="pick-side">
+          <div class="panel pick-card">
+            <div class="my-head">
+              ${K(n.name,r,{size:`lg`,title:n.name})}
+              <div>
+                <span class="eyebrow">${d}</span>
+                <h2>${U(n.name)}</h2>
+              </div>
+            </div>
+
+            <div class="pick-selected${i?` has-value`:``}">
+              <span class="pick-selected-label">已选${f}</span>
+              <span class="pick-selected-coord">${a??`— —`}</span>
+            </div>
+
+            ${cd(t.error)}
+
+            ${v}
+
+            <button
+              type="button"
+              class="btn btn-primary btn-lg btn-block"
+              data-action="confirm-pick"
+              data-focus-key="confirm-pick"
+              ${i?``:`disabled`}
+            >
+              ${i?`${g} ${a}`:h}${q(`arrowRight`)}
+            </button>
+            <p class="pick-footnote">${q(`info`)} ${ee}</p>
+          </div>
+        </aside>
+      </div>
+
+      ${i?`<div class="pick-quickbar" style="${G(r)}">
+               <div class="pick-quickbar-info">
+                 <span class="pick-quickbar-label">已选${f}</span>
+                 <span class="coord-badge">${a}</span>
+               </div>
+               <button
+                 type="button"
+                 class="btn btn-primary"
+                 data-action="confirm-pick"
+                 data-focus-key="confirm-pick-quick"
+               ><span>${_}</span>${q(`check`)}</button>
+             </div>`:``}
+    </div>
+  `}function uf(e,t){return t?v(e,t)?.name??`第一位玩家`:`第一位玩家`}function df(e,t){if(t)return e.consecutiveLeCount>=2?`连续「了」已达上限（2 次），本回合必须选择其他普通操作；死斗中没有被动技能可以绕过限制。`:`死斗中只能使用普通操作；所有技能（含被动与触发技能）失效；死亡永久，最后一人回到进入死斗前的原位置。`;if(e.consecutiveLeCount>=2)return e.skillId===`footStrength`?`连续「了」已达上限（2 次），本回合必须选择其他行动，足力健也无法触发。`:`连续「了」已达上限（2 次），本回合必须选择其他行动。`;switch(e.skillId){case`footStrength`:return e.footStrengthUsedLastTurn?`上一回合已触发足力健走 2 格；本回合不能再触发走 2 格。`:`本回合使用「了」时可以选择走 2 格（可拐弯、不公开位置）。`;case`returnSpear`:return`进行普通操作「走 2 步」时，会同时攻击出发点上的其他玩家（不会伤害自己）。`;case`finisher`:return`普通攻击未命中任何玩家时，会询问是否追加一次普通攻击。`;case`stealth`:return`不会被搜区或查行列指定为目标；手电仍然可以照到你。`;case`invincible`:return e.invincibleTurns>0?`无敌生效中：免疫所有伤害。`:`尚未开启无敌。`;default:return or(e.skillId).description}}function ep(e,t,n,r){let a=D[t.skillId],o=g(t),s=o?i(o):`—`,c=t.invincibleTurns>0,l=[0,1].map(e=>`<i class="${e<t.consecutiveLeCount?`is-on`:``}"></i>`).join(``),u=r?re(e):ne(e),d=r?e.players.filter(e=>e.alive&&!e.inDuel).length:0,f=u.map((n,r)=>{let i=S(e,n.id),a=n.id===t.id,o=n.alive&&n.id===t.id,s=n.alive?o?`行动中`:`存活`:`淘汰`;return`
+        <li class="${W(`player-row`,!n.alive&&`is-dead`,a&&`is-self`)}">
+          <span class="order-index">${r+1}</span>
+          ${K(n.name,i,{size:`sm`,self:a,title:n.name})}
+          <span class="player-main">
+            <span class="player-name">${U(n.name)}${a?`<em>你</em>`:``}${n.isAi?`<em class="player-ai-tag">AI</em>`:``}</span>
+            <span class="player-skill">${q(ed[n.skillId])} ${D[n.skillId].name}</span>
+          </span>
+          <span class="player-status ${n.alive?`is-alive`:`is-out`}">${s}</span>
+        </li>
+      `}).join(``),p=r?`死斗中不可用`:ud(t),m=r?`死斗禁用`:ud(t);return`
+    <aside class="side-column" style="${G(n)}">
+      <section class="panel my-card" aria-labelledby="my-card-title">
+        <div class="my-head">
+          ${K(t.name,n,{size:`lg`,self:!0,title:t.name})}
+          <div class="my-head-text">
+            <span class="eyebrow">${r?`你的身份 · 死斗中`:`你的身份`}</span>
+            <h2 id="my-card-title">${U(t.name)}</h2>
+          </div>
+          <span class="badge badge-live">行动中</span>
+        </div>
+
+        <div class="skill-banner${r?` skill-banner--locked`:``}" data-skill="${a.id}">
+          <span class="skill-glyph">${q(ed[a.id])}</span>
+          <div class="skill-banner-text">
+            <div class="skill-line">
+              <b>${a.name}</b>
+              <span class="skill-tag">${a.tagline}</span>
+            </div>
+            <span class="skill-uses">${U(p)}</span>
+          </div>
+        </div>
+
+        <dl class="stat-grid">
+          <div class="stat-cell">
+            <dt>${r?`死斗位置`:`你的位置`}</dt>
+            <dd><span class="mono stat-coord">${s}</span><small>仅你可见</small></dd>
+          </div>
+          <div class="stat-cell">
+            <dt>技能次数</dt>
+            <dd>${U(m)}</dd>
+          </div>
+          <div class="stat-cell">
+            <dt>连续「了」</dt>
+            <dd><span class="pip-row" aria-hidden="true">${l}</span><span>${t.consecutiveLeCount} / 2</span></dd>
+          </div>
+          <div class="stat-cell">
+            <dt>无敌状态</dt>
+            <dd class="${c?`stat-good`:``}">
+              ${c?`${q(`shield`)} 剩余 ${t.invincibleTurns} 个自己的回合`:`未开启`}
+            </dd>
+          </div>
+        </dl>
+
+        <p class="my-note">${q(`info`)} <span>${U(df(t,r))}</span></p>
+      </section>
+
+      <section class="panel players-card" aria-labelledby="players-title">
+        <div class="panel-title-row">
+          <h3 id="players-title">${q(`users`)} ${r?`死斗参与者`:`场上玩家`}</h3>
+          <span class="muted">${r?`按死斗行动顺序`:`按行动顺序`}</span>
+        </div>
+        <ol class="player-order">${f}</ol>
+        ${r&&d>0?`<p class="mini-note">${q(`info`)} <span>场外仍有 ${d} 名存活玩家等待死斗结束，不会受到死斗影响。</span></p>`:``}
+      </section>
+    </aside>
+  `}function tp(e,t,n){let a=new Map,o,s=t.inDuel,c=s?2:6,l=s?`死斗只显示你的位置；其他参与者的位置不会出现在棋盘上。`:`只显示你的位置；其他玩家的位置不会出现在棋盘上。`,u=(e,t,n,i=!0)=>{for(let o of e){let e=r(o);a.set(e,{tone:t,selected:e===n,interactive:i})}};if(e.pendingFinisher?.playerId===t.id)return u(ot(t,6),`attack`,ld(n.finisherTarget)),{highlights:a,caption:`补刀：在棋盘上选择自己所在格或上下左右相邻格作为追加攻击目标。`};let d=n.selection;if(!d)return{highlights:a,caption:l};let m=ld(n.boardTarget);switch(d.type){case`le`:u(tt(t,d.footStrengthTwo&&!s?`leFootStrength`:`le`),`move`,m),l=d.footStrengthTwo?`足力健「了」：选择恰好 2 步可达的落点；位置不会公开。`:`「了」：选择上下左右相邻的 1 格；位置不会公开。`;break;case`walkTwo`:u(tt(t,`walkTwo`),`move`,m),l=s?`「走 2 步」：在 2×2 内选择恰好 2 步可达的落点（可拐弯或折返）；公开出发位置，不公开落点。`:`「走 2 步」：选择恰好 2 步可达的落点（可拐弯）；执行后公开出发位置，不公开落点。`;break;case`normalAttack`:u(ot(t,c),`attack`,m),l=s?`普通攻击：选择自己所在格或上下左右相邻格；目标格与结果公开，死斗中不会触发补刀。`:`普通攻击：选择自己所在格或上下左右相邻格；目标格与结果将公开。`;break;case`goldenBlade`:u(ct(t),`attack`,m),l=`金刀：选择斜对角相邻的 1 格；公开日志只显示目标与结果。`;break;case`bow`:u(ut(),`attack`,m),l=`弓箭：选择棋盘上任意一格作为目标。`;break;case`heavyStrike`:u(tn(t),`attack`,null,!1),l=`重击：攻击周围一圈 8 格（不含自己格）；确认后公开你的位置与结果。`;break;case`spikes`:u(nn(t),`attack`,null,!1),l=`尖刺：同时攻击上下左右距离 1 和 2 的十字 8 格（不含自己格）；确认后公开你的位置与结果。`;break;case`crush`:if(n.crushDirection){let e=rn(t,n.crushDirection);u(e,`attack`,null,!1),l=`大压（${ef(n.crushDirection)}）：${e.length>0?`将攻击 ${e.map(i).join(`、`)}；`:`该方向没有可攻击的格子；`}确认后公开攻击格与结果。`}else l=`大压：在行动面板选择上下左右一个方向，攻击该方向距离 1~3 的格子。`;break;case`curse`:u(ut(6),`curse`,m),l=`诅咒：选择主棋盘任意一格；确认后公开目标格与结果。`;break;case`sprint`:u(tt(t,`sprint`),`move`,m),l=`疾跑：选择至多 6 步可达的落点（可拐弯、可不走满）；不公开出发位置，也不公开落点。`;break;case`searchArea`:l=s?`搜区：在行动面板选择一名其他死斗参与者并公开其 2×2 分区（隐秘在死斗中无效）。`:`搜区：在行动面板选择一名其他存活玩家（隐秘玩家不可指定）。`;break;case`inspectLine`:l=s?`查行列：在行动面板选择一名其他死斗参与者，并指定询问其所在行或列（2×2 中行 1~2、列 a~b）。`:`查行列：在行动面板选择目标玩家，并指定询问所在行或所在列。`;break;case`flashlight`:if(n.lineIndex!==null){let e=n.lineType===`row`?f(n.lineIndex+1):p(n.lineIndex);o=new Set(e.map(r)),l=`手电预览：${rr(n.lineType,n.lineIndex)}；确认后公开该行/列上所有存活玩家（包括自己）。`}else l=`手电：在行动面板选择要照射的行或列。`;break;case`stun`:l=`眩晕：确认后对方接下来的 2 个回合被跳过，你立即获得 2 个额外行动回合；然后轮到对方正常行动。`;break;case`domain`:l=`领域：以自己为中心的 3×3 内所有存活玩家被拉入 2×2 死斗；若只有自己则自己扣 0.5 点血量。`;break;case`invincible`:l=`无敌：确认后本回合立即免疫伤害，并连续 5 个自己的回合生效。`}return{highlights:a,previewKeys:o,caption:l}}var np=[{op:`le`,index:1,name:`了`,glyph:`le`},{op:`walkTwo`,index:2,name:`走 2 步`,glyph:`walkTwo`},{op:`searchArea`,index:3,name:`搜区`,glyph:`searchArea`},{op:`normalAttack`,index:4,name:`普通攻击`,glyph:`normalAttack`},{op:`inspectLine`,index:5,name:`查行列`,glyph:`inspectLine`}];function rp(e,t,n){switch(e){case`le`:return t.consecutiveLeCount>=2?`已连续 2 个回合，本回合禁用`:n?`上下左右走 1 格 · 不公开位置 · 死斗中被动失效`:t.skillId===`footStrength`?`走 1 格，或触发足力健走 2 格`:`上下左右走 1 格 · 不公开位置`;case`walkTwo`:return`恰好 2 步，可拐弯 · 公开出发位置`;case`searchArea`:return n?`令一名死斗参与者公开所在 2×2 分区`:`令一名其他存活玩家公开所在分区`;case`inspectLine`:return n?`令一名死斗参与者公开所在行或列`:`令一名其他存活玩家公开所在行或列`;case`normalAttack`:return`攻击自己所在格或上下左右相邻格`}}function ip(e,t,n){return np.map(({op:r,index:i,name:a,glyph:o})=>{let s=r===`le`&&e.consecutiveLeCount>=2,c=function(e,t){return e?.type===t}(t.selection,r);return`
+      <button
+        type="button"
+        class="${W(`op-btn`,`op-btn--`+r,c&&`is-selected`,s&&`is-disabled`)}"
+        data-action="select-op"
+        data-op="${r}"
+        data-focus-key="op-${r}"
+        aria-pressed="${c}"
+        ${s?`disabled`:``}
+      >
+        <span class="op-icon">${q(o)}</span>
+        <span class="op-text">
+          <span class="op-name">${a}</span>
+          <span class="op-desc">${U(rp(r,e,n))}</span>
+        </span>
+        <span class="op-index" aria-hidden="true">${i}</span>
+      </button>
+    `}).join(``)}function ap(e,t,n){if(n)return`
+    <div class="passive-card passive-card--locked" aria-label="死斗中技能不可用">
+      <span class="op-icon op-icon--passive">${q(`lock`)}</span>
+      <div class="passive-text">
+        <div class="passive-head">
+          <b>技能已封锁</b>
+          <span class="passive-status">死斗规则</span>
+        </div>
+        <p>死斗中所有技能不可用（包括被动与触发技能），只能使用普通操作。已生效的无敌仍可挡伤害。</p>
+      </div>
+    </div>
+  `;let r=D[e.skillId],i=ed[e.skillId];if(r.kind===`active`){let n=e.skillUsesLeft!==null&&e.skillUsesLeft<=0,a=t.selection?.type===e.skillId,o=e.skillUsesLeft===null?`∞ 无限制`:`剩余 ${e.skillUsesLeft} 次`;return`
+      <button
+        type="button"
+        class="${W(`op-btn`,`op-btn--skill`,a&&`is-selected`,n&&`is-disabled`)}"
+        data-action="select-op"
+        data-op="skill"
+        data-skill="${e.skillId}"
+        data-focus-key="op-skill"
+        aria-pressed="${a}"
+        ${n?`disabled`:``}
+      >
+        <span class="op-icon op-icon--skill">${q(i)}</span>
+        <span class="op-text">
+          <span class="op-name">${r.name} <span class="uses-pill">${n?`已用完`:o}</span></span>
+          <span class="op-desc">${U(tf(e.skillId))}</span>
+        </span>
+        <span class="op-index op-index--skill" aria-hidden="true">${q(`sparkles`)}</span>
+      </button>
+    `}let a=`常驻生效`,o=r.description;if(e.skillId===`footStrength`){let t=et(e);a=e.consecutiveLeCount>=2?`连续「了」已满`:e.footStrengthUsedLastTurn?`本回合不可触发`:t?`本回合可触发`:`常驻生效`,o=`「了」可走 1 格或 2 格；不能连续两个自己的回合走 2 格；死斗中无效。`}else e.skillId===`finisher`?(a=`${e.skillUsesLeft===null?`∞`:`${e.skillUsesLeft} 次`}`,o=`普通攻击未命中时，可追加一次普通攻击；不可连锁、不占额外回合；死斗中无效。`):e.skillId===`stealth`?(a=`隐秘生效中`,o=`不能被搜区、查行列指定为目标；不免疫手电；死斗中无效。`):e.skillId===`returnSpear`&&(a=`常驻生效`,o=`普通操作「走 2 步」时攻击出发点上的其他玩家；不对足力健的「了」或疾跑生效；死斗中无效。`);return`
+    <div class="passive-card" data-skill="${e.skillId}">
+      <span class="op-icon op-icon--passive">${q(i)}</span>
+      <div class="passive-text">
+        <div class="passive-head">
+          <b>${r.name}</b>
+          <span class="skill-tag">${r.tagline}</span>
+          <span class="passive-status">${U(a)}</span>
+        </div>
+        <p>${U(o)}</p>
+      </div>
+    </div>
+  `}function op(e,t,n){let r=(t.inDuel?re(e):ne(e)).filter(e=>e.id!==t.id&&e.alive);return r.length===0?`<p class="muted-note">没有其他存活玩家可作为目标。</p>`:`
+    <div class="target-list" role="group" aria-label="选择目标玩家">
+      ${r.map(t=>{let r=S(e,t.id),i=dn(t),a=n.supportTargetId===t.id;return`
+            <button
+              type="button"
+              class="${W(`target-chip`,a&&`is-selected`,i&&`is-blocked`)}"
+              data-action="select-support-target"
+              data-player-id="${t.id}"
+              data-focus-key="support-${t.id}"
+              aria-pressed="${a}"
+              ${i?`disabled`:``}
+            >
+              ${K(t.name,r,{size:`sm`,title:t.name})}
+              <span class="target-chip-text">
+                <b>${U(t.name)}</b>
+                <small>${i?`隐秘 · 不可指定`:D[t.skillId].name}</small>
+              </span>
+              ${a?`<span class="target-check">${q(`check`)}</span>`:``}
+            </button>
+          `}).join(``)}
+    </div>
+  `}function sp(e,t,n){return`
+    <div class="segmented segmented--wide" role="group" aria-label="选择行或列">
+      <button
+        type="button"
+        class="${W(`seg-btn`,e.lineType===`row`&&`is-active`)}"
+        data-action="set-line-type"
+        data-line-type="row"
+        data-focus-key="line-type-row"
+        aria-pressed="${e.lineType===`row`}"
+      >${t}</button>
+      <button
+        type="button"
+        class="${W(`seg-btn`,e.lineType===`col`&&`is-active`)}"
+        data-action="set-line-type"
+        data-line-type="col"
+        data-focus-key="line-type-col"
+        aria-pressed="${e.lineType===`col`}"
+      >${n}</button>
+    </div>
+  `}function cp(e,t,n){let r=g(e);return!t||!r||!o(r,t)?``:`
+    <div class="callout callout-danger">
+      ${q(`alert`)}
+      <span>${n}是你当前所在格：若格内没有其他玩家，<b>你会死亡</b>；若格内有其他玩家，则对方死亡、你存活。</span>
+    </div>
+  `}function lp(e,t){let n=g(e);return!t||!n||!o(n,t)?``:`
+    <div class="callout callout-danger">
+      ${q(`alert`)}
+      <span>目标是你当前所在格：若格内没有其他玩家，<b>你会扣除 0.5 点血量</b>；若格内有其他玩家，则其他玩家各扣 0.5，你不受影响。无敌可挡。</span>
+    </div>
+  `}function up(n,r,a,o){let s=``,c=`normalAttack`,l=``,u=``,d=``,f=!1,p=ld(a.boardTarget);switch(o.type){case`le`:if(s=`了`,c=`le`,l=o.footStrengthTwo?`触发「足力健」：本次「了」走 2 格，可拐弯；不公开位置，仍计入连续「了」。`:r.inDuel?`在 2×2 死斗地图中沿上下左右走 1 格；不公开位置。死斗中被动技能失效。`:`沿上下左右走 1 格；不公开位置。`,r.skillId===`footStrength`&&!r.inDuel){let e=et(r),t=r.footStrengthUsedLastTurn?`上一回合已触发走 2 格；本回合不能再走 2 格。`:`每连续两个自己的回合最多触发一次走 2 格。`;u=`
+          <div class="field-block">
+            <span class="field-label">足力健模式</span>
+            <div class="segmented segmented--wide" role="group" aria-label="足力健模式">
+              <button
+                type="button"
+                class="${W(`seg-btn`,!o.footStrengthTwo&&`is-active`)}"
+                data-action="set-le-mode"
+                data-mode="one"
+                data-focus-key="le-mode-one"
+                aria-pressed="${!o.footStrengthTwo}"
+              >走 1 格</button>
+              <button
+                type="button"
+                class="${W(`seg-btn`,o.footStrengthTwo&&`is-active`)}"
+                data-action="set-le-mode"
+                data-mode="two"
+                data-focus-key="le-mode-two"
+                aria-pressed="${o.footStrengthTwo}"
+                ${e?``:`disabled`}
+              >足力健走 2 格</button>
+            </div>
+            <p class="mini-note">${U(t)}</p>
+          </div>
+        `}d=o.footStrengthTwo?`确认以足力健走 2 格${p?`至 ${p}`:``}`:`确认移动${p?`至 ${p}`:``}`,f=a.boardTarget!==null;break;case`walkTwo`:s=`走 2 步`,c=`walkTwo`,l=r.inDuel?`在 2×2 死斗地图中沿上下左右恰好走 2 步（可拐弯或折返）；可穿过或与其他参与者重叠。执行后公开出发位置，不公开落点。死斗中回马枪失效。`:`沿上下左右恰好走 2 步，可以拐弯；可穿过或与其他玩家重叠。执行后公开你的出发位置，不公开落点。${r.skillId===`returnSpear`?` 被动「回马枪」将同时攻击出发点上的其他玩家（不会伤害自己）。`:``}`,d=`确认走 2 步${p?`至 ${p}`:``}`,f=a.boardTarget!==null;break;case`normalAttack`:s=`普通攻击`,c=`normalAttack`,l=`选择自己所在格或上下左右相邻格。目标格内的其他存活玩家全部受到致死伤害；目标格与结果将公开。${r.inDuel?` 死斗中所有技能（含补刀）失效。`:``}`,u=cp(r,a.boardTarget,`目标格`),d=`确认攻击${p?` ${p}`:``}`,f=a.boardTarget!==null;break;case`goldenBlade`:{s=`金刀`,c=`goldenBlade`,l=`攻击斜对角相邻的 1 格。裁判内部扣除 1 次使用次数并在私密记录中保留技能名；公开日志只显示攻击目标与结果。`;let e=r.skillUsesLeft??0;u=`<div class="callout callout-info">${q(`goldenBlade`)}<span>本次消耗 1 次：剩余 ${e} → ${Math.max(0,e-1)} 次。</span></div>`,d=`确认金刀攻击${p?` ${p}`:``}`,f=a.boardTarget!==null;break}case`bow`:{s=`弓箭`,c=`bow`,l=`攻击棋盘上任意一格。若攻击自己所在格且格内没有其他玩家，你会死亡；若格内有其他玩家，则对方死亡、你存活。`;let e=r.skillUsesLeft??0;u=`
+        ${cp(r,a.boardTarget,`目标格`)}
+        <div class="callout callout-info">${q(`bow`)}<span>本次消耗 1 次：剩余 ${e} → ${Math.max(0,e-1)} 次。</span></div>
+      `,d=`确认弓箭攻击${p?` ${p}`:``}`,f=a.boardTarget!==null;break}case`heavyStrike`:{s=`重击`,c=`heavyStrike`,l=`攻击以你为中心周围一圈 8 格（正交与斜角相邻格，不含自己所在格；棋盘边缘处只会覆盖界内格子）。确认后公开你的位置与结果；无敌可挡。`;let e=r.skillUsesLeft??0;u=`<div class="callout callout-info">${q(`heavyStrike`)}<span>本次消耗 1 次：剩余 ${e} → ${Math.max(0,e-1)} 次；确认后将公开你的位置。</span></div>`,d=`确认重击并公开位置`,f=!0;break}case`spikes`:{s=`尖刺`,c=`spikes`,l=`同时攻击上下左右四个方向上距离 1 和 2 的十字 8 格（不含自己所在格；棋盘边缘处只会覆盖界内格子）。确认后公开你的位置与结果；无敌可挡。`;let e=r.skillUsesLeft??0;u=`<div class="callout callout-info">${q(`spikes`)}<span>本次消耗 1 次：剩余 ${e} → ${Math.max(0,e-1)} 次；确认后将公开你的位置。</span></div>`,d=`确认尖刺并公开位置`,f=!0;break}case`crush`:{s=`大压`,c=`crush`,l=`选择上下左右一个方向，攻击该方向上距离 1~3 的所有界内格子（不含自己所在格）。公开被攻击的格子与结果，不直接公开你的位置；无敌可挡。`;let e=r.skillUsesLeft??0,n=a.crushDirection,o=n?rn(r,n):[],p=n?o.length>0?`将攻击：${o.map(i).join(`、`)}。`:`该方向没有可攻击的格子。`:`尚未选择方向。`;u=`
+        <div class="field-block">
+          <span class="field-label">攻击方向</span>
+          <div class="direction-picker" role="group" aria-label="选择大压的攻击方向">
+            ${t.map(e=>{let t=a.crushDirection===e;return`
+                <button
+                  type="button"
+                  class="${W(`direction-btn`,t&&`is-selected`)}"
+                  data-action="set-crush-direction"
+                  data-direction="${e}"
+                  data-focus-key="crush-${e}"
+                  aria-pressed="${t}"
+                  aria-label="攻击方向：${dd[e].name}"
+                >${dd[e].arrow}<span>${dd[e].name}</span></button>
+              `}).join(``)}
+          </div>
+          <p class="mini-note">${q(`info`)} <span>${U(p)}</span></p>
+        </div>
+        <div class="callout callout-info">${q(`crush`)}<span>本次消耗 1 次：剩余 ${e} → ${Math.max(0,e-1)} 次；公开攻击格与结果。</span></div>
+      `,d=n?`确认大压（${ef(n)}）`:`请选择攻击方向`,f=n!==null;break}case`curse`:{s=`诅咒`,c=`curse`,l=`对任意一格施放诅咒：目标格内有其他存活玩家时，所有其他玩家各扣 0.5 点血量；诅咒自己所在格且格内无其他玩家时，自己扣 0.5 点血量；自己与其他玩家同格时自己不受影响。扣半两次即死亡，无敌可挡。公开目标格与结果。`;let e=r.skillUsesLeft??0;u=`
+        ${lp(r,a.boardTarget)}
+        <div class="callout callout-info">${q(`curse`)}<span>本次消耗 1 次：剩余 ${e} → ${Math.max(0,e-1)} 次；扣血结果将公开。</span></div>
+      `,d=`确认诅咒${p?` ${p}`:``}`,f=a.boardTarget!==null;break}case`sprint`:{s=`疾跑`,c=`sprint`,l=`本回合移动至多 6 格：可拐弯、可不走满、可穿过或与其他玩家重叠；原地折返也合法（终点与出发点曼哈顿距离 ≤6）。不公开出发位置与落点，并清空连续「了」计数。`;let e=r.skillUsesLeft??0;u=`<div class="callout callout-info">${q(`sprint`)}<span>本次消耗 1 次：剩余 ${e} → ${Math.max(0,e-1)} 次；公开日志只显示使用了「疾跑」。</span></div>`,d=`确认疾跑${p?`至 ${p}`:``}`,f=a.boardTarget!==null;break}case`stun`:{s=`眩晕`,c=`stun`,l=`仅双人模式可用。使用后对方接下来的 2 个回合被跳过，你立即获得 2 个额外行动回合；然后轮到对方正常行动。`;let e=r.skillUsesLeft??0;u=`<div class="callout callout-info">${q(`stun`)}<span>本次消耗 1 次：剩余 ${e} → ${Math.max(0,e-1)} 次。被跳过的回合不执行行动，也不改变对方的连续「了」与无敌剩余回合。</span></div>`,d=`确认使用「眩晕」`,f=!0;break}case`domain`:s=`领域`,c=`domain`,l=`以自己为中心的 3×3 范围内所有存活玩家被拉入 2×2 死斗，你是死斗先手。若 3×3 内只有自己，则自己扣 0.5 点血量（无敌可挡），领域结束、不进入死斗。`,u=`<div class="callout callout-info">${q(`domain`)}<span>死斗中只能使用普通操作，所有技能（含被动与触发）不可用；死亡永久，唯一存活者回到进入死斗前的原位置。</span></div>`,d=`确认发动「领域」`,f=!0;break;case`searchArea`:{s=`搜区`,c=`searchArea`,l=r.inDuel?`选择一名其他死斗参与者，机器裁判会公开其当前所在的 2×2 分区（左上 / 右上 / 左下 / 右下）。隐秘在死斗中失效，不能免疫搜区。`:`选择一名其他存活玩家，机器裁判会公开其当前所在四分区（左上 / 右上 / 左下 / 右下）。隐秘玩家不能被指定。`;let e=a.supportTargetId?v(n,a.supportTargetId):void 0,t=e&&e.alive&&e.id!==r.id&&e.inDuel===r.inDuel&&!dn(e);u=`<div class="field-block"><span class="field-label">选择目标玩家</span>${op(n,r,a)}</div>`,d=t?`确认搜区 ${e.name}`:`请选择目标玩家`,f=!!t;break}case`inspectLine`:{s=`查行列`,c=`inspectLine`,l=r.inDuel?`选择一名其他死斗参与者，指定询问其所在行或所在列；2×2 地图中行号为 1~2、列号为 a~b。隐秘在死斗中失效。`:`选择一名其他存活玩家，指定询问其所在行或所在列，机器裁判会公开真实答案。隐秘玩家不能被指定。`;let e=a.supportTargetId?v(n,a.supportTargetId):void 0,t=e&&e.alive&&e.id!==r.id&&e.inDuel===r.inDuel&&!dn(e),i=a.lineType===`row`?`所在行`:`所在列`;u=`
+        <div class="field-block"><span class="field-label">选择目标玩家</span>${op(n,r,a)}</div>
+        <div class="field-block">
+          <span class="field-label">询问内容</span>
+          ${sp(a,`问所在行`,`问所在列`)}
+        </div>
+      `,d=t?`确认询问 ${e.name} 的${i}`:`请选择目标玩家`,f=!!t;break}case`flashlight`:s=`手电`,c=`flashlight`,l=`选择一行或一列，公开该行/列上全部存活玩家的真实位置，包括你自己。隐秘不能免疫手电；使用无次数限制。`,u=`
+        <div class="field-block">
+          <span class="field-label">照射方向</span>
+          ${sp(a,`照一行`,`照一列`)}
+        </div>
+        <div class="field-block">
+          <span class="field-label">${a.lineType===`row`?`选择行`:`选择列`}</span>
+          <div class="line-picker" role="group" aria-label="${a.lineType===`row`?`选择行`:`选择列`}">
+            ${[0,1,2,3,4,5].map(t=>{let n=a.lineType===`row`?String(t+1):e[t],r=a.lineIndex===t;return`
+                  <button
+                    type="button"
+                    class="${W(`line-btn`,r&&`is-selected`)}"
+                    data-action="select-line-index"
+                    data-index="${t}"
+                    data-focus-key="line-${a.lineType}-${t}"
+                    aria-pressed="${r}"
+                    aria-label="${rr(a.lineType,t)}"
+                  >${n}</button>
+                `}).join(``)}
+          </div>
+        </div>
+      `,d=a.lineIndex===null?`请选择要照射的行或列`:`确认照射${a.lineType===`col`?` `:``}${rr(a.lineType,a.lineIndex)}`,f=a.lineIndex!==null;break;case`invincible`:s=`无敌`,c=`invincible`,l=`使用当回合立即免疫所有伤害，并连续覆盖 5 个自己的回合（含当前回合）；第 6 个自己的回合开始前失效。`,u=`<div class="callout callout-info">${q(`shield`)}<span>无敌可挡下所有伤害（包括普通攻击、技能攻击、诅咒扣半、死斗伤害与领域单人扣 0.5）；不阻挡眩晕等非伤害效果。</span></div>`,d=`确认使用「无敌」`,f=!0}return`
+    <div class="action-detail" data-selection="${o.type}">
+      <div class="detail-head">
+        <div class="detail-title">
+          <span class="detail-glyph">${q(c)}</span>
+          <div>
+            <span class="eyebrow">已选行动</span>
+            <h3>${s}</h3>
+          </div>
+        </div>
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm detail-back"
+          data-action="cancel-selection"
+          data-focus-key="cancel-selection"
+          aria-label="取消当前行动并重新选择"
+          title="取消当前行动并重新选择"
+        >${q(`restart`)}<span>重选</span></button>
+      </div>
+      <p class="selection-desc">${l}</p>
+      ${u}
+      ${p&&[`le`,`walkTwo`,`normalAttack`,`goldenBlade`,`bow`,`curse`,`sprint`].includes(o.type)?`<div class="target-readout"><span class="coord-badge">${p}</span><span>已选择目标格；点击棋盘上其他高亮格可更改。</span></div>`:``}
+      <button
+        type="button"
+        class="btn btn-primary btn-block"
+        data-action="confirm-action"
+        data-focus-key="confirm-action"
+        ${f?``:`disabled`}
+      ><span>${U(d)}</span>${q(`check`)}</button>
+    </div>
+  `}function dp(e,t,n){let r=e.finisherTarget,i=ld(r),a=t.skillUsesLeft??0;return`
+    <aside class="action-column" style="${G(n)}">
+      <div class="panel action-panel finisher-panel">
+        ${cd(e.error)}
+        <div class="finisher-banner">
+          <span class="finisher-icon">${q(`finisher`)}</span>
+          <div>
+            <span class="eyebrow">触发技能 · 补刀</span>
+            <h2>普通攻击未命中，再攻击一次？</h2>
+          </div>
+        </div>
+        <p class="selection-desc">
+          你的普通攻击没有命中任何玩家。「补刀」剩余 <b>${a}</b> 次，可立即再普通攻击一次：
+          仍限自己所在格或上下左右相邻格，<b>不占用额外回合</b>，且不会再次触发补刀。
+        </p>
+        <div class="field-block">
+          <span class="field-label">追加攻击目标</span>
+          ${i?`<div class="target-readout"><span class="coord-badge">${i}</span><span>已选择目标；点击棋盘上其他高亮格可更改。</span></div>`:`<p class="muted-note">请在棋盘上选择自己所在格或上下左右相邻格。</p>`}
+        </div>
+        ${cp(t,r,`目标格`)}
+        <div class="detail-actions">
+          <button
+            type="button"
+            class="btn btn-danger btn-block"
+            data-action="confirm-finisher"
+            data-focus-key="confirm-finisher"
+            ${r?``:`disabled`}
+          >${q(`finisher`)}<span>${i?`发动补刀攻击 ${i}`:`选择目标后发动补刀`}</span></button>
+          <button
+            type="button"
+            class="btn btn-secondary btn-block"
+            data-action="decline-finisher"
+            data-focus-key="decline-finisher"
+          >放弃补刀，结束回合</button>
+        </div>
+        <p class="mini-note">${q(`info`)} 追加攻击的目标与结果会进入公开日志；「补刀」触发与次数只记入裁判侧。</p>
+      </div>
+    </aside>
+  `}function em(e,t,n,r,i){if(e.pendingFinisher?.playerId===n.id)return dp(t,n,r);let a=D[n.skillId];if(t.selection)return`
+      <aside class="action-column" style="${G(r)}">
+        <div class="panel action-panel action-panel--detail${i?` action-panel--duel`:``}">
+          ${cd(t.error)}
+          ${up(e,n,t,t.selection)}
+        </div>
+      </aside>
+    `;let o=i?`技能禁用`:`二选一`,s=i?`选择普通操作`:`选择本回合行动`,c=i?`死斗行动面板`:`行动面板`,l=i?`所有技能不可用`:a.kind===`active`?`技能操作`:`被动 / 触发，不单独占用行动`,u=i?`死斗中只能使用普通操作：从上方选择一项普通操作，再在棋盘或本面板中指定目标。`:`从上方选择一项普通操作或技能，再在棋盘或本面板中指定目标。`;return`
+    <aside class="action-column" style="${G(r)}">
+      <div class="panel action-panel${i?` action-panel--duel`:``}">
+        <div class="panel-head action-head">
+          <div>
+            <span class="eyebrow">${c}</span>
+            <h2>${s}</h2>
+          </div>
+          <span class="panel-kicker">${o}</span>
+        </div>
+
+        ${cd(t.error)}
+
+        <div class="op-section">
+          <div class="section-label"><span>普通操作</span><small>每回合选一项</small></div>
+          <div class="op-list">${ip(n,t,i)}</div>
+        </div>
+
+        <div class="op-section">
+          <div class="section-label">
+            <span>技能${i?`（已封锁）`:``}</span>
+            <small>${l}</small>
+          </div>
+          ${ap(n,t,i)}
+        </div>
+
+        <div class="action-placeholder">
+          <span class="placeholder-glyph">${q(i?`lock`:`sparkles`)}</span>
+          <p>${u}</p>
+        </div>
+      </div>
+    </aside>
+  `}function tm(e,t){let n=nm(e);if(!n)return``;let r=n.player,i=n.seatIndex,a=r.inDuel,o=e.duel,s=tp(e,r,t),c=a?`死斗 · 第 ${e.turnNumber} 回合`:`第 ${e.turnNumber} 回合`,l=a&&o?`死斗行动顺序 ${o.currentIndex+1}/${o.order.length}`:`行动顺序 ${e.currentPlayerIndex+1}/${e.turnOrder.length}`,u=a?` 的死斗回合`:` 的回合`,d=a?2:6;return`
+    <div class="page turn-page" style="${G(i)}">
+      <div class="turn-grid">
+        ${ep(e,r,i,a)}
+        <section class="board-column">
+          <div class="turn-heading">
+            <div>
+              <div class="eyebrow">
+                <span class="turn-chip${a?` turn-chip--duel`:``}">${c}</span>
+                <span>${l}</span>
+              </div>
+              <h1><span class="name-accent">${U(r.name)}</span>${u}</h1>
+            </div>
+            <span class="privacy-pill">${q(`lock`)} 只显示你的位置</span>
+          </div>
+          <div class="panel board-panel${a?` board-panel--duel`:``}">
+            ${ad(r,i,s.highlights,s.previewKeys,d)}
+            <div class="board-caption">
+              ${q(a?`domain`:`info`)}
+              <span>${U(s.caption)}</span>
+            </div>
+          </div>
+        </section>
+        ${em(e,t,r,i,a)}
+        ${rf(e,`turn`)}
+      </div>
+    </div>
+  `}function nm(e){let t;try{t=b(e)}catch{return null}return{player:t,seatIndex:S(e,t.id)}}function rm(e){let t=e.result===`winner`?v(e,e.winnerIds[0]??``):void 0,n=t?S(e,t.id):0,r=e.players.filter(e=>e.alive).length,i=e.result===`draw`||!t;return`
+    <div class="page result-page">
+      <section class="panel result-hero" aria-labelledby="result-heading">
+        <span class="eyebrow" id="result-heading">对局结束</span>
+        ${i?`<h1 class="result-title result-title--draw"><span class="result-icon">${q(`users`)}</span><span>平局</span></h1>`:`<h1 class="result-title" style="${G(n)}">
+         <span class="result-icon result-icon--winner" style="${G(n)}">${q(`crown`)}</span>
+         <span class="result-winner">${K(t.name,n,{size:`xl`,title:t.name})}<span>${U(t.name)}</span></span>
+         <span class="result-win-word">获胜</span>
+       </h1>`}
+        <p class="result-sub">
+          ${i?`本次结算后无存活者，本局判为平局。`:`最后的存活者已经诞生，其他玩家均已淘汰。`}
+        </p>
+        <div class="result-meta">
+          <span class="meta-chip">${q(`grid`)} 6×6 棋盘</span>
+          <span class="meta-chip">${q(`users`)} ${e.players.length} 人局</span>
+          <span class="meta-chip">${q(`normalAttack`)} 进行到第 ${e.turnNumber} 回合</span>
+          <span class="meta-chip">${q(`shield`)} 存活者 ${r} 人</span>
+        </div>
+        <div class="result-actions">
+          <button type="button" class="btn btn-primary" data-action="play-again" data-focus-key="play-again">
+            ${q(`restart`)}<span>再来一局（相同配置）</span>
+          </button>
+          <button type="button" class="btn btn-secondary" data-action="back-to-setup" data-focus-key="back-to-setup">
+            ${q(`users`)}<span>返回设置</span>
+          </button>
+          <button type="button" class="btn btn-ghost" data-action="open-referee" data-focus-key="result-referee">
+            ${q(`referee`)}<span>裁判面板</span>
+          </button>
+        </div>
+      </section>
+      ${rf(e,`result`)}
+    </div>
+  `}function im(e){return`
+    <div class="table-scroll">
+      <table class="ref-table">
+        <thead>
+          <tr>
+            <th>玩家</th>
+            <th>状态</th>
+            <th>血量</th>
+            <th>真实位置</th>
+            <th>技能（剩余）</th>
+            <th>连续了</th>
+            <th>无敌</th>
+            <th>裁判备注</th>
+          </tr>
+        </thead>
+        <tbody>${ne(e).map(t=>{let n=S(e,t.id),r=t.position?i(t.position):`未选位`;t.inDuel&&(r=`主 ${t.position?i(t.position):`?`} / 斗 ${t.duelPosition?i(t.duelPosition):`未选`}`);let a=t.skillUsesLeft===null?`∞`:`${t.skillUsesLeft} 次`,o=[];t.footStrengthUsedLastTurn&&o.push(`足力健：上回合已触发`),t.invincibleTurns>0&&o.push(`无敌剩余 ${t.invincibleTurns} 回合`),t.extraTurns>0&&o.push(`额外行动回合 ${t.extraTurns}`),t.stunSkipTurns>0&&o.push(`待跳过回合 ${t.stunSkipTurns}`),e.pendingFinisher?.playerId===t.id&&o.push(`等待补刀结算`);let s=o.length?o.join(`；`):`—`;return`
+        <tr class="${W(!t.alive&&`is-dead`)}">
+          <td>
+            <span class="ref-player">
+              ${K(t.name,n,{size:`sm`,title:t.name})}
+              <span><b>${U(t.name)}</b><small>${t.id}</small></span>
+            </span>
+          </td>
+          <td>${t.alive?`<span class="ref-status ref-status--alive">存活</span>`:`<span class="ref-status ref-status--dead">淘汰</span>`}</td>
+          <td><span class="hp-badge${t.hp<=0?` is-zero`:``}">${t.hp}</span></td>
+          <td class="mono nowrap">${r}</td>
+          <td class="nowrap">${q(ed[t.skillId])} ${D[t.skillId].name} <small class="muted">(${a})</small></td>
+          <td class="num">${t.consecutiveLeCount}</td>
+          <td class="num">${t.invincibleTurns}</td>
+          <td><small>${U(s)}</small></td>
+        </tr>
+      `}).join(``)}</tbody>
+      </table>
+    </div>
+  `}function am(e){let t=Object.entries(e.privateLogs).flatMap(([e,t])=>t.map(t=>({...t,playerId:e}))).sort((e,t)=>e.id-t.id);return t.length===0?`<p class="empty-note">暂无裁判私密记录。</p>`:`
+    <ol class="ref-log-list">
+      ${t.map(t=>{let n=v(e,t.playerId),r=S(e,t.playerId);return`
+            <li class="ref-log-item">
+              <span class="log-turn">${t.turn===0?`选位`:`T${t.turn}`}</span>
+              <span class="ref-log-player">${n?K(n.name,r,{size:`xs`,title:n.name}):``}${n?U(n.name):t.playerId}</span>
+              <p>${U(t.text)}</p>
+            </li>
+          `}).join(``)}
+    </ol>
+  `}function om(e,t){if(!t.refereeOpen)return``;let n=e.phase===`picking`||e.phase===`duel`&&e.duel?.stage===`picking`?x(e):e.phase===`normal`||e.phase===`duel`?(()=>{try{return b(e)}catch{}})():void 0,r=e.result===`winner`?`${v(e,e.winnerIds[0]??``)?.name??`未知`} 获胜`:e.result===`draw`?`平局`:`进行中`,i=re(e).map(e=>e.name).join(` → `),a=e.phase===`duel`&&!!e.duel;return`
+    <div class="modal-backdrop" data-action="referee-backdrop">
+      <div class="modal referee-modal" role="dialog" aria-modal="true" aria-labelledby="referee-title">
+        <header class="modal-head">
+          <div>
+            <span class="eyebrow">${q(`referee`)} 仅裁判查看</span>
+            <h2 id="referee-title">机器裁判面板</h2>
+          </div>
+          <button
+            type="button"
+            class="icon-btn"
+            data-action="close-referee"
+            data-focus-key="referee-close"
+            aria-label="关闭裁判面板"
+            title="关闭（Esc）"
+          >${q(`close`)}</button>
+        </header>
+
+        <div class="modal-body">
+          <div class="referee-warning">
+            ${q(`alert`)}
+            <span>此面板显示全部真实位置、技能剩余次数与私密记录。请勿让当前行动玩家看到。</span>
+          </div>
+
+          <div class="referee-meta">
+            <span class="meta-chip">阶段：${e.phase===`picking`?`秘密选位`:e.phase===`normal`?`正常回合`:e.phase===`duel`?e.duel?.stage===`picking`?`死斗选位`:`死斗进行中`:`对局结束`}</span>
+            <span class="meta-chip">回合：${e.turnNumber}</span>
+            <span class="meta-chip">当前：${n?U(n.name):`—`}</span>
+            <span class="meta-chip">补刀待结算：${e.pendingFinisher?U(v(e,e.pendingFinisher.playerId)?.name??`是`):`否`}</span>
+            <span class="meta-chip">结果：${U(r)}</span>
+            ${e.duel?`<span class="meta-chip">死斗顺序：${U(i)}</span>
+                   <span class="meta-chip">死斗阶段：${e.duel.stage===`picking`?`秘密选位`:`进行中`}</span>`:``}
+          </div>
+
+          <div class="referee-main">
+            <section class="referee-board-panel" aria-label="真实位置棋盘">
+              <div class="section-label">
+                <span>${a?`死斗参与者真实站位（2×2）`:`全部存活玩家真实位置`}</span>
+                <small>${a?`主棋盘原位置见右侧表格`:`棋盘`}</small>
+              </div>
+              ${sd(e)}
+            </section>
+            <section class="referee-data" aria-label="玩家完整状态">
+              <div class="section-label"><span>玩家完整状态</span><small>按行动顺序</small></div>
+              ${im(e)}
+            </section>
+          </div>
+
+          <section class="referee-logs" aria-label="裁判私密记录">
+            <div class="section-label">
+              <span>裁判私密记录</span>
+              <small>初始位置 · 技能内部记录 · 疾跑起止点 · 死斗原位置与站位 · 眩晕额外/跳过回合等</small>
+            </div>
+            <div class="ref-log-scroll" data-log-scroll tabindex="0" aria-label="裁判私密记录">${am(e)}</div>
+          </section>
+        </div>
+      </div>
+    </div>
+  `}var sm=2,cm=[`bow`,`goldenBlade`,`stealth`,`curse`,`domain`,`sprint`],lm=[`human`,`ai`,`human`,`human`,`human`,`human`],um=520,dm=720,J,Y=null,eh=null,X=nh(),Z=null,th=0;function nh(){return{screen:`setup`,setup:{count:sm,entries:cm.map((e,t)=>({name:`玩家${t+1}`,skillId:e,controller:lm[t]??`human`}))},handoff:null,ai:null,pickCoord:null,selection:null,boardTarget:null,supportTargetId:null,lineType:`row`,lineIndex:null,crushDirection:null,finisherTarget:null,error:null,refereeOpen:!1}}function Q(){X.selection=null,X.boardTarget=null,X.supportTargetId=null,X.lineType=`row`,X.lineIndex=null,X.crushDirection=null,X.finisherTarget=null,X.error=null}function rh(){window.scrollTo(0,0)}function ih(){th+=1,Z!==null&&(window.clearTimeout(Z),Z=null),X.ai=null}function ah(e,t){ih(),Q(),X.refereeOpen=!1,X.pickCoord=null,X.handoff={playerId:e,purpose:t},X.screen=`handoff`,rh(),$()}function oh(e){ih(),eh={players:e.players.map(e=>({...e}))},Y=ur(e),uh()}function sh(){ih(),Q(),X.handoff=null,X.refereeOpen=!1,X.screen=`result`,rh(),$()}function ch(e,t){if(!Y)return;ih(),Q(),X.refereeOpen=!1,X.pickCoord=null,X.handoff=null,X.ai={playerId:e,purpose:t},X.screen=`ai`,rh(),$();let n=th;Z=window.setTimeout(()=>{Z=null,n===th&&Y&&X.screen===`ai`&&X.ai&&lh()},t===`pick`?um:dm)}function lh(){if(!Y||!X.ai)return;let e=X.ai,t=e.playerId,n=null;if(e.purpose===`pick`){let e=x(Y);if(!e||e.id!==t){uh();return}let r=os(Y,t),i=r.phase===`duelPicking`?ru(r,Math.random):nu(r,Math.random);for(let e of[i,...u(r.boardSize)]){let r=dr(Y,t,e);if(r.ok){n=r;break}}}else{if(b(Y).id!==t){uh();return}let e=os(Y,t);try{let t=ou(e,Math.random);n=ai(Y,t)}catch(e){console.error(`AI 决策异常：`,e),n=null}if(!n||!n.ok)for(let t of su(e)){let e=ai(Y,t);if(e.ok){n=e;break}}}if(!n||!n.ok)console.error(`AI 无法完成行动：`,n&&!n.ok?n.error:`未知原因`);else if(Y.phase===`gameOver`)sh();else if(Y.pendingFinisher&&Y.phase===`normal`){let e=b(Y);e.isAi?ch(e.id,`turn`):dh()}else uh()}function uh(){if(!Y)return;if(Y.phase===`gameOver`){sh();return}let e=x(Y);if(e){e.isAi?ch(e.id,`pick`):ah(e.id,`pick`);return}let t=b(Y);t.isAi?ch(t.id,`turn`):ah(t.id,`turn`)}function dh(){Y&&(Y.pendingFinisher&&Y.phase===`normal`?(Q(),X.screen=`turn`,X.refereeOpen=!1,$()):uh())}function eg(e){if(!Y)return;let t=ai(Y,e);t.ok?dh():(X.error=t.error,$())}function tg(){let e=X.selection;if(!e)return`请先选择一项行动。`;switch(e.type){case`le`:return X.boardTarget?{type:`le`,to:{...X.boardTarget},footStrengthTwo:e.footStrengthTwo}:`请在棋盘上选择落点。`;case`walkTwo`:return X.boardTarget?{type:`walkTwo`,to:{...X.boardTarget}}:`请在棋盘上选择落点。`;case`searchArea`:return X.supportTargetId?{type:`searchArea`,targetId:X.supportTargetId}:`请选择目标玩家。`;case`inspectLine`:return X.supportTargetId?{type:`inspectLine`,targetId:X.supportTargetId,lineType:X.lineType}:`请选择目标玩家。`;case`normalAttack`:return X.boardTarget?{type:`normalAttack`,target:{...X.boardTarget}}:`请在棋盘上选择攻击目标。`;case`flashlight`:return X.lineIndex===null?`请选择要照射的行或列。`:{type:`flashlight`,lineType:X.lineType,index:X.lineIndex};case`heavyStrike`:return{type:`heavyStrike`};case`goldenBlade`:return X.boardTarget?{type:`goldenBlade`,target:{...X.boardTarget}}:`请在棋盘上选择攻击目标。`;case`bow`:return X.boardTarget?{type:`bow`,target:{...X.boardTarget}}:`请在棋盘上选择攻击目标。`;case`curse`:return X.boardTarget?{type:`curse`,target:{...X.boardTarget}}:`请在棋盘上选择诅咒目标格。`;case`sprint`:return X.boardTarget?{type:`sprint`,to:{...X.boardTarget}}:`请在棋盘上选择疾跑落点。`;case`stun`:return{type:`stun`};case`spikes`:return{type:`spikes`};case`crush`:return X.crushDirection?{type:`crush`,direction:X.crushDirection}:`请选择大压的攻击方向。`;case`invincible`:return{type:`invincible`};case`domain`:return{type:`domain`}}}function ng(){J.querySelector(`[data-focus-key="referee-close"]`)?.focus()}function rg(){X.error&&(X.error=null,J.querySelector(`.setup-card .inline-error`)?.remove())}function ig(e){if(!e)return;let t=J.querySelector(`[data-focus-key="${e}"]`);!t&&e.startsWith(`op-`)&&(t=J.querySelector(`[data-focus-key="cancel-selection"]`)),!t&&e===`cancel-selection`&&(t=J.querySelector(`.op-btn:not([disabled])`)),t&&(t instanceof HTMLButtonElement&&t.disabled||t.focus({preventScroll:!0}))}function ag(){if(X.screen===`handoff`&&Y&&X.handoff)return sf(Y,X);if(X.screen===`ai`&&Y&&X.ai)return cf(Y,X);let e=``;e=!Y||X.screen===`setup`?of(X):X.screen===`pick`?lf(Y,X):X.screen===`turn`?tm(Y,X):rm(Y);let t=Y&&X.refereeOpen?om(Y,X):``;return`
+    <div class="app-shell">
+      ${nf(Y,X)}
+      <main class="main">${e}</main>
+    </div>
+    ${t}
+  `}function $(){let e=document.activeElement instanceof HTMLElement?document.activeElement.dataset.focusKey:void 0;J.innerHTML=ag(),ig(e),function(){for(let e of J.querySelectorAll(`[data-log-scroll]`))e.scrollTop=e.scrollHeight}()}var og=document.querySelector(`#app`);if(!og)throw Error(`找不到应用挂载节点 #app`);(J=og).addEventListener(`click`,function(e){let t=e.target instanceof Element?e.target:null;if(!t)return;let n=t.closest(`[data-action]`);if(!n)return;let r=n.dataset.action;if(r===`referee-backdrop`)t===n&&(X.refereeOpen=!1,$());else switch(r){case`set-count`:{if(Y)return;let e=Number(n.dataset.count);if(!Number.isInteger(e)||e<2||e>6)return;if(e!==2)for(let e of X.setup.entries)e.skillId===`stun`&&(e.skillId=`flashlight`);X.setup.count=e,X.error=null,$();return}case`start-game`:{if(Y)return;let e={players:X.setup.entries.slice(0,X.setup.count).map(e=>({name:e.name.trim(),skillId:e.skillId,controller:e.controller}))},t=lr(e);if(t){X.error=t,$();return}oh(e);return}case`begin-handoff`:if(!Y||X.screen!==`handoff`||!X.handoff)return;X.screen=X.handoff.purpose===`pick`?`pick`:`turn`,X.pickCoord=null,Q(),rh(),$();return;case`pick-cell`:{if(!Y||X.screen!==`pick`)return;let e=a(n.dataset.coord??``);if(!e)return;X.pickCoord=e,X.error=null,$();return}case`confirm-pick`:{if(!Y||X.screen!==`pick`||!X.pickCoord)return;let e=x(Y);if(!e)return;let t=dr(Y,e.id,X.pickCoord);if(!t.ok){X.error=t.error,$();return}X.error=null,X.pickCoord=null,uh();return}case`select-op`:{if(!Y||Y.pendingFinisher||Y.phase!==`normal`&&Y.phase!==`duel`)return;let e=b(Y),t=e.inDuel,r=n.dataset.op;if(Q(),r===`le`){if(e.consecutiveLeCount>=2)return;X.selection={type:`le`,footStrengthTwo:!t&&et(e)}}else if(r===`walkTwo`||r===`searchArea`||r===`inspectLine`||r===`normalAttack`)X.selection={type:r};else if(r===`skill`){if(t)return;let n=e.skillUsesLeft,r=n===null||n>0;if(!sr(e.skillId)||!r||D[e.skillId].requiresTwoPlayers&&Y.players.length!==2)return;X.selection={type:e.skillId}}else return;$();return}case`cancel-selection`:if(!Y)return;Q(),$();return;case`set-le-mode`:{if(!Y||X.selection?.type!==`le`)return;let e=b(Y);if(e.inDuel)return;let t=n.dataset.mode;if(t!==`one`&&t!==`two`||t===`two`&&!et(e))return;X.selection={type:`le`,footStrengthTwo:t===`two`},X.boardTarget=null,X.error=null,$();return}case`board-target`:{if(!Y||Y.phase!==`normal`&&Y.phase!==`duel`)return;let e=a(n.dataset.coord??``);if(!e)return;if(Y.pendingFinisher){X.finisherTarget=e,X.error=null,$();return}if(!X.selection||X.selection.type!==`le`&&X.selection.type!==`walkTwo`&&X.selection.type!==`normalAttack`&&X.selection.type!==`goldenBlade`&&X.selection.type!==`bow`&&X.selection.type!==`curse`&&X.selection.type!==`sprint`)return;X.boardTarget=e,X.error=null,$();return}case`select-support-target`:{if(!Y||!X.selection||X.selection.type!==`searchArea`&&X.selection.type!==`inspectLine`)return;let e=n.dataset.playerId;if(!e)return;X.supportTargetId=e,X.error=null,$();return}case`set-line-type`:{if(!Y||!X.selection||X.selection.type!==`inspectLine`&&X.selection.type!==`flashlight`)return;let e=n.dataset.lineType;if(e!==`row`&&e!==`col`)return;X.lineType=e,X.selection.type===`flashlight`&&(X.lineIndex=null),X.error=null,$();return}case`select-line-index`:{if(!Y||X.selection?.type!==`flashlight`)return;let e=Number(n.dataset.index);if(!Number.isInteger(e)||e<0||e>5)return;X.lineIndex=e,X.error=null,$();return}case`set-crush-direction`:{if(!Y||X.selection?.type!==`crush`)return;let e=n.dataset.direction;if(e!==`up`&&e!==`right`&&e!==`down`&&e!==`left`)return;X.crushDirection=e,X.error=null,$();return}case`confirm-action`:{if(!Y)return;let e=tg();if(typeof e==`string`){X.error=e,$();return}eg(e);return}case`confirm-finisher`:if(!Y||!Y.pendingFinisher||!X.finisherTarget)return;eg({type:`finisherAttack`,target:{...X.finisherTarget}});return;case`decline-finisher`:if(!Y||!Y.pendingFinisher)return;eg({type:`declineFinisher`});return;case`open-referee`:if(!Y)return;X.refereeOpen=!0,$(),ng();return;case`close-referee`:X.refereeOpen=!1,$();return;case`play-again`:if(!eh)return;oh({players:eh.players.map(e=>({...e}))});return;case`back-to-setup`:ih(),eh=Y=null,X.refereeOpen=!1,X.handoff=null,X.pickCoord=null,X.screen=`setup`,Q(),rh(),$()}}),J.addEventListener(`input`,function(e){let t=e.target;if(!(t instanceof HTMLInputElement))return;let n=t.dataset.setupName;if(n===void 0)return;let r=Number(n);if(!Number.isInteger(r)||r<0||r>=X.setup.entries.length)return;X.setup.entries[r].name=t.value;let i=t.closest(`.setup-player`)?.querySelector(`[data-token-for="${r}"] .token`);i&&(i.textContent=uu(t.value),i.title=t.value.trim()||`玩家${r+1}`),rg()}),J.addEventListener(`change`,function(e){let t=e.target;if(!(t instanceof HTMLSelectElement))return;let n=t.dataset.setupController;if(n!==void 0){let e=Number(n);if(!Number.isInteger(e)||e<0||e>=X.setup.entries.length||t.value!==`human`&&t.value!==`ai`)return;X.setup.entries[e].controller=t.value,t.classList.toggle(`is-ai`,t.value===`ai`),rg();return}let r=t.dataset.setupSkill;if(r===void 0)return;let i=Number(r);if(!Number.isInteger(i)||i<0||i>=X.setup.entries.length||!ar(t.value))return;X.setup.entries[i].skillId=t.value;let a=t.closest(`.setup-player`)?.querySelector(`[data-skill-desc="${i}"]`);a&&(a.textContent=D[t.value].description),rg()}),document.addEventListener(`keydown`,function(e){if(X.refereeOpen){if(e.key===`Escape`)X.refereeOpen=!1,$();else if(e.key===`Tab`){let t=J.querySelector(`.referee-modal`);if(!t)return;let n=Array.from(t.querySelectorAll(`button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])`)).filter(e=>e.offsetParent!==null);if(n.length===0)return;let r=n[0],i=n[n.length-1],a=document.activeElement,o=a instanceof Node&&t.contains(a);e.shiftKey?o&&a!==r||(e.preventDefault(),i.focus()):a===i&&(e.preventDefault(),r.focus())}}}),Z!==null&&(window.clearTimeout(Z),Z=null),th+=1,eh=Y=null,X=nh(),$();</script>
+    <style rel="stylesheet" crossorigin>:root{--lightningcss-light: ;--lightningcss-dark:initial;color-scheme:dark;--bg-0:#070b16;--bg-1:#0b1222;--bg-2:#111a30;--surface:#11192ed1;--surface-strong:#141e37f0;--line:#94aadc24;--line-strong:#94aadc47;--text:#edf2ff;--text-soft:#b9c5df;--muted:#8191b0;--gold:#f5b942;--gold-strong:#ffd36b;--teal:#3dd6c6;--red:#ff7d7d;--green:#9fe58a;--violet:#b89bff;--sky:#77bcff;--radius-xl:28px;--radius-lg:20px;--radius-md:14px;--radius-sm:10px;--shadow-panel:0 26px 64px -34px #000000d9, inset 0 1px 0 #ffffff0b;--shadow-pop:0 40px 100px -30px #000000e6;--font-sans:"Inter", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Segoe UI", system-ui, sans-serif;--font-display:"STKaiti", "KaiTi", "Kaiti SC", "Noto Serif SC", "Songti SC", "SimSun", serif;--font-mono:"JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", monospace}[data-skill=flashlight]{--skill-accent:#ffd36b}[data-skill=heavyStrike]{--skill-accent:#ffb36b}[data-skill=goldenBlade]{--skill-accent:#ffc857}[data-skill=bow]{--skill-accent:#8fe3a8}[data-skill=curse]{--skill-accent:#cf9bff}[data-skill=footStrength]{--skill-accent:#77d8ff}[data-skill=sprint]{--skill-accent:#62d8ff}[data-skill=stun]{--skill-accent:#ffe07a}[data-skill=spikes]{--skill-accent:#ff8f8f}[data-skill=crush]{--skill-accent:#ffa36b}[data-skill=finisher]{--skill-accent:#ff9d86}[data-skill=invincible]{--skill-accent:#5fe0cf}[data-skill=domain]{--skill-accent:#8ea6ff}[data-skill=returnSpear]{--skill-accent:#ffbe7a}[data-skill=stealth]{--skill-accent:#b89bff}*,:before,:after{box-sizing:border-box}html{-webkit-text-size-adjust:100%;min-height:100%}body{isolation:isolate;background:radial-gradient(ellipse at 12% -8%, #3dd6c61c, transparent 42%), radial-gradient(ellipse at 88% -4%, #f5b9421c, transparent 40%), radial-gradient(ellipse at 50% 110%, #545fb41f, transparent 46%), var(--bg-0);min-height:100vh;color:var(--text);font-family:var(--font-sans);-webkit-font-smoothing:antialiased;text-rendering:optimizelegibility;margin:0;font-size:14px;line-height:1.5;overflow-x:hidden}body:before{content:"";z-index:-1;pointer-events:none;background-image:linear-gradient(#94aadc09 1px,#0000 1px),linear-gradient(90deg,#94aadc09 1px,#0000 1px);background-size:58px 58px;position:fixed;inset:0;-webkit-mask-image:radial-gradient(at 50% 18%,#000000e6,#0000 78%);mask-image:radial-gradient(at 50% 18%,#000000e6,#0000 78%)}::selection{color:#fff;background:#f5b94252}*{scrollbar-width:thin;scrollbar-color:#94aadc52 transparent}::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-track{background:0 0}::-webkit-scrollbar-thumb{background:#94aadc47;border-radius:999px}::-webkit-scrollbar-thumb:hover{background:#f5b94280}button,input,select{font:inherit}button{-webkit-tap-highlight-color:transparent}:focus-visible{outline:2px solid var(--gold);outline-offset:2px}.icon{vertical-align:-.18em;flex:none;width:1.15em;height:1.15em;display:inline-block}.sr-only{clip:rect(0, 0, 0, 0);white-space:nowrap;border:0;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;position:absolute!important}.mono{font-family:var(--font-mono);font-variant-numeric:tabular-nums}.muted{color:var(--muted);font-size:11.5px}.nowrap{white-space:nowrap}.num{text-align:center;font-family:var(--font-mono);font-variant-numeric:tabular-nums}code{color:var(--gold-strong);font-family:var(--font-mono);background:#ffffff0f;border-radius:6px;padding:2px 6px;font-size:.92em}.topbar{z-index:40;-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);background:linear-gradient(#070b16e6,#070b1694);border-bottom:1px solid #94aadc12;justify-content:space-between;align-items:center;gap:16px;padding:14px max(24px,50vw - 720px);display:flex;position:sticky;top:0}.brand{align-items:center;gap:11px;min-width:0;display:flex}.brand-mark{background:linear-gradient(145deg,#1a2748,#0c1428);border:1px solid #f5b94252;border-radius:11px;flex:none;grid-template-rows:1fr 1fr;grid-template-columns:1fr 1fr;gap:3px;width:36px;height:36px;padding:8px;display:grid;box-shadow:0 10px 24px -12px #f5b9428c}.brand-mark i{background:#94aadc3d;border-radius:2px}.brand-mark i:first-child{background:var(--gold)}.brand-mark i:nth-child(4){background:var(--teal)}.brand-text{flex-direction:column;gap:1px;min-width:0;display:flex}.brand-name{letter-spacing:.14em;white-space:nowrap;font-size:16px;font-weight:800;line-height:1.25}.brand-sub{color:var(--muted);letter-spacing:.16em;white-space:nowrap;font-size:9.5px}.topbar-right{flex:none;align-items:center;gap:10px;display:flex}.topbar-status{color:var(--text-soft);white-space:nowrap;align-items:center;gap:7px;font-size:12.5px;font-weight:600;display:inline-flex}.status-dot{background:var(--teal);border-radius:50%;width:7px;height:7px;box-shadow:0 0 12px #3dd6c6cc}.version-pill,.topbar-phase{border:1px solid var(--line);color:var(--text-soft);white-space:nowrap;background:#ffffff08;border-radius:999px;align-items:center;gap:6px;padding:5px 11px;font-size:11.5px;display:inline-flex}.topbar-phase .icon{width:13px;height:13px;color:var(--gold)}.version-pill{color:var(--gold-strong);background:#f5b94212;border-color:#f5b94238}.app-shell{min-height:100vh}.main{width:min(100%,1440px);margin:0 auto;padding:26px 28px 72px}.page{animation:.28s both fadeIn}.panel{border:1px solid var(--line);border-radius:var(--radius-lg);box-shadow:var(--shadow-panel);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);background:linear-gradient(#151f38db,#0d1528e6)}.panel-head{justify-content:space-between;align-items:flex-start;gap:14px;display:flex}.panel-head h2{letter-spacing:.01em;margin:3px 0 0;font-size:21px;line-height:1.3}.eyebrow{color:var(--gold-strong);letter-spacing:.14em;text-transform:uppercase;align-items:center;gap:6px;margin-bottom:4px;font-size:11px;font-weight:700;line-height:1.5;display:inline-flex}.eyebrow .icon{width:13px;height:13px}.btn{color:var(--text);white-space:nowrap;cursor:pointer;-webkit-user-select:none;user-select:none;background:0 0;border:1px solid #0000;border-radius:12px;justify-content:center;align-items:center;gap:8px;padding:10px 16px;font-family:inherit;font-size:14px;font-weight:650;line-height:1.35;transition:transform .16s,box-shadow .2s,background .2s,border-color .2s,opacity .2s;display:inline-flex}.btn .icon{width:17px;height:17px}.btn:hover:not(:disabled){transform:translateY(-1px)}.btn:active:not(:disabled){transform:translateY(0)}.btn:disabled{opacity:.42;cursor:not-allowed;box-shadow:none;transform:none}.btn-primary{color:#1b1304;background:linear-gradient(135deg,#ffd875 0%,#f2ad32 100%);border-color:#ffe7ac73;box-shadow:0 14px 28px -14px #f5b942d9,inset 0 1px #fff6}.btn-primary:hover:not(:disabled){box-shadow:0 18px 34px -14px #f5b942f2,inset 0 1px #ffffff73}.btn-secondary{color:var(--text);border-color:var(--line-strong);background:#ffffff0e}.btn-secondary:hover:not(:disabled){background:#ffffff18}.btn-ghost{color:var(--text-soft);background:0 0;border-color:#0000}.btn-ghost:hover:not(:disabled){color:var(--text);background:#ffffff0f}.btn-danger{color:#2b0808;background:linear-gradient(135deg,#ffa69a 0%,#ff7373 100%);border-color:#ffcdc866;box-shadow:0 14px 28px -14px #ff7d7dcc,inset 0 1px #ffffff52}.btn-lg{border-radius:14px;padding:14px 22px;font-size:15px}.btn-sm{border-radius:10px;padding:7px 12px;font-size:13px}.btn-block{width:100%}.icon-btn{border:1px solid var(--line);width:38px;height:38px;color:var(--text-soft);cursor:pointer;background:#ffffff0b;border-radius:12px;flex:none;justify-content:center;align-items:center;padding:0;transition:background .18s,color .18s,border-color .18s;display:inline-flex}.icon-btn:hover{border-color:var(--line-strong);color:var(--text);background:#ffffff1a}.icon-btn--sm{border-radius:9px;width:30px;height:30px}.icon-btn--sm .icon{width:15px;height:15px}.input{border:1px solid var(--line);width:100%;min-width:0;height:42px;color:var(--text);background:#0509138c;border-radius:12px;outline:none;padding:0 12px;font-family:inherit;font-size:14px;transition:border-color .18s,box-shadow .18s,background .18s}.input:hover{border-color:var(--line-strong)}.input:focus{background:#050913d1;border-color:#f5b942b8;box-shadow:0 0 0 3px #f5b94224}.input::placeholder{color:#8191b0b8}.select{appearance:none;cursor:pointer;text-overflow:ellipsis;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%239baccd' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");background-position:right 10px center;background-repeat:no-repeat;background-size:15px;padding-right:32px}.select option{color:#edf2ff;background:#101a30}.segmented{border:1px solid var(--line);background:#0509138c;border-radius:13px;gap:4px;padding:4px;display:inline-flex}.segmented--count{grid-template-columns:repeat(5,1fr);width:100%;display:grid}.segmented--wide{grid-template-columns:repeat(2,1fr);width:100%;display:grid}.seg-btn{color:var(--text-soft);white-space:nowrap;cursor:pointer;background:0 0;border:0;border-radius:9px;padding:8px 12px;font-family:inherit;font-size:13.5px;font-weight:650;transition:background .18s,color .18s,box-shadow .18s,opacity .18s}.seg-btn:hover:not(:disabled):not(.is-active){color:var(--text);background:#ffffff0e}.seg-btn.is-active{color:#1b1304;background:linear-gradient(135deg,#ffd46a,#e49d2c);box-shadow:0 7px 16px -9px #f5b942cc}.seg-btn:disabled{opacity:.34;cursor:not-allowed}.inline-error{color:#ffd4d4;background:#ff7d7d1a;border:1px solid #ff7d7d52;border-radius:12px;align-items:flex-start;gap:8px;margin-bottom:12px;padding:10px 12px;font-size:12.5px;line-height:1.6;display:flex}.inline-error .icon{width:15px;height:15px;color:var(--red);flex:none;margin-top:2px}.callout{border:1px solid #0000;border-radius:11px;align-items:flex-start;gap:8px;margin-bottom:10px;padding:9px 11px;font-size:12px;line-height:1.65;display:flex}.callout .icon{flex:none;width:15px;height:15px;margin-top:2px}.callout-danger{color:#ffd0d0;background:#ff7d7d17;border-color:#ff7d7d38}.callout-danger .icon{color:var(--red)}.callout-danger b{color:#fff}.callout-info{color:#c9e9ff;background:#77bcff12;border-color:#77bcff2e}.callout-info .icon{color:var(--sky)}.mini-note{color:var(--muted);align-items:flex-start;gap:6px;margin:8px 0 0;font-size:11.5px;line-height:1.6;display:flex}.mini-note .icon{width:13px;height:13px;color:var(--gold);flex:none;margin-top:2px}.muted-note{color:var(--muted);margin:0;font-size:12px;line-height:1.65}.empty-note{text-align:center;color:var(--muted);margin:0;padding:18px 8px;font-size:12.5px}.meta-chip{border:1px solid var(--line);color:var(--text-soft);white-space:nowrap;background:#ffffff09;border-radius:999px;align-items:center;gap:6px;padding:5px 10px;font-size:12px;line-height:1.4;display:inline-flex}.meta-chip .icon{width:14px;height:14px;color:var(--gold)}.token{border:1px solid color-mix(in srgb, var(--pc) 62%, white);background:radial-gradient(circle at 32% 26%, color-mix(in srgb, var(--pc) 78%, white) 0%, var(--pc) 52%, color-mix(in srgb, var(--pc) 72%, black) 100%);color:var(--pc-ink);font-family:var(--font-sans);letter-spacing:0;-webkit-user-select:none;user-select:none;box-shadow:0 6px 18px -6px var(--pc-glow), inset 0 1px 0 #ffffff8c, inset 0 -2px 4px #0000003d;border-radius:50%;flex:none;justify-content:center;align-items:center;padding:0;font-weight:800;line-height:1;display:inline-flex}.token--xs{width:16px;height:16px;box-shadow:0 2px 6px -2px var(--pc-glow);font-size:9px}.token--sm{width:26px;height:26px;font-size:12px}.token--md{width:34px;height:34px;font-size:15px}.token--lg{width:44px;height:44px;font-size:19px}.token--xl{width:58px;height:58px;font-size:25px}.token--self{box-shadow:0 0 0 2px #070b16eb, 0 0 0 4px var(--pc), 0 10px 26px -6px var(--pc-glow)}.setup-page{flex-direction:column;gap:48px;display:flex}.setup-top{grid-template-columns:minmax(0,1.02fr) minmax(0,.98fr);align-items:start;gap:clamp(28px,4vw,56px);display:grid}.hero{min-width:0;padding-top:10px;position:relative}.hero-title{font-family:var(--font-display);letter-spacing:.03em;color:#f8f3e7;text-shadow:0 24px 70px #00000080;margin:10px 0 0;font-size:clamp(64px,8vw,112px);font-weight:700;line-height:.98}.hero-title span{display:inline-block}.hero-title-accent{color:#0000;background:linear-gradient(135deg,#ffe6ad 0%,#f5b942 48%,#cc8420 100%);filter:drop-shadow(0 10px 30px #f5b9423d);-webkit-background-clip:text;background-clip:text}.hero-lead{color:#f5ecdc;letter-spacing:.04em;margin:20px 0 12px;font-size:clamp(20px,2vw,26px);font-weight:650;line-height:1.45}.hero-desc{max-width:55ch;color:var(--text-soft);margin:0;font-size:15px;line-height:1.85}.hero-chips{flex-wrap:wrap;gap:8px;margin-top:22px;display:flex}.hero-chip{border:1px solid var(--line);color:var(--text-soft);white-space:nowrap;background:#ffffff09;border-radius:999px;align-items:center;gap:6px;padding:6px 11px;font-size:12.5px;display:inline-flex}.hero-chip .icon{width:14px;height:14px;color:var(--gold)}.hero-points{gap:12px;margin-top:26px;display:grid}.hero-point{align-items:flex-start;gap:12px;display:flex}.hero-point-icon{width:36px;height:36px;color:var(--gold);background:#f5b9421a;border:1px solid #f5b94233;border-radius:11px;flex:none;place-items:center;display:grid}.hero-point-icon .icon{width:18px;height:18px}.hero-point b{margin-bottom:3px;font-size:14px;display:block}.hero-point p{color:var(--muted);margin:0;font-size:13px;line-height:1.65}.hero-visual{border:1px solid var(--line);background:#0a10208c;border-radius:18px;align-items:center;gap:18px;width:-moz-fit-content;width:fit-content;max-width:100%;margin-top:28px;padding:16px 18px;display:flex}.mv-board{flex:none;grid-template-columns:repeat(6,26px);grid-auto-rows:26px;gap:4px;display:grid}.mv-cell{color:#b8c4df73;font-family:var(--font-mono);background:#ffffff09;border:1px solid #94aadc14;border-radius:7px;place-items:center;font-size:12px;display:grid}.mv-cell--unknown{color:var(--violet);background:#b89bff1a;border-color:#b89bff38;font-weight:700}.mv-cell--beam{background:linear-gradient(90deg,#f5b94261,#f5b94212);border-color:#f5b94257}.mv-cell--self{background:#f5b9421f;border-color:#f5b94273;box-shadow:0 0 20px -6px #f5b9428c}.mv-cell .token{width:21px;height:21px;font-size:10px}.mv-caption{max-width:170px;color:var(--muted);align-items:flex-start;gap:8px;font-size:12.5px;line-height:1.65;display:flex}.mv-caption .icon{color:var(--gold);flex:none;margin-top:2px}.setup-card{padding:26px}.setup-card .panel-head{margin-bottom:20px}.count-badge{color:var(--gold-strong);white-space:nowrap;background:#f5b9421c;border:1px solid #f5b94242;border-radius:999px;flex:none;padding:6px 12px;font-size:12.5px;font-weight:700}.field-block{margin-bottom:13px}.field-label{color:var(--text-soft);letter-spacing:.04em;margin-bottom:6px;font-size:11.5px;font-weight:650;display:block}.setup-players{flex-direction:column;gap:10px;margin-top:18px;display:flex}.setup-player{background:linear-gradient(90deg, var(--pc-soft), #ffffff04 58%);border:1px solid #94aadc1a;border-radius:15px;align-items:flex-start;gap:12px;padding:11px 12px;display:flex}.setup-token{flex:none;padding-top:4px}.setup-fields{flex-direction:column;flex:1;gap:6px;min-width:0;display:flex}.setup-input-row{grid-template-columns:minmax(80px,.66fr) minmax(0,1.12fr) 86px;gap:8px;display:grid}.controller-select{text-align:left;background-position:right 6px center;padding:0 24px 0 9px;font-weight:650}.controller-select.is-ai{color:#9ff3ea;background-color:#3dd6c617;border-color:#3dd6c661}.setup-skill-desc{min-height:2.9em;color:var(--muted);margin:0;font-size:11.5px;line-height:1.55}.setup-foot{flex-direction:column;gap:14px;margin-top:18px;display:flex}.setup-note{color:var(--muted);align-items:flex-start;gap:8px;margin:0;font-size:12.5px;line-height:1.65;display:flex}.setup-note .icon{color:var(--gold);flex:none;margin-top:2px}.setup-note--ai .icon{color:var(--teal)}.skill-guide{flex-direction:column;gap:20px;display:flex}.section-heading{max-width:780px}.section-heading h2{letter-spacing:.02em;margin:4px 0 8px;font-size:clamp(24px,3vw,32px);line-height:1.3}.section-heading p{color:var(--text-soft);margin:0;font-size:14px;line-height:1.75}.skill-grid{grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;display:grid}.skill-card{border:1px solid var(--line);background:linear-gradient(#131d35b8,#0b1223b8);border-radius:17px;padding:16px 16px 15px;transition:transform .2s,border-color .2s}.skill-card:hover{border-color:var(--line-strong);transform:translateY(-2px)}.skill-card-head{align-items:center;gap:10px;margin-bottom:9px;display:flex}.skill-glyph{border:1px solid color-mix(in srgb, var(--skill-accent,var(--gold)) 28%, transparent);background:color-mix(in srgb, var(--skill-accent,var(--gold)) 15%, transparent);width:38px;height:38px;color:var(--skill-accent,var(--gold));border-radius:12px;flex:none;place-items:center;display:grid}.skill-glyph .icon{width:20px;height:20px}.skill-card h3{margin:0;font-size:15px;line-height:1.3}.skill-tag{color:var(--muted);white-space:nowrap;font-size:11.5px}.skill-card p{color:var(--text-soft);margin:0;font-size:13px;line-height:1.7}.guide-footnote{color:var(--muted);align-items:flex-start;gap:8px;margin:2px 0 0;font-size:12px;line-height:1.7;display:flex}.guide-footnote .icon{color:var(--gold);flex:none;margin-top:3px}.handoff-screen{z-index:100;background:radial-gradient(at 50% 16%,#13203f 0%,#080d1b 58%,#050812 100%);flex-direction:column;justify-content:safe center;align-items:center;padding:28px 20px;display:flex;position:fixed;inset:0;overflow:auto}.handoff-bg{pointer-events:none;position:absolute;inset:0;overflow:hidden}.handoff-orb{filter:blur(100px);border-radius:50%;position:absolute}.handoff-orb--a{background:var(--pc,#f5b942);opacity:.16;width:480px;height:480px;top:-180px;left:-120px}.handoff-orb--b{background:var(--teal);opacity:.11;width:540px;height:540px;bottom:-240px;right:-160px}.handoff-grid{background-image:linear-gradient(#94aadc13 1px,#0000 1px),linear-gradient(90deg,#94aadc13 1px,#0000 1px);background-size:64px 64px;position:absolute;inset:-20%;transform:perspective(700px)rotateX(56deg)translateY(18%);-webkit-mask-image:radial-gradient(at 50% 42%,#000,#0000 68%);mask-image:radial-gradient(at 50% 42%,#000,#0000 68%)}.handoff-brand{z-index:1;color:var(--text-soft);letter-spacing:.16em;align-items:center;gap:10px;margin-bottom:26px;font-size:14px;font-weight:750;display:flex;position:relative}.handoff-card{z-index:1;border-radius:var(--radius-xl);width:min(100%,580px);box-shadow:var(--shadow-pop), inset 0 1px 0 #ffffff0f;text-align:center;background:linear-gradient(#15203ced,#0b1223f5);border:1px solid #94aadc2e;padding:38px 38px 30px;animation:.4s both floatIn;position:relative}.handoff-lock{border:1px solid color-mix(in srgb, var(--pc,var(--gold)) 32%, transparent);background:color-mix(in srgb, var(--pc,var(--gold)) 14%, transparent);width:64px;height:64px;color:var(--pc,var(--gold));box-shadow:0 0 0 8px color-mix(in srgb, var(--pc,var(--gold)) 5%, transparent);border-radius:20px;place-items:center;margin:0 auto 18px;display:grid}.handoff-lock .icon{width:30px;height:30px}.handoff-card h1{color:var(--text-soft);letter-spacing:.05em;margin:10px 0 6px;font-size:clamp(20px,3vw,25px);font-weight:600}.handoff-player{color:var(--pc,var(--gold));letter-spacing:.02em;overflow-wrap:anywhere;text-shadow:0 12px 40px color-mix(in srgb, var(--pc,var(--gold)) 32%, transparent);justify-content:center;align-items:center;gap:12px;margin:4px 0 18px;font-size:clamp(32px,5vw,46px);font-weight:800;line-height:1.15;display:flex}.handoff-player .token{flex:none}.handoff-desc{max-width:42ch;color:var(--text-soft);margin:0 auto 20px;font-size:14.5px;line-height:1.8}.handoff-points{color:var(--muted);flex-direction:column;align-items:center;gap:8px;margin-bottom:22px;font-size:12.5px;display:flex}.handoff-points span{align-items:center;gap:8px;display:inline-flex}.handoff-points .icon{width:15px;height:15px;color:var(--pc,var(--gold))}.handoff-meta{color:var(--muted);letter-spacing:.04em;margin:16px 0 0;font-size:12px}.ai-screen{z-index:100;background:radial-gradient(at 50% 16%,#10243a 0%,#08121f 58%,#050a14 100%);flex-direction:column;justify-content:safe center;align-items:center;padding:28px 20px;display:flex;position:fixed;inset:0;overflow:auto}.ai-card{z-index:1;border-radius:var(--radius-xl);width:min(100%,600px);box-shadow:var(--shadow-pop), inset 0 1px 0 #ffffff0f;text-align:center;background:linear-gradient(#112236f0,#091321f5);border:1px solid #3dd6c638;padding:34px 36px 28px;animation:.35s both floatIn;position:relative}.ai-avatar{place-items:center;width:96px;height:96px;margin:0 auto 16px;display:grid;position:relative}.ai-avatar:before,.ai-avatar:after{content:"";border:1px solid color-mix(in srgb, var(--pc,var(--gold)) 55%, transparent);opacity:0;border-radius:50%;animation:2s ease-out infinite aiPulse;position:absolute;inset:0}.ai-avatar:after{animation-delay:1s}.ai-avatar .token{z-index:1;width:64px;height:64px;font-size:28px;position:relative}.ai-card h1{color:var(--text);letter-spacing:.02em;margin:8px 0 12px;font-size:clamp(22px,3vw,28px);font-weight:750}.ai-player{border:1px solid color-mix(in srgb, var(--pc,var(--gold)) 32%, transparent);background:color-mix(in srgb, var(--pc,var(--gold)) 10%, transparent);color:var(--pc,var(--gold));border-radius:999px;align-items:center;gap:8px;margin-bottom:16px;padding:6px 12px 6px 8px;font-size:15px;font-weight:750;display:inline-flex}.ai-chip{background:var(--teal);color:#04211f;letter-spacing:.06em;border-radius:999px;padding:1px 7px;font-size:10.5px;font-style:normal;font-weight:800}.ai-desc{max-width:46ch;color:var(--text-soft);margin:0 auto 8px;font-size:13.5px;line-height:1.8}.ai-thinking{justify-content:center;gap:7px;margin:14px 0 6px;display:flex}.ai-thinking i{background:var(--teal);border-radius:50%;width:8px;height:8px;animation:1.15s ease-in-out infinite aiDot;box-shadow:0 0 12px #3dd6c68c}.ai-thinking i:nth-child(2){animation-delay:.16s}.ai-thinking i:nth-child(3){animation-delay:.32s}.ai-meta{color:var(--text-soft);letter-spacing:.03em;margin:8px 0 14px;font-size:12.5px}.ai-privacy{color:var(--muted);border-top:1px solid #94aadc1a;justify-content:center;align-items:center;gap:7px;margin:0;padding-top:14px;font-size:12px;line-height:1.6;display:flex}.ai-privacy .icon{width:14px;height:14px;color:var(--gold);flex:none}@keyframes aiPulse{0%{opacity:.75;transform:scale(.62)}to{opacity:0;transform:scale(1.28)}}@keyframes aiDot{0%,80%,to{opacity:.35;transform:scale(.6)}40%{opacity:1;transform:scale(1)}}.board-column{min-width:0}.turn-heading{flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:14px;margin-bottom:14px;display:flex}.turn-heading .eyebrow{color:var(--muted);letter-spacing:.05em;flex-wrap:wrap;gap:8px;margin-bottom:6px}.turn-heading h1{color:var(--text);letter-spacing:.01em;margin:0;font-size:clamp(22px,2.4vw,30px);font-weight:750;line-height:1.25}.turn-chip{color:var(--gold-strong);letter-spacing:.02em;background:#f5b94221;border:1px solid #f5b9423d;border-radius:999px;align-items:center;padding:3px 9px;font-size:11.5px;font-weight:700;display:inline-flex}.turn-chip--duel{color:#e1d3ff;background:#b89bff24;border-color:#b89bff52}.name-accent{color:var(--pc,var(--gold));text-shadow:0 6px 26px color-mix(in srgb, var(--pc,var(--gold)) 26%, transparent)}.privacy-pill{border:1px solid var(--line);color:var(--text-soft);white-space:nowrap;background:#0a102099;border-radius:999px;align-items:center;gap:7px;padding:7px 12px;font-size:12px;display:inline-flex}.privacy-pill .icon{width:14px;height:14px;color:var(--gold)}.board-panel{padding:clamp(14px,2vw,24px)}.board-frame{--gap:clamp(4px, .7vw, 8px);width:100%;max-width:640px;margin:0 auto}.board-top{padding-bottom:8px;display:flex}.board-corner{flex:none;width:clamp(20px,2.2vw,28px)}.col-labels{gap:var(--gap);color:var(--muted);font-family:var(--font-mono);letter-spacing:.08em;text-align:center;flex:1;grid-template-columns:repeat(6,1fr);font-size:11.5px;display:grid}.board-main{grid-template-columns:clamp(20px,2.2vw,28px) minmax(0,1fr);display:grid}.row-labels{row-gap:var(--gap);color:var(--muted);font-family:var(--font-mono);grid-template-rows:repeat(6,1fr);place-items:center;font-size:11.5px;display:grid}.board-grid{gap:var(--gap);aspect-ratio:1;grid-template-rows:repeat(6,1fr);grid-template-columns:repeat(6,1fr);display:grid}.cell{width:100%;min-width:0;height:100%;min-height:0;color:var(--text);font:inherit;-webkit-user-select:none;user-select:none;background:linear-gradient(145deg,#1f2d4cb8,#0f182cd1);border:1px solid #94aadc1f;border-radius:clamp(8px,1vw,13px);justify-content:center;align-items:center;padding:0;transition:border-color .16s,background .16s,box-shadow .16s,transform .16s;display:flex;position:relative}.cell-coord{color:#9eb0d770;font-family:var(--font-mono);letter-spacing:.02em;pointer-events:none;font-size:clamp(8px,.72vw,10px);line-height:1;position:absolute;bottom:5px;right:7px}.cell-content{flex-wrap:wrap;justify-content:center;align-items:center;gap:3px;width:100%;height:100%;padding:8px;display:flex}.cell-content--stack{align-content:center;gap:2px;padding:11px 3px 5px}.cell .token--lg{width:clamp(28px,6.2vw,44px);height:clamp(28px,6.2vw,44px);font-size:clamp(12px,2.8vw,19px)}.cell--pick{cursor:pointer}.cell--pick:hover{border-color:color-mix(in srgb, var(--pc,var(--gold)) 62%, transparent);background:linear-gradient(145deg,#2d3e64d1,#141f38e6);transform:translateY(-1px)}.cell--pick.is-selected{z-index:1;border-color:var(--pc,var(--gold));background:linear-gradient(145deg, color-mix(in srgb, var(--pc,var(--gold)) 22%, #1a2746), #0f182ceb);box-shadow:0 0 0 2px color-mix(in srgb, var(--pc,var(--gold)) 32%, transparent), 0 0 36px -8px color-mix(in srgb, var(--pc,var(--gold)) 58%, transparent)}.cell.is-own{box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--pc,var(--gold)) 28%, transparent)}.cell--target{cursor:pointer}.cell--target.hl-move{background:linear-gradient(145deg,#164648c7,#0d262ee6);border-color:#3dd6c694;box-shadow:inset 0 0 0 1px #3dd6c624,0 0 22px -12px #3dd6c699}.cell--target.hl-move:hover{border-color:var(--teal);background:linear-gradient(145deg,#1a605edb,#0e343af0);transform:translateY(-1px)}.cell--target.hl-attack{background:linear-gradient(145deg,#54232ec2,#2b1423e6);border-color:#ff7d7d94;box-shadow:inset 0 0 0 1px #ff7d7d24,0 0 22px -12px #ff7d7d94}.cell--target.hl-attack:hover{border-color:var(--red);background:linear-gradient(145deg,#6e2a36db,#3a1828f0);transform:translateY(-1px)}.cell--target.hl-info{background:linear-gradient(145deg,#52401ec2,#2a2216e6);border-color:#f5b94294}.cell--target.hl-curse{background:linear-gradient(145deg,#432c68c7,#23163aeb);border-color:#c49bff99;box-shadow:inset 0 0 0 1px #b89bff24,0 0 22px -12px #b89bff99}.cell--target.hl-curse:hover{background:linear-gradient(145deg,#5a3a8adb,#301d4ef0);border-color:#cf9bff;transform:translateY(-1px)}.cell--target.is-selected{z-index:2;border-color:#fff7e3;transform:translateY(-1px);box-shadow:0 0 0 2px #ffffff3d,0 0 30px -6px #ffffff6b,inset 0 0 0 1px #ffffff38}.cell.is-preview{background:linear-gradient(145deg,#503e1ca6,#2a2216e6);border-color:#f5b9428c}.cell.is-preview:after{content:"";pointer-events:none;border:1px dashed #f5b9425c;border-radius:8px;position:absolute;inset:6px}.cell--preview{cursor:default}.cell.is-preview.hl-attack{background:linear-gradient(145deg,#54232eb8,#2b1423e0);border-color:#ff7d7d8c;box-shadow:inset 0 0 0 1px #ff7d7d1f}.cell.is-preview.hl-attack:after{border-color:#ff7d7d6b}.cell.is-preview.hl-curse{background:linear-gradient(145deg,#432c68b8,#23163ae0);border-color:#c49bff8c}.cell.is-preview.hl-move{background:linear-gradient(145deg,#164648b8,#0d262ee0);border-color:#3dd6c68c}.cell--referee{cursor:default;border-radius:10px}.cell--referee.is-occupied{background:linear-gradient(145deg,#223256cc,#101a30e6);border-color:#94aadc4d}.board-frame--referee{--gap:4px;max-width:420px;margin:0 auto}.board-frame--referee .cell-content--stack{gap:2px;padding:10px 2px 4px}.board-frame--referee .token{width:17px;height:17px;box-shadow:0 2px 5px -2px var(--pc-glow);border-width:1px;font-size:8.5px}.board-frame--referee .cell-coord{font-size:8px;bottom:3px;right:4px}.col-labels--duel{grid-template-columns:repeat(2,1fr)}.row-labels--duel{grid-template-rows:repeat(2,1fr)}.board-grid--duel{grid-template-rows:repeat(2,1fr);grid-template-columns:repeat(2,1fr)}.board-frame--duel{--gap:10px;max-width:430px}.board-frame--duel .cell{border-radius:20px}.board-frame--duel .cell .token--lg{width:64px;height:64px;font-size:28px}.board-frame--duel .cell-coord{font-size:12px;bottom:10px;right:12px}.duel-quadrant{color:var(--muted);letter-spacing:.08em;pointer-events:none;font-size:12px;font-weight:650;position:absolute;top:10px;left:12px}.board-frame--duel .col-labels,.board-frame--duel .row-labels{font-size:13px}.board-panel--duel{background:radial-gradient(at 50% 0,#8ea6ff17,#0000 62%),linear-gradient(#151f38db,#0d1528e6)}.board-frame--referee.board-frame--duel{--gap:6px;max-width:400px}.board-frame--duel.board-frame--referee .cell--referee.is-crowded .cell-content--stack{gap:4px;padding:14px 6px 8px}.board-frame--duel.board-frame--referee .cell--referee.is-crowded .token{width:24px;height:24px;font-size:11px}.board-frame--duel.board-frame--referee .token{width:28px;height:28px;font-size:13px}.board-frame--duel.board-frame--referee .cell-coord{font-size:10px;bottom:6px;right:8px}.board-frame--duel.board-frame--referee .duel-quadrant{font-size:11px;top:7px;left:9px}.board-frame--referee .cell--referee.is-crowded .cell-content--stack{gap:1px;padding:8px 1px 3px}.board-frame--referee .cell--referee.is-crowded .token{width:13px;height:13px;font-size:7px}.board-frame--referee .cell--referee.is-crowded .cell-coord{font-size:7px;bottom:2px;right:3px}.board-caption{color:var(--text-soft);border-top:1px solid #94aadc1a;justify-content:center;align-items:flex-start;gap:8px;margin-top:14px;padding-top:14px;font-size:13px;line-height:1.65;display:flex}.board-caption .icon{color:var(--gold);flex:none;margin-top:2px}.pick-grid{grid-template-columns:minmax(0,1fr) 360px;align-items:start;gap:20px;display:grid}.pick-side{min-width:0}.pick-card{padding:22px}.pick-card .my-head{margin-bottom:0}.pick-selected{background:#05091366;border:1px dashed #94aadc38;border-radius:16px;justify-content:space-between;align-items:center;gap:12px;margin:16px 0;padding:14px 16px;display:flex}.pick-selected.has-value{border-style:solid;border-color:color-mix(in srgb, var(--pc,var(--gold)) 42%, transparent);background:color-mix(in srgb, var(--pc,var(--gold)) 9%, #05091366)}.pick-selected-label{color:var(--muted);letter-spacing:.04em;font-size:12px}.pick-selected-coord{color:var(--muted);font-family:var(--font-mono);letter-spacing:.04em;white-space:nowrap;font-size:26px;font-weight:700}.pick-selected.has-value .pick-selected-coord{color:var(--pc,var(--gold-strong));text-shadow:0 0 24px color-mix(in srgb, var(--pc,var(--gold)) 45%, transparent)}.rule-list{flex-direction:column;gap:9px;margin:0 0 18px;padding:0;list-style:none;display:flex}.rule-list li{color:var(--text-soft);align-items:flex-start;gap:9px;font-size:12.5px;line-height:1.65;display:flex}.rule-list .icon{width:15px;height:15px;color:var(--pc,var(--gold));flex:none;margin-top:2px}.pick-footnote{color:var(--muted);align-items:flex-start;gap:6px;margin:11px 0 0;font-size:11.5px;line-height:1.55;display:flex}.pick-footnote .icon{width:13px;height:13px;color:var(--gold);flex:none;margin-top:2px}.pick-quickbar{z-index:50;-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);background:#0d1528f2;border:1px solid #f5b9424d;border-radius:16px;justify-content:space-between;align-items:center;gap:12px;padding:10px 12px;display:none;position:fixed;bottom:14px;left:16px;right:16px;box-shadow:0 20px 46px -14px #000000d9}.pick-quickbar-info{flex-direction:column;gap:4px;min-width:0;display:flex}.pick-quickbar-label{color:var(--muted);letter-spacing:.04em;font-size:11px}.pick-quickbar .coord-badge{align-self:flex-start;font-size:15px}.pick-quickbar .btn{flex:none}.turn-grid{grid-template-columns:268px minmax(0,1fr) 372px;grid-template-areas:"side board action""side log action";align-items:start;gap:18px;display:grid}.turn-grid>.side-column{flex-direction:column;grid-area:side;gap:16px;min-width:0;display:flex}.turn-grid>.board-column{grid-area:board}.turn-grid>.action-column{grid-area:action;min-width:0}.turn-grid>.log-column{grid-area:log;min-width:0}.my-card,.players-card{padding:18px}.my-head{align-items:center;gap:12px;margin-bottom:14px;display:flex}.my-head-text{flex:1;min-width:0}.my-head h2{overflow-wrap:anywhere;margin:2px 0 0;font-size:20px;line-height:1.2}.badge{white-space:nowrap;border-radius:999px;flex:none;align-items:center;padding:4px 9px;font-size:11px;font-weight:700;display:inline-flex}.badge-live{color:#06211e;background:var(--teal);box-shadow:0 0 18px -5px #3dd6c6a6}.skill-banner{border:1px solid color-mix(in srgb, var(--skill-accent,var(--gold)) 24%, transparent);background:color-mix(in srgb, var(--skill-accent,var(--gold)) 9%, #ffffff05);border-radius:14px;align-items:center;gap:10px;margin-bottom:14px;padding:10px 12px;display:flex}.skill-banner .skill-glyph{width:36px;height:36px}.skill-banner-text{flex-direction:column;gap:2px;min-width:0;display:flex}.skill-line{flex-wrap:wrap;align-items:baseline;gap:7px;display:flex}.skill-line b{font-size:15px}.skill-uses{color:var(--text-soft);font-size:12px}.skill-banner--locked{opacity:.78;border-style:dashed}.skill-banner--locked .skill-uses{color:#ffb3b3;font-weight:650}.stat-grid{grid-template-columns:1fr 1fr;gap:8px;margin:0;display:grid}.stat-cell{background:#05091361;border:1px solid #94aadc14;border-radius:12px;min-width:0;padding:9px 10px}.stat-cell dt{color:var(--muted);letter-spacing:.03em;margin-bottom:5px;font-size:11px}.stat-cell dd{color:var(--text);flex-wrap:wrap;align-items:center;gap:5px;margin:0;font-size:13px;font-weight:650;line-height:1.35;display:flex}.stat-cell dd small{color:var(--muted);font-size:10.5px;font-weight:500}.stat-cell dd .icon{width:15px;height:15px}.stat-coord{color:var(--pc,var(--gold-strong));letter-spacing:.02em;font-size:17px}.stat-good{color:var(--teal)!important}.pip-row{gap:4px;display:inline-flex}.pip-row i{background:#94aadc33;border:1px solid #94aadc40;border-radius:50%;width:9px;height:9px}.pip-row i.is-on{border-color:var(--gold-strong);background:var(--gold);box-shadow:0 0 10px -2px #f5b942bf}.my-note{color:var(--text-soft);align-items:flex-start;gap:8px;margin:12px 0 0;font-size:12px;line-height:1.65;display:flex}.my-note .icon{color:var(--gold);flex:none;margin-top:2px}.panel-title-row{justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;display:flex}.panel-title-row h3{letter-spacing:.02em;align-items:center;gap:7px;margin:0;font-size:14px;display:flex}.panel-title-row h3 .icon{width:16px;height:16px;color:var(--gold)}.player-order{flex-direction:column;gap:4px;margin:0;padding:0;list-style:none;display:flex}.player-row{border-radius:11px;align-items:center;gap:9px;padding:7px 8px;transition:background .2s;display:flex}.player-row.is-self{background:var(--pc-soft,#f5b9421a)}.player-row.is-dead{opacity:.48}.player-row.is-dead .player-name{-webkit-text-decoration:line-through #ff7d7d99;text-decoration:line-through #ff7d7d99}.order-index{width:16px;color:var(--muted);font-family:var(--font-mono);text-align:center;flex:none;font-size:11px}.player-main{flex-direction:column;flex:1;gap:1px;min-width:0;display:flex}.player-name{color:var(--text);white-space:nowrap;text-overflow:ellipsis;align-items:center;gap:5px;font-size:13.5px;font-weight:650;display:flex;overflow:hidden}.player-name em{background:var(--pc-soft,#f5b9421f);color:var(--pc,var(--gold));border-radius:999px;flex:none;margin-left:0;padding:1px 5px;font-size:10px;font-style:normal;font-weight:700}.player-name em.player-ai-tag{color:#8ff1e8;background:#3dd6c624}.player-skill{color:var(--muted);white-space:nowrap;text-overflow:ellipsis;align-items:center;gap:4px;font-size:11px;display:flex;overflow:hidden}.player-skill .icon{width:12px;height:12px}.player-status{white-space:nowrap;border:1px solid #0000;border-radius:999px;flex:none;padding:3px 7px;font-size:10.5px;font-weight:700}.player-status.is-alive{color:#a6f3ea;background:#3dd6c617;border-color:#3dd6c629}.player-row.is-self .player-status.is-alive{color:var(--pc-ink);background:var(--pc,var(--gold));border-color:#0000}.player-status.is-out{color:#ffb3b3;background:#ff7d7d14;border-color:#ff7d7d29}.action-panel{padding:18px}.action-panel--duel{border-color:#b89bff33}.action-head{justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:12px;display:flex}.action-head h2{margin:2px 0 0;font-size:19px}.panel-kicker{color:var(--gold-strong);white-space:nowrap;background:#f5b94214;border:1px solid #f5b94238;border-radius:999px;flex:none;margin-top:2px;padding:4px 9px;font-size:11px}.action-panel .inline-error{margin-bottom:12px}.op-section+.op-section{margin-top:14px}.section-label{justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:7px;display:flex}.section-label>span{color:var(--text-soft);letter-spacing:.06em;font-size:12px;font-weight:700}.section-label small{color:var(--muted);font-size:11px}.op-list{flex-direction:column;gap:6px;display:flex}.op-btn{width:100%;color:var(--text);font:inherit;text-align:left;cursor:pointer;background:#ffffff06;border:1px solid #94aadc1c;border-radius:13px;align-items:center;gap:10px;padding:8px 10px;transition:background .16s,border-color .16s,transform .16s,box-shadow .16s,opacity .16s;display:flex}.op-btn:hover:not(:disabled){background:#ffffff0e;border-color:#f5b94252;transform:translate(2px)}.op-btn.is-selected{box-shadow:inset 3px 0 0 var(--gold), 0 8px 22px -16px #f5b94299;background:linear-gradient(90deg,#f5b9422b,#f5b9420a);border-color:#f5b942a6}.op-btn:disabled,.op-btn.is-disabled{opacity:.4;cursor:not-allowed;filter:grayscale(.25)}.op-icon{width:34px;height:34px;color:var(--text-soft);background:#94aadc14;border:1px solid #94aadc1a;border-radius:10px;flex:none;place-items:center;display:grid}.op-icon .icon{width:18px;height:18px}.op-btn.is-selected .op-icon{background:var(--gold);color:#1b1304;border-color:#0000}.op-icon--skill,.op-icon--passive{border-color:color-mix(in srgb, var(--skill-accent,var(--gold)) 24%, transparent);background:color-mix(in srgb, var(--skill-accent,var(--gold)) 14%, transparent);color:var(--skill-accent,var(--gold))}.op-text{flex-direction:column;flex:1;gap:2px;min-width:0;display:flex}.op-name{flex-wrap:wrap;align-items:center;gap:6px;font-size:13.5px;font-weight:700;line-height:1.25;display:flex}.op-desc{color:var(--muted);overflow-wrap:anywhere;font-size:11px;line-height:1.45}.op-index{width:20px;height:20px;color:var(--muted);font-family:var(--font-mono);background:#0509136b;border:1px solid #94aadc1a;border-radius:7px;flex:none;place-items:center;font-size:10.5px;display:grid}.op-index--skill{width:18px;color:var(--skill-accent,var(--gold));background:0 0;border-color:#0000}.op-index--skill .icon{width:15px;height:15px}.uses-pill{color:var(--gold-strong);white-space:nowrap;background:#f5b9421a;border:1px solid #f5b9422e;border-radius:999px;padding:1px 7px;font-size:10.5px;font-weight:650}.passive-card{border:1px dashed color-mix(in srgb, var(--skill-accent,var(--gold)) 30%, transparent);background:color-mix(in srgb, var(--skill-accent,var(--gold)) 6%, #ffffff04);border-radius:13px;align-items:flex-start;gap:10px;padding:10px;display:flex}.passive-text{flex:1;min-width:0}.passive-head{flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:3px;display:flex}.passive-head b{font-size:13.5px}.passive-status{color:var(--skill-accent,var(--gold));white-space:nowrap;background:#00000038;border:1px solid #ffffff0f;border-radius:999px;padding:1px 7px;font-size:10.5px;font-weight:650}.passive-text p{color:var(--muted);margin:0;font-size:11.5px;line-height:1.55}.passive-card--locked{background:#ff7d7d0d;border-color:#ff7d7d47}.passive-card--locked .op-icon{color:#ff9d9d;background:#ff7d7d1a;border-color:#ff7d7d33}.passive-card--locked .passive-status{color:#ffb3b3}.action-placeholder{color:var(--muted);background:#05091340;border:1px dashed #94aadc29;border-radius:14px;align-items:center;gap:10px;margin-top:14px;padding:15px 12px;font-size:12.5px;line-height:1.6;display:flex}.action-placeholder p{margin:0}.placeholder-glyph{width:34px;height:34px;color:var(--gold);background:#f5b94214;border-radius:11px;flex:none;place-items:center;display:grid}.action-panel--detail{padding:14px}.action-panel--detail>.inline-error{margin-bottom:10px}.action-panel--detail .action-detail{background:0 0;border:0;margin-top:0;padding:0;animation:none}.action-detail{background:linear-gradient(#f5b94212,#060a1461);border:1px solid #f5b94247;border-radius:16px;margin-top:14px;padding:14px;animation:.2s both detailIn}.detail-back{border:1px solid var(--line);color:var(--text-soft);background:#ffffff0a;flex:none}.detail-back:hover{border-color:var(--line-strong);background:#ffffff14}.detail-back .icon{width:14px;height:14px}.detail-head{justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px;display:flex}.detail-title{align-items:center;gap:10px;min-width:0;display:flex}.detail-glyph{background:var(--gold);color:#1b1304;border-radius:11px;flex:none;place-items:center;width:36px;height:36px;display:grid}.detail-glyph .icon{width:19px;height:19px}.detail-title h3{margin:1px 0 0;font-size:16px;line-height:1.3}.detail-title .eyebrow{margin-bottom:0;font-size:10px}.selection-desc{color:var(--text-soft);margin:0 0 10px;font-size:12.5px;line-height:1.7}.selection-desc b{color:var(--gold-strong)}.action-detail .field-block{margin-bottom:10px}.action-detail .seg-btn{padding:7px 8px;font-size:12.5px}.target-list{flex-direction:column;gap:6px;display:flex}.target-chip{width:100%;color:var(--text);font:inherit;text-align:left;cursor:pointer;background:#05091347;border:1px solid #94aadc1f;border-radius:11px;align-items:center;gap:8px;padding:7px 9px;transition:border-color .16s,background .16s;display:flex}.target-chip:hover:not(:disabled){background:#ffffff0a;border-color:#f5b94266}.target-chip.is-selected{border-color:var(--gold);box-shadow:inset 2px 0 0 var(--gold);background:#f5b9421f}.target-chip:disabled,.target-chip.is-blocked{opacity:.45;cursor:not-allowed}.target-chip-text{flex-direction:column;flex:1;gap:1px;min-width:0;display:flex}.target-chip-text b{white-space:nowrap;text-overflow:ellipsis;font-size:12.5px;font-weight:650;overflow:hidden}.target-chip-text small{color:var(--muted);font-size:10.5px}.target-check{color:var(--gold);flex:none}.target-check .icon{width:16px;height:16px}.line-picker{grid-template-columns:repeat(6,1fr);gap:5px;display:grid}.line-btn{height:36px;color:var(--text-soft);font-family:var(--font-mono);cursor:pointer;background:#05091352;border:1px solid #94aadc24;border-radius:10px;padding:0;font-size:12.5px;font-weight:650;transition:border-color .16s,background .16s,color .16s}.line-btn:hover{color:var(--text);border-color:#f5b94266}.line-btn.is-selected{border-color:var(--gold);background:var(--gold);color:#1b1304;box-shadow:0 8px 18px -10px #f5b942cc}.direction-picker{grid-template-columns:repeat(4,1fr);gap:6px;display:grid}.direction-btn{height:42px;color:var(--text-soft);font:inherit;cursor:pointer;background:#05091352;border:1px solid #94aadc24;border-radius:11px;justify-content:center;align-items:center;gap:4px;padding:0 4px;font-size:12.5px;font-weight:650;transition:border-color .16s,background .16s,color .16s;display:inline-flex}.direction-btn:hover{color:var(--text);border-color:#f5b9426b}.direction-btn.is-selected{border-color:var(--gold);background:var(--gold);color:#1b1304;box-shadow:0 8px 18px -10px #f5b942cc}.target-readout{color:var(--muted);background:#05091359;border:1px solid #94aadc1a;border-radius:11px;align-items:center;gap:8px;margin-bottom:10px;padding:8px 10px;font-size:11.5px;line-height:1.5;display:flex}.coord-badge{color:var(--gold-strong);font-family:var(--font-mono);background:#f5b94224;border:1px solid #f5b9424d;border-radius:7px;flex:none;justify-content:center;align-items:center;padding:3px 8px;font-size:12.5px;font-weight:700;display:inline-flex}.detail-actions{flex-direction:column;gap:8px;display:flex}.finisher-panel{background:linear-gradient(#361a2685,#0d1528eb);border-color:#ff7d7d42}.finisher-banner{align-items:center;gap:12px;margin-bottom:12px;display:flex}.finisher-icon{color:#2a0808;background:linear-gradient(135deg,#ffb199,#ff7d7d);border-radius:14px;flex:none;place-items:center;width:44px;height:44px;display:grid;box-shadow:0 12px 24px -12px #ff7d7db3}.finisher-icon .icon{width:22px;height:22px}.finisher-banner .eyebrow{color:#ffb3b3;margin-bottom:0}.finisher-banner h2{margin:2px 0 0;font-size:19px;line-height:1.3}.finisher-panel .field-block{margin-bottom:11px}.log-card{padding:16px 18px}.log-count{color:var(--muted);white-space:nowrap;font-size:11.5px}.log-scroll{outline-offset:4px;border-radius:6px;max-height:236px;padding-right:4px;overflow-y:auto}.log-card--result .log-scroll{max-height:360px}.log-list{flex-direction:column;gap:6px;margin:0;padding:0;list-style:none;display:flex}.log-item{background:#05091342;border-left:2px solid #94aadc40;border-radius:10px;align-items:flex-start;gap:9px;padding:7px 9px;display:flex}.log-turn{min-width:34px;color:var(--text-soft);font-family:var(--font-mono);text-align:center;background:#94aadc1a;border-radius:6px;flex:none;margin-top:1px;padding:2px 5px;font-size:10px}.log-item p{color:var(--text-soft);overflow-wrap:anywhere;margin:0;font-size:12.5px;line-height:1.6}.log-item.is-latest{background:#f5b9420f}.log-item--info{border-left-color:var(--sky)}.log-item--info .log-turn{color:#b9e2ff;background:#77bcff1f}.log-item--combat{border-left-color:var(--gold)}.log-item--death{border-left-color:var(--red)}.log-item--death .log-turn{color:#ffc2c2;background:#ff7d7d1f}.log-item--skill{border-left-color:var(--teal)}.log-item--skill .log-turn{color:#aef4ec;background:#3dd6c61c}.log-item--action{border-left-color:#8fa6d6}.log-item--system{border-left-color:#94aadc66}.log-item--duel{border-left-color:var(--violet)}.log-item--duel .log-turn{color:#e1d3ff;background:#b89bff21}.log-item--stun{border-left-color:var(--gold-strong)}.log-item--stun .log-turn{color:#ffe6a8;background:#ffd36b1f}.result-page{flex-direction:column;gap:18px;display:flex}.result-hero{text-align:center;background:radial-gradient(at 50% 0,#f5b94221,#0000 56%),linear-gradient(#15203ce6,#0b1223ed);flex-direction:column;align-items:center;padding:clamp(26px,4vw,44px);animation:.4s both floatIn;display:flex}.result-title{color:var(--text);flex-wrap:wrap;justify-content:center;align-items:center;gap:12px 16px;margin:8px 0 10px;font-size:clamp(32px,5vw,56px);font-weight:800;line-height:1.15;display:flex}.result-icon{border:1px solid var(--line);width:56px;height:56px;color:var(--gold);background:#ffffff0d;border-radius:18px;flex:none;place-items:center;display:grid}.result-icon .icon{width:28px;height:28px}.result-icon--winner{border-color:color-mix(in srgb, var(--pc,var(--gold)) 32%, transparent);background:var(--pc-soft,#f5b9421f);color:var(--pc,var(--gold));box-shadow:0 0 44px -14px var(--pc-glow,#f5b94280)}.result-winner{color:var(--pc,var(--gold-strong));overflow-wrap:anywhere;align-items:center;gap:14px;display:inline-flex}.result-win-word,.result-title--draw{color:var(--text)}.result-sub{color:var(--text-soft);margin:0 0 18px;font-size:14.5px;line-height:1.7}.result-meta{flex-wrap:wrap;justify-content:center;gap:8px;margin-bottom:24px;display:flex}.result-actions{flex-wrap:wrap;justify-content:center;gap:10px;display:flex}.modal-backdrop{z-index:200;-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);background:#03060dcc;justify-content:center;align-items:center;padding:22px;animation:.18s both fadeIn;display:flex;position:fixed;inset:0}.modal{width:min(1240px,100%);max-height:min(90vh,920px);box-shadow:var(--shadow-pop);background:linear-gradient(#131d35,#0b1222);border:1px solid #94aadc38;border-radius:24px;flex-direction:column;animation:.22s both modalIn;display:flex;overflow:hidden}.modal-head{border-bottom:1px solid #94aadc1a;justify-content:space-between;align-items:center;gap:14px;padding:20px 24px 16px;display:flex}.modal-head h2{margin:3px 0 0;font-size:22px;line-height:1.3}.modal-head .eyebrow{color:var(--gold-strong);margin-bottom:0}.modal-body{flex-direction:column;gap:16px;padding:18px 24px 24px;display:flex;overflow-y:auto}.referee-warning{color:#ffe2a8;background:#f5b94214;border:1px solid #f5b94238;border-radius:12px;align-items:flex-start;gap:9px;padding:10px 12px;font-size:12.5px;line-height:1.65;display:flex}.referee-warning .icon{color:var(--gold);flex:none;margin-top:2px}.referee-meta{flex-wrap:wrap;gap:7px;display:flex}.referee-main{grid-template-columns:minmax(300px,380px) minmax(0,1fr);align-items:start;gap:18px;display:grid}.referee-board-panel,.referee-data,.referee-logs{min-width:0}.referee-board-panel .board-frame{max-width:400px;margin:0 auto}.table-scroll{border:1px solid var(--line);background:#0509134d;border-radius:14px;overflow-x:auto}.ref-table{border-collapse:collapse;width:100%;min-width:680px;font-size:12px}.ref-table th{border-bottom:1px solid var(--line);color:var(--muted);letter-spacing:.03em;text-align:left;white-space:nowrap;background:#94aadc0f;padding:9px 10px;font-size:11px;font-weight:600}.ref-table td{color:var(--text-soft);vertical-align:middle;border-bottom:1px solid #94aadc12;padding:9px 10px}.ref-table tr:last-child td{border-bottom:0}.ref-table tr.is-dead td{opacity:.58}.ref-player{align-items:center;gap:8px;display:flex}.ref-player>span:last-child{flex-direction:column;gap:1px;min-width:0;display:flex}.ref-player b{color:var(--text);white-space:nowrap;font-size:12.5px}.ref-player small{color:var(--muted);font-family:var(--font-mono);font-size:10px}.ref-status{white-space:nowrap;border-radius:999px;padding:2px 7px;font-size:10.5px;font-weight:700;display:inline-flex}.ref-status--alive{color:#a6f3ea;background:#3dd6c61a;border:1px solid #3dd6c62e}.ref-status--dead{color:#ffb3b3;background:#ff7d7d1a;border:1px solid #ff7d7d2e}.hp-badge{color:#a6f3ea;min-width:26px;font-family:var(--font-mono);background:#3dd6c61a;border-radius:7px;justify-content:center;align-items:center;padding:2px 6px;font-size:11.5px;font-weight:700;display:inline-flex}.hp-badge.is-zero{color:#ffb3b3;background:#ff7d7d1a}.ref-table .icon{width:13px;height:13px;color:var(--gold);vertical-align:-2px}.referee-logs .section-label{flex-wrap:wrap;margin-bottom:8px}.ref-log-scroll{border:1px solid var(--line);background:#0509134d;border-radius:14px;max-height:230px;padding:8px;overflow-y:auto}.ref-log-list{flex-direction:column;gap:5px;margin:0;padding:0;list-style:none;display:flex}.ref-log-item{background:#ffffff05;border-radius:9px;align-items:flex-start;gap:8px;padding:6px 8px;display:flex}.ref-log-player{color:var(--text);white-space:nowrap;flex:none;align-items:center;gap:5px;font-size:11.5px;font-weight:650;display:inline-flex}.ref-log-item p{color:var(--text-soft);overflow-wrap:anywhere;margin:0;font-size:11.5px;line-height:1.6}@keyframes fadeIn{0%{opacity:0}to{opacity:1}}@keyframes floatIn{0%{opacity:0;transform:translateY(12px)scale(.985)}to{opacity:1;transform:none}}@keyframes detailIn{0%{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}@keyframes modalIn{0%{opacity:0;transform:translateY(10px)scale(.985)}to{opacity:1;transform:none}}@media (max-width:1260px){.turn-grid{grid-template-columns:minmax(0,1fr) 350px;grid-template-areas:"side side""board action""log action"}.turn-grid>.side-column{grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start;display:grid}}@media (max-width:1080px){.setup-top{grid-template-columns:1fr;gap:30px}.hero{padding-top:0}.hero-desc{max-width:68ch}.hero-visual{margin-top:24px}.referee-main{grid-template-columns:1fr}.referee-board-panel .board-frame{max-width:380px}}@media (max-width:960px){.pick-grid{grid-template-columns:1fr}.pick-page{padding-bottom:72px}.pick-page .board-frame{max-width:540px}.pick-side{max-width:none}.pick-selected-coord{font-size:23px}.pick-quickbar{display:flex}}@media (max-width:880px){.turn-grid{grid-template-columns:minmax(0,1fr);grid-template-areas:"board""action""side""log"}.turn-grid>.side-column{flex-direction:column;display:flex}.my-card .stat-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}@media (max-width:720px){.main{padding:18px 16px 56px}.topbar{padding:12px 16px}.brand-sub{display:none}.brand-mark{width:32px;height:32px;padding:7px}.topbar-status{display:none}.setup-page{gap:34px}.setup-card{padding:18px}.hero-title{font-size:clamp(56px,17vw,84px)}.hero-lead{font-size:19px}.hero-desc{font-size:14px}.hero-visual{gap:14px;padding:12px 14px}.mv-board{grid-template-columns:repeat(6,22px);grid-auto-rows:22px;gap:3px}.mv-cell .token{width:18px;height:18px;font-size:9px}.setup-input-row{grid-template-columns:1fr}.setup-skill-desc{min-height:0}.skill-grid{grid-template-columns:1fr}.my-card .stat-grid{grid-template-columns:1fr 1fr}.turn-heading{align-items:flex-start}.turn-heading h1{font-size:23px}.board-panel{padding:12px}.board-frame{--gap:4px}.board-frame--duel{--gap:8px;max-width:360px}.board-frame--duel .cell{border-radius:16px}.board-frame--duel .cell .token--lg{width:52px;height:52px;font-size:23px}.board-frame--duel .duel-quadrant{font-size:11px;top:7px;left:9px}.board-frame--duel .cell-coord{font-size:10px;bottom:6px;right:8px}.cell-coord{bottom:4px;right:5px}.cell-content{padding:4px}.action-panel{padding:15px}.log-card{padding:14px}.log-scroll{max-height:280px}.result-actions .btn,.detail-actions .btn{white-space:normal}.result-actions{flex-direction:column;width:100%}.result-actions .btn{width:100%}.handoff-card{padding:28px 22px 24px}.ai-card{padding:26px 20px 22px}.handoff-points{text-align:left;align-items:flex-start;padding-left:6px}.handoff-player{font-size:clamp(30px,9vw,40px)}.modal-backdrop{padding:10px}.modal{border-radius:18px;max-height:94vh}.modal-head{padding:15px 16px 12px}.modal-head h2{font-size:19px}.modal-body{gap:13px;padding:14px 14px 18px}.referee-meta .meta-chip{font-size:11px}}@media (max-width:520px){.topbar-right .btn span{display:none}.topbar-right .btn{width:34px;height:34px;padding:0}.hero-chips{gap:6px}.hero-chip{padding:5px 9px;font-size:11.5px}.hero-visual{flex-direction:column;align-items:flex-start}.mv-caption{max-width:none}.setup-player{gap:10px;padding:10px}.setup-token{padding-top:5px}.setup-token .token--md{width:28px;height:28px;font-size:12px}.setup-card .panel-head{flex-wrap:wrap}.pick-card,.my-card,.players-card{padding:15px}.board-caption{font-size:12px}.badge-live{display:none}.op-btn{gap:8px;padding:8px 9px}.op-desc{font-size:10.5px}.ref-log-item{flex-wrap:wrap}}@media (prefers-reduced-motion:reduce){*,:before,:after{scroll-behavior:auto!important;transition-duration:.01ms!important;animation-duration:.01ms!important;animation-iteration-count:1!important}}
+/*$vite$:1*/</style>
+  </head>
+  <body>
+    <div id="app"></div>
+  </body>
+</html>

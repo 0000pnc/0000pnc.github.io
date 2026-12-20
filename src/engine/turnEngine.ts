@@ -1,0 +1,1299 @@
+/**
+ * turnEngine.ts — 机器裁判与主回合引擎（完整技能版）。
+ *
+ * 对外核心 API：
+ * - createGame(config, rng?)          创建对局（随机选位/行动顺序）
+ * - validateGameConfig(config)        校验入座配置
+ * - pickStartPosition(state, id, c)   按顺序秘密选择初始位置（6×6 主棋盘或 2×2 死斗站位）
+ * - applyAction(state, action, rng?)  校验并执行一个行动，返回 EngineResult
+ * - evaluateGameOver(state)           结算胜负/平局
+ *
+ * 内容：
+ * - 主棋盘阶段：普通操作 1~5、全部 11 个主动技能、3 个被动/触发技能；
+ * - 领域触发的死斗阶段：死斗选位（2×2、秘密、可重叠）、死斗回合、技能禁用、
+ *   死亡永久、存活者回到进入死斗前的原位置；
+ * - 眩晕：双人模式专属，额外行动回合与跳过回合；
+ * - 回马枪、足力健、补刀、隐秘等被动/触发在死斗中全部失效。
+ */
+
+import {
+  Coord,
+  Direction,
+  DIRECTIONS,
+  GameAction,
+  GameState,
+  LogEntry,
+  LogKind,
+  PlayerController,
+  PlayerState,
+  SkillId,
+  activePosition,
+  addPrivateLog,
+  addPublicLog,
+  chebyshev,
+  formatCoord,
+  getAlivePlayers,
+  getCurrentPicker,
+  getCurrentPlayer,
+  getDuelOrderedPlayers,
+  getMainActor,
+  getPlayer,
+  getTurnOrderedPlayers,
+  isInsideBoard,
+  quadrantOf,
+  requirePlayer,
+  setActivePosition,
+} from './state';
+import { validateLe, validateSprint, validateWalkTwo } from './moveRules';
+import {
+  applyHalfDamage,
+  attackOutcomeLogKind,
+  checkFinisherEligibility,
+  describeAreaAttackOutcome,
+  describeAttackOutcome,
+  describeCurseOutcome,
+  getCrushTargets,
+  getHeavyStrikeTargets,
+  getSpikeTargets,
+  resolveAreaAttack,
+  resolveCellAttack,
+  resolveCurse,
+  validateBowTarget,
+  validateCurseTarget,
+  validateGoldenBladeTarget,
+  validateNormalAttackTarget,
+} from './attackRules';
+import {
+  describeLineAnswer,
+  describeQuadrantReveal,
+  describeRevealedPositions,
+  getPlayersInLine,
+  lineLabel,
+  resolveSupportTarget,
+  validateLineIndex,
+} from './infoRules';
+import {
+  consumeSkillUse,
+  initialSkillUses,
+  isSkillId,
+  validateActiveSkill,
+} from './skillRules';
+
+export type Rng = () => number;
+
+export type PlayerConfig = {
+  name: string;
+  skillId: SkillId;
+  /** 控制方式：人类热座玩家或本地 AI（默认 human）。 */
+  controller?: PlayerController;
+};
+
+export type GameConfig = {
+  players: PlayerConfig[];
+};
+
+export type EngineResult =
+  | { ok: true; state: GameState }
+  | { ok: false; error: string };
+
+function ok(state: GameState): EngineResult {
+  return { ok: true, state };
+}
+
+function fail(error: string): EngineResult {
+  return { ok: false, error };
+}
+
+function shuffle<T>(items: readonly T[], rng: Rng): T[] {
+  const result = [...items];
+  for (let i = result.length - 1; i > 0; i -= 1) {
+    const raw = rng();
+    const normalized = Number.isFinite(raw) ? Math.min(Math.max(raw, 0), 0.999999999) : 0;
+    const j = Math.floor(normalized * (i + 1));
+    [result[i], result[j]] = [result[j], result[i]];
+  }
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// 开局
+// ---------------------------------------------------------------------------
+
+export function validateGameConfig(config: GameConfig): string | null {
+  if (!config || !Array.isArray(config.players)) return '对局配置无效。';
+  if (config.players.length < 2 || config.players.length > 6) {
+    return '玩家人数必须为 2~6 人。';
+  }
+  const seenNames = new Set<string>();
+  for (let i = 0; i < config.players.length; i += 1) {
+    const player = config.players[i];
+    const name = (player.name ?? '').trim();
+    if (!name) {
+      return `玩家 ${i + 1} 需要一个名字。`;
+    }
+    if (name.length > 12) {
+      return `玩家 ${i + 1} 的名字不能超过 12 个字符。`;
+    }
+    if (seenNames.has(name)) {
+      return `玩家名字不能重复：${name}。`;
+    }
+    seenNames.add(name);
+    if (!isSkillId(player.skillId)) {
+      return `玩家 ${i + 1} 选择了不支持的技能。`;
+    }
+    if (player.skillId === 'stun' && config.players.length !== 2) {
+      return `「眩晕」仅在双人模式可用，请更换玩家 ${i + 1}（${name}）的技能。`;
+    }
+    if (
+      player.controller !== undefined &&
+      player.controller !== 'human' &&
+      player.controller !== 'ai'
+    ) {
+      return `玩家 ${i + 1} 的控制方式无效。`;
+    }
+  }
+  return null;
+}
+
+/**
+ * 创建一局游戏。入座顺序即玩家编号 p1..pN 与配色顺序；
+ * 选位顺序/行动顺序由 rng 洗牌决定。测试可注入确定性 rng。
+ */
+export function createGame(config: GameConfig, rng: Rng = Math.random): GameState {
+  const configError = validateGameConfig(config);
+  if (configError) throw new Error(configError);
+
+  const players: PlayerState[] = config.players.map((player, index) => ({
+    id: `p${index + 1}`,
+    name: player.name.trim(),
+    isAi: player.controller === 'ai',
+    position: null,
+    hp: 1,
+    alive: true,
+    skillId: player.skillId,
+    skillUsesLeft: initialSkillUses(player.skillId),
+    consecutiveLeCount: 0,
+    invincibleTurns: 0,
+    footStrengthUsedLastTurn: false,
+    extraTurns: 0,
+    stunSkipTurns: 0,
+    inDuel: false,
+  }));
+
+  const turnOrder = shuffle(
+    players.map((player) => player.id),
+    rng,
+  );
+
+  const privateLogs: Record<string, LogEntry[]> = {};
+  for (const player of players) privateLogs[player.id] = [];
+
+  const state: GameState = {
+    players,
+    turnOrder,
+    currentPlayerIndex: 0,
+    phase: 'picking',
+    turnNumber: 0,
+    pickIndex: 0,
+    pendingFinisher: null,
+    duel: null,
+    winnerIds: [],
+    result: null,
+    publicLog: [],
+    privateLogs,
+    nextLogId: 1,
+  };
+
+  const orderNames = turnOrder.map((id) => requirePlayer(state, id).name).join(' → ');
+  addPublicLog(state, 'system', `对局开始：随机决定选位顺序与行动顺序为 ${orderNames}。`);
+
+  return state;
+}
+
+/**
+ * 秘密选择初始位置。
+ * - 主棋盘选位阶段（phase==='picking'）：在 6×6 内选择；可重叠；不写入公开日志地点。
+ * - 死斗选位阶段（phase==='duel' && duel.stage==='picking'）：在 2×2 内按死斗行动顺序选择；可重叠。
+ */
+export function pickStartPosition(state: GameState, playerId: string, coord: Coord): EngineResult {
+  // ---- 死斗 2×2 秘密站位 ----
+  if (state.phase === 'duel' && state.duel?.stage === 'picking') {
+    const duel = state.duel;
+    const picker = getCurrentPicker(state);
+    if (!picker) return fail('当前没有等待死斗选位的玩家。');
+    if (picker.id !== playerId) {
+      const player = getPlayer(state, playerId);
+      return fail(player ? `还没轮到 ${player.name} 选择死斗站位。` : '玩家不存在，无法选位。');
+    }
+    if (!isInsideBoard(coord, duel.mapSize)) {
+      return fail('死斗站位必须在 2×2 地图内（1a、1b、2a、2b）。');
+    }
+
+    picker.duelPosition = { ...coord };
+    addPrivateLog(state, picker.id, 'duel', `死斗秘密站位：${formatCoord(coord)}。`);
+    addPublicLog(state, 'duel', `${picker.name} 已秘密选好死斗站位。`);
+
+    duel.pickIndex += 1;
+    if (duel.pickIndex >= duel.order.length) {
+      duel.stage = 'active';
+      duel.currentIndex = 0;
+      const first = requirePlayer(state, duel.order[0]);
+      addPublicLog(
+        state,
+        'duel',
+        `所有死斗参与者已秘密选好站位，死斗正式开始！先手：${first.name}。`,
+      );
+    }
+    return ok(state);
+  }
+
+  // ---- 主棋盘 6×6 秘密选位 ----
+  if (state.phase !== 'picking') return fail('当前不在选位阶段。');
+  const picker = getCurrentPicker(state);
+  if (!picker) return fail('当前没有等待选位的玩家。');
+  if (picker.id !== playerId) {
+    const player = getPlayer(state, playerId);
+    return fail(player ? `还没轮到 ${player.name} 选位。` : '玩家不存在，无法选位。');
+  }
+  if (!isInsideBoard(coord)) return fail('初始位置必须在棋盘内。');
+
+  picker.position = { ...coord };
+  addPrivateLog(state, picker.id, 'system', `秘密选择初始位置：${formatCoord(coord)}。`);
+  addPublicLog(state, 'system', `${picker.name} 已秘密选好初始位置。`);
+
+  state.pickIndex += 1;
+  if (state.pickIndex >= state.turnOrder.length) {
+    state.phase = 'normal';
+    state.currentPlayerIndex = 0;
+    state.turnNumber = 1;
+    addPublicLog(state, 'system', '所有玩家已选好初始位置，对局正式开始。');
+  }
+
+  return ok(state);
+}
+
+// ---------------------------------------------------------------------------
+// 回合收尾与胜负
+// ---------------------------------------------------------------------------
+
+function nextAliveIndex(state: GameState, fromIndex: number): number {
+  const total = state.turnOrder.length;
+  for (let step = 1; step <= total; step += 1) {
+    const index = (fromIndex + step) % total;
+    const player = getPlayer(state, state.turnOrder[index]);
+    if (player?.alive) return index;
+  }
+  return fromIndex;
+}
+
+/**
+ * 一个「自己的回合」结束时的统一计数：
+ * - 无敌按自己的回合倒计时，使用当回合也在结束时扣 1；
+ * - 记录/清除足力健上一回合触发标记。
+ * 被眩晕跳过的回合不会调用本函数，因此不会改变无敌、连续「了」或足力健标记。
+ */
+function applyEndOfOwnTurnCounters(actor: PlayerState, triggeredFootStrength: boolean): void {
+  if (!actor.alive) return;
+  if (actor.invincibleTurns > 0) actor.invincibleTurns -= 1;
+  actor.footStrengthUsedLastTurn = triggeredFootStrength;
+}
+
+/**
+ * 主棋盘阶段一个完整回合结束：
+ * - 若当前玩家有眩晕带来的额外行动回合（extraTurns>0），消耗 1 个并让同一玩家立即继续行动；
+ * - 否则切换到主行动顺序的下一位存活玩家；
+ * - 若下一位玩家有眩晕跳过回合（stunSkipTurns>0），连续结算完全部跳过回合（仅双人模式会出现），
+ *   再让该玩家正常行动；被跳过的回合只推进回合序号并公开日志，不改变其连续「了」、无敌等计数。
+ */
+function finishOwnTurn(state: GameState, triggeredFootStrength: boolean): void {
+  const actor = getMainActor(state);
+  applyEndOfOwnTurnCounters(actor, triggeredFootStrength);
+  state.turnNumber += 1;
+
+  if (actor.alive && actor.extraTurns > 0) {
+    actor.extraTurns -= 1;
+    return; // 同一玩家立即获得下一个行动回合
+  }
+
+  const nextIndex = nextAliveIndex(state, state.currentPlayerIndex);
+  state.currentPlayerIndex = nextIndex;
+  const next = getPlayer(state, state.turnOrder[nextIndex]);
+  if (next && next.alive) {
+    while (next.stunSkipTurns > 0) {
+      next.stunSkipTurns -= 1;
+      addPublicLog(
+        state,
+        'stun',
+        `${next.name} 的回合被跳过（眩晕，剩余 ${next.stunSkipTurns} 个跳过回合）。`,
+      );
+      state.turnNumber += 1;
+    }
+  }
+}
+
+/**
+ * 结算胜负：存活者 ≤1 时立即结束；0 人存活判平局。
+ * 死斗进行中不调用本函数（死斗结束清理完毕后由主回合收尾调用）。
+ * 返回 true 表示对局已结束。
+ */
+export function evaluateGameOver(state: GameState): boolean {
+  if (state.phase === 'gameOver') return true;
+  if (state.phase === 'duel') return false;
+  const alive = getAlivePlayers(state);
+  if (alive.length > 1) return false;
+
+  state.phase = 'gameOver';
+  state.pendingFinisher = null;
+  if (state.pickIndex < state.turnOrder.length) state.pickIndex = state.turnOrder.length;
+
+  if (alive.length === 1) {
+    const winner = alive[0];
+    state.result = 'winner';
+    state.winnerIds = [winner.id];
+    addPublicLog(state, 'system', `对局结束：${winner.name} 是最后的存活者，获得胜利！`);
+  } else {
+    state.result = 'draw';
+    state.winnerIds = [];
+    addPublicLog(state, 'system', '对局结束：本次结算后无存活者，本局平局。');
+  }
+  return true;
+}
+
+/** 主棋盘阶段行动结算完成后的统一出口：先检查胜负，未结束才切换/继续回合。 */
+function concludeAction(state: GameState, triggeredFootStrength: boolean): void {
+  if (evaluateGameOver(state)) return;
+  finishOwnTurn(state, triggeredFootStrength);
+}
+
+function resetLeStreak(actor: PlayerState): void {
+  actor.consecutiveLeCount = 0;
+}
+
+function areaLogKind(killedIds: string[], blockedIds: string[]): LogKind {
+  if (killedIds.length > 0) return 'death';
+  if (blockedIds.length > 0) return 'combat';
+  return 'skill';
+}
+
+function curseLogKind(outcome: ReturnType<typeof resolveCurse>): LogKind {
+  if (outcome.diedIds.length > 0 || outcome.selfDied) return 'death';
+  if (
+    outcome.affectedIds.length > 0 ||
+    outcome.blockedIds.length > 0 ||
+    outcome.selfAffected ||
+    outcome.selfBlocked
+  ) {
+    return 'combat';
+  }
+  return 'skill';
+}
+
+// ---------------------------------------------------------------------------
+// 行动分发
+// ---------------------------------------------------------------------------
+
+/**
+ * 校验并执行一个行动。非法行动不会修改 state，也不会推进回合。
+ * @param rng 仅「领域」随机决定其他参与者死斗顺序时使用；默认 Math.random。
+ */
+export function applyAction(state: GameState, action: GameAction, rng: Rng = Math.random): EngineResult {
+  if (state.phase === 'gameOver') return fail('对局已经结束，不能继续行动。');
+  if (state.phase === 'picking' || (state.phase === 'duel' && state.duel?.stage === 'picking')) {
+    return fail('选位阶段尚未完成，不能执行行动。');
+  }
+  if (state.phase === 'duel') return applyDuelAction(state, action);
+  if (state.phase !== 'normal') return fail('当前游戏阶段不支持该行动。');
+
+  const actor = getCurrentPlayer(state);
+  if (!actor.alive) return fail('当前玩家已死亡，无法行动。');
+  if (!activePosition(actor)) return fail('当前玩家尚未选择初始位置。');
+
+  // 补刀待结算期间，只接受追加攻击或放弃补刀。
+  if (state.pendingFinisher) {
+    if (state.pendingFinisher.playerId !== actor.id) {
+      return fail('补刀状态异常：当前行动玩家与待补刀玩家不一致。');
+    }
+    if (action.type === 'finisherAttack') return handleFinisherAttack(state, actor, action.target);
+    if (action.type === 'declineFinisher') return handleDeclineFinisher(state, actor);
+    return fail('「补刀」尚未结算：请选择追加攻击目标，或放弃补刀。');
+  }
+
+  switch (action.type) {
+    case 'le':
+      return handleLe(state, actor, action.to, action.footStrengthTwo === true);
+    case 'walkTwo':
+      return handleWalkTwo(state, actor, action.to);
+    case 'searchArea':
+      return handleSearchArea(state, actor, action.targetId);
+    case 'inspectLine':
+      return handleInspectLine(state, actor, action.targetId, action.lineType);
+    case 'normalAttack':
+      return handleNormalAttack(state, actor, action.target);
+    case 'flashlight':
+      return handleFlashlight(state, actor, action.lineType, action.index);
+    case 'heavyStrike':
+      return handleHeavyStrike(state, actor);
+    case 'goldenBlade':
+      return handleGoldenBlade(state, actor, action.target);
+    case 'bow':
+      return handleBow(state, actor, action.target);
+    case 'curse':
+      return handleCurse(state, actor, action.target);
+    case 'sprint':
+      return handleSprint(state, actor, action.to);
+    case 'stun':
+      return handleStun(state, actor);
+    case 'spikes':
+      return handleSpikes(state, actor);
+    case 'crush':
+      return handleCrush(state, actor, action.direction);
+    case 'invincible':
+      return handleInvincible(state, actor);
+    case 'domain':
+      return handleDomain(state, actor, rng);
+    case 'finisherAttack':
+    case 'declineFinisher':
+      return fail('当前没有待结算的「补刀」。');
+    default:
+      return fail('未知的行动类型。');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 主棋盘：普通操作 1~5
+// ---------------------------------------------------------------------------
+
+function handleLe(
+  state: GameState,
+  actor: PlayerState,
+  to: Coord,
+  footStrengthTwo: boolean,
+): EngineResult {
+  if (!isInsideBoard(to)) return fail('目标格不在棋盘内。');
+  const error = validateLe(actor, to, footStrengthTwo);
+  if (error) return fail(error);
+
+  setActivePosition(actor, to);
+  actor.consecutiveLeCount += 1;
+
+  if (footStrengthTwo) {
+    addPrivateLog(
+      state,
+      actor.id,
+      'action',
+      `裁判记录：触发「足力健」，本次「了」走 2 格并到达 ${formatCoord(to)}（位置不公开）。`,
+    );
+  }
+  // 公开日志只记录行动，不公开位置；足力健触发也只属于裁判记录。
+  addPublicLog(state, 'action', `${actor.name} 执行了普通操作「了」。`, {
+    type: 'move',
+    actorId: actor.id,
+    kind: 'le',
+  });
+
+  concludeAction(state, footStrengthTwo);
+  return ok(state);
+}
+
+function handleWalkTwo(state: GameState, actor: PlayerState, to: Coord): EngineResult {
+  const origin = activePosition(actor);
+  if (!origin) return fail('尚未选择初始位置，无法移动。');
+  const error = validateWalkTwo(actor, to);
+  if (error) return fail(error);
+
+  setActivePosition(actor, to);
+  resetLeStreak(actor);
+
+  // 规则：走 2 步只公开行动开始时的所在格（出发位置），落点保持私密。
+  addPublicLog(
+    state,
+    'action',
+    `${actor.name} 执行了普通操作「走 2 步」，出发位置为 ${formatCoord(origin)}。`,
+    { type: 'move_walkTwo', actorId: actor.id, origin: { ...origin } },
+  );
+
+  // 被动「回马枪」：只对普通操作 2 生效，攻击出发点上的其他玩家（不会伤害自己）。
+  if (actor.alive && actor.skillId === 'returnSpear' && !actor.inDuel) {
+    const outcome = resolveCellAttack(state, actor, origin, { selfHarm: false });
+    const resultText = describeAttackOutcome(state, outcome, actor.name);
+    addPrivateLog(
+      state,
+      actor.id,
+      'skill',
+      `裁判记录：触发「回马枪」，攻击出发点 ${formatCoord(origin)}，结果：${resultText}`,
+    );
+    // 公开日志只记录攻击目标（出发点已公开）与结果，不出现技能名；未命中任何玩家时不额外公开。
+    if (outcome.hit) {
+      addPublicLog(
+        state,
+        attackOutcomeLogKind(outcome),
+        `${actor.name} 攻击 ${formatCoord(origin)}：${resultText}`,
+      );
+    }
+  }
+
+  concludeAction(state, false);
+  return ok(state);
+}
+
+function handleSearchArea(state: GameState, actor: PlayerState, targetId: string): EngineResult {
+  const resolved = resolveSupportTarget(state, actor, targetId);
+  if (!resolved.ok) return fail(resolved.error);
+
+  resetLeStreak(actor);
+  const targetPos = activePosition(resolved.target);
+  addPublicLog(
+    state,
+    'info',
+    `${actor.name} 对 ${resolved.target.name} 执行「搜区」：${describeQuadrantReveal(resolved.target)}`,
+    targetPos
+      ? {
+          type: 'reveal_quadrant',
+          targetId: resolved.target.id,
+          quadrant: quadrantOf(targetPos, resolved.target.inDuel ? 2 : 6),
+        }
+      : undefined,
+  );
+
+  concludeAction(state, false);
+  return ok(state);
+}
+
+function handleInspectLine(
+  state: GameState,
+  actor: PlayerState,
+  targetId: string,
+  lineType: 'row' | 'col',
+): EngineResult {
+  if (lineType !== 'row' && lineType !== 'col') return fail('查行列必须指定询问行或列。');
+  const resolved = resolveSupportTarget(state, actor, targetId);
+  if (!resolved.ok) return fail(resolved.error);
+
+  resetLeStreak(actor);
+  const asked = lineType === 'row' ? '所在行' : '所在列';
+  const targetPos = activePosition(resolved.target);
+  addPublicLog(
+    state,
+    'info',
+    `${actor.name} 对 ${resolved.target.name} 执行「查行列」，询问${asked}：${describeLineAnswer(
+      resolved.target,
+      lineType,
+    )}`,
+    targetPos
+      ? {
+          type: 'reveal_line',
+          targetId: resolved.target.id,
+          lineType,
+          index: lineType === 'row' ? targetPos.row - 1 : targetPos.col,
+        }
+      : undefined,
+  );
+
+  concludeAction(state, false);
+  return ok(state);
+}
+
+function handleNormalAttack(state: GameState, actor: PlayerState, target: Coord): EngineResult {
+  const error = validateNormalAttackTarget(actor, target);
+  if (error) return fail(error);
+
+  resetLeStreak(actor);
+  const outcome = resolveCellAttack(state, actor, target);
+  const resultText = describeAttackOutcome(state, outcome, actor.name);
+  addPublicLog(
+    state,
+    attackOutcomeLogKind(outcome),
+    `${actor.name} 攻击 ${formatCoord(target)}：${resultText}`,
+  );
+
+  // 补刀：仅在普通攻击未命中任何其他玩家、攻击者存活且仍有次数时触发。
+  // 触发时不消耗次数，也不占用额外回合；由玩家选择追加攻击或放弃。
+  const eligibility = checkFinisherEligibility(actor, outcome);
+  if (eligibility.eligible) {
+    state.pendingFinisher = { playerId: actor.id };
+    addPrivateLog(
+      state,
+      actor.id,
+      'skill',
+      `「补刀」触发：普通攻击未命中任何玩家，可追加一次普通攻击（剩余 ${
+        actor.skillUsesLeft ?? '∞'
+      } 次）。等待玩家选择。`,
+    );
+    return ok(state);
+  }
+
+  concludeAction(state, false);
+  return ok(state);
+}
+
+// ---------------------------------------------------------------------------
+// 主棋盘：触发技能「补刀」
+// ---------------------------------------------------------------------------
+
+function handleFinisherAttack(state: GameState, actor: PlayerState, target: Coord): EngineResult {
+  if (!state.pendingFinisher || state.pendingFinisher.playerId !== actor.id) {
+    return fail('当前没有待结算的「补刀」。');
+  }
+  if (!actor.alive) return fail('自己已死亡，不能补刀。');
+  if (actor.skillId !== 'finisher') return fail('未拥有「补刀」，不能追加攻击。');
+
+  const remaining = actor.skillUsesLeft;
+  if (remaining === null || remaining <= 0) return fail('「补刀」次数已用完。');
+
+  const error = validateNormalAttackTarget(actor, target);
+  if (error) return fail(error);
+
+  actor.skillUsesLeft = remaining - 1;
+  state.pendingFinisher = null;
+
+  const outcome = resolveCellAttack(state, actor, target);
+  const resultText = describeAttackOutcome(state, outcome, actor.name);
+  addPrivateLog(
+    state,
+    actor.id,
+    'skill',
+    `发动「补刀」：追加普通攻击 ${formatCoord(target)}（剩余 ${actor.skillUsesLeft} 次）。`,
+  );
+  // 公开日志记录追加攻击的目标与结果，但不出现「补刀」技能名。
+  addPublicLog(
+    state,
+    attackOutcomeLogKind(outcome),
+    `${actor.name} 再次攻击 ${formatCoord(target)}：${resultText}`,
+  );
+
+  // 不检查、也不再进入补刀状态：补刀不可连锁。
+  concludeAction(state, false);
+  return ok(state);
+}
+
+function handleDeclineFinisher(state: GameState, actor: PlayerState): EngineResult {
+  if (!state.pendingFinisher || state.pendingFinisher.playerId !== actor.id) {
+    return fail('当前没有待结算的「补刀」。');
+  }
+
+  state.pendingFinisher = null;
+  addPrivateLog(state, actor.id, 'skill', '放弃发动「补刀」。');
+  concludeAction(state, false);
+  return ok(state);
+}
+
+// ---------------------------------------------------------------------------
+// 主棋盘：主动技能
+// ---------------------------------------------------------------------------
+
+function handleFlashlight(
+  state: GameState,
+  actor: PlayerState,
+  lineType: 'row' | 'col',
+  index: number,
+): EngineResult {
+  const skillError = validateActiveSkill(state, actor, 'flashlight');
+  if (skillError) return fail(skillError);
+  if (lineType !== 'row' && lineType !== 'col') return fail('手电必须选择一行或一列。');
+  const lineError = validateLineIndex(index);
+  if (lineError) return fail(lineError);
+
+  resetLeStreak(actor);
+  const players = getPlayersInLine(state, lineType, index);
+  // 行写作“照射第 2 行”，列写作“照射 c 列”。
+  const lineText = `${lineType === 'col' ? ' ' : ''}${lineLabel(lineType, index)}`;
+  addPublicLog(
+    state,
+    'info',
+    `${actor.name} 使用「手电」照射${lineText}：${describeRevealedPositions(players, lineType)}`,
+    {
+      type: 'reveal_positions',
+      positions: players
+        .map((player) => ({ playerId: player.id, coord: activePosition(player) }))
+        .filter((item): item is { playerId: string; coord: Coord } => !!item.coord)
+        .map((item) => ({ playerId: item.playerId, coord: { ...item.coord } })),
+    },
+  );
+
+  // 手电无限制，不扣次数。
+  concludeAction(state, false);
+  return ok(state);
+}
+
+function handleHeavyStrike(state: GameState, actor: PlayerState): EngineResult {
+  const skillError = validateActiveSkill(state, actor, 'heavyStrike');
+  if (skillError) return fail(skillError);
+  const pos = activePosition(actor);
+  if (!pos) return fail('尚未选择初始位置，无法使用「重击」。');
+
+  resetLeStreak(actor);
+  consumeSkillUse(state, actor);
+  const targets = getHeavyStrikeTargets(actor);
+  const outcome = resolveAreaAttack(state, actor, targets);
+  const summary = describeAreaAttackOutcome(state, outcome);
+
+  addPublicLog(
+    state,
+    areaLogKind(outcome.killedIds, outcome.blockedIds),
+    `${actor.name} 使用「重击」，公开自己的位置：${formatCoord(pos)}；结果：${summary}`,
+    { type: 'reveal_positions', positions: [{ playerId: actor.id, coord: { ...pos } }] },
+  );
+  addPrivateLog(
+    state,
+    actor.id,
+    'skill',
+    `裁判记录：使用「重击」，位置 ${formatCoord(pos)}，覆盖 ${targets
+      .map(formatCoord)
+      .join('、')}；结果：${summary}`,
+  );
+
+  concludeAction(state, false);
+  return ok(state);
+}
+
+function handleGoldenBlade(state: GameState, actor: PlayerState, target: Coord): EngineResult {
+  const skillError = validateActiveSkill(state, actor, 'goldenBlade');
+  if (skillError) return fail(skillError);
+  const targetError = validateGoldenBladeTarget(actor, target);
+  if (targetError) return fail(targetError);
+
+  resetLeStreak(actor);
+  consumeSkillUse(state, actor);
+  const outcome = resolveCellAttack(state, actor, target);
+  const resultText = describeAttackOutcome(state, outcome, actor.name);
+
+  // 公开日志：只记录攻击目标与结果，绝不出现「金刀」技能名。
+  addPublicLog(
+    state,
+    attackOutcomeLogKind(outcome),
+    `${actor.name} 攻击 ${formatCoord(target)}：${resultText}`,
+  );
+  // 裁判内部记录：技能名、目标、次数、结果均完整保留。
+  addPrivateLog(
+    state,
+    actor.id,
+    'skill',
+    `裁判记录：使用「金刀」攻击 ${formatCoord(target)}，结果：${resultText}`,
+  );
+
+  concludeAction(state, false);
+  return ok(state);
+}
+
+function handleBow(state: GameState, actor: PlayerState, target: Coord): EngineResult {
+  const skillError = validateActiveSkill(state, actor, 'bow');
+  if (skillError) return fail(skillError);
+  const targetError = validateBowTarget(target);
+  if (targetError) return fail(targetError);
+
+  resetLeStreak(actor);
+  consumeSkillUse(state, actor);
+  const outcome = resolveCellAttack(state, actor, target);
+  const resultText = describeAttackOutcome(state, outcome, actor.name);
+
+  addPublicLog(
+    state,
+    attackOutcomeLogKind(outcome),
+    `${actor.name} 使用「弓箭」攻击 ${formatCoord(target)}：${resultText}`,
+  );
+  addPrivateLog(
+    state,
+    actor.id,
+    'skill',
+    `裁判记录：使用「弓箭」攻击 ${formatCoord(target)}，结果：${resultText}`,
+  );
+
+  concludeAction(state, false);
+  return ok(state);
+}
+
+function handleCurse(state: GameState, actor: PlayerState, target: Coord): EngineResult {
+  const skillError = validateActiveSkill(state, actor, 'curse');
+  if (skillError) return fail(skillError);
+  const targetError = validateCurseTarget(target);
+  if (targetError) return fail(targetError);
+
+  resetLeStreak(actor);
+  consumeSkillUse(state, actor);
+  const outcome = resolveCurse(state, actor, target);
+  const resultText = describeCurseOutcome(state, outcome, actor.name);
+
+  addPublicLog(
+    state,
+    curseLogKind(outcome),
+    `${actor.name} 使用「诅咒」诅咒 ${formatCoord(target)}：${resultText}`,
+  );
+  addPrivateLog(
+    state,
+    actor.id,
+    'skill',
+    `裁判记录：使用「诅咒」诅咒 ${formatCoord(target)}，结果：${resultText}`,
+  );
+
+  concludeAction(state, false);
+  return ok(state);
+}
+
+function handleSprint(state: GameState, actor: PlayerState, to: Coord): EngineResult {
+  const skillError = validateActiveSkill(state, actor, 'sprint');
+  if (skillError) return fail(skillError);
+  const origin = activePosition(actor);
+  if (!origin) return fail('尚未选择初始位置，无法移动。');
+  const moveError = validateSprint(actor, to);
+  if (moveError) return fail(moveError);
+
+  resetLeStreak(actor);
+  consumeSkillUse(state, actor);
+  setActivePosition(actor, to);
+
+  // 公开日志只记录使用了疾跑，不公开出发位置，也不公开落点。
+  addPublicLog(state, 'skill', `${actor.name} 使用「疾跑」。`, {
+    type: 'move',
+    actorId: actor.id,
+    kind: 'sprint',
+  });
+  addPrivateLog(
+    state,
+    actor.id,
+    'skill',
+    `裁判记录：使用「疾跑」，从 ${formatCoord(origin)} 移动至 ${formatCoord(to)}（出发位置与落点均不公开）；剩余 ${
+      actor.skillUsesLeft ?? '∞'
+    } 次。`,
+  );
+
+  concludeAction(state, false);
+  return ok(state);
+}
+
+function handleStun(state: GameState, actor: PlayerState): EngineResult {
+  const skillError = validateActiveSkill(state, actor, 'stun');
+  if (skillError) return fail(skillError);
+  if (state.players.length !== 2) return fail('「眩晕」仅在双人模式可用。');
+
+  const opponent = state.players.find((player) => player.id !== actor.id && player.alive);
+  if (!opponent) return fail('没有可眩晕的对手。');
+
+  resetLeStreak(actor);
+  consumeSkillUse(state, actor);
+  actor.extraTurns += 2;
+  opponent.stunSkipTurns += 2;
+
+  addPublicLog(
+    state,
+    'stun',
+    `${actor.name} 使用「眩晕」：${opponent.name} 接下来的 2 个回合将被跳过，${actor.name} 立即获得 2 个额外行动回合。`,
+  );
+  addPrivateLog(
+    state,
+    actor.id,
+    'stun',
+    `裁判记录：使用「眩晕」，自己额外行动回合 +2（当前待执行 ${actor.extraTurns}），${opponent.name} 跳过回合 +2（当前待跳过 ${opponent.stunSkipTurns}）。`,
+  );
+
+  concludeAction(state, false);
+  return ok(state);
+}
+
+function handleSpikes(state: GameState, actor: PlayerState): EngineResult {
+  const skillError = validateActiveSkill(state, actor, 'spikes');
+  if (skillError) return fail(skillError);
+  const pos = activePosition(actor);
+  if (!pos) return fail('尚未选择初始位置，无法使用「尖刺」。');
+
+  resetLeStreak(actor);
+  consumeSkillUse(state, actor);
+  const targets = getSpikeTargets(actor);
+  const outcome = resolveAreaAttack(state, actor, targets);
+  const summary = describeAreaAttackOutcome(state, outcome);
+
+  addPublicLog(
+    state,
+    areaLogKind(outcome.killedIds, outcome.blockedIds),
+    `${actor.name} 使用「尖刺」，公开自己的位置：${formatCoord(pos)}；结果：${summary}`,
+    { type: 'reveal_positions', positions: [{ playerId: actor.id, coord: { ...pos } }] },
+  );
+  addPrivateLog(
+    state,
+    actor.id,
+    'skill',
+    `裁判记录：使用「尖刺」，位置 ${formatCoord(pos)}，覆盖 ${targets
+      .map(formatCoord)
+      .join('、')}；结果：${summary}`,
+  );
+
+  concludeAction(state, false);
+  return ok(state);
+}
+
+function handleCrush(state: GameState, actor: PlayerState, direction: Direction): EngineResult {
+  const skillError = validateActiveSkill(state, actor, 'crush');
+  if (skillError) return fail(skillError);
+  if (!DIRECTIONS.includes(direction)) return fail('大压必须选择上下左右一个方向。');
+  if (!activePosition(actor)) return fail('尚未选择初始位置，无法使用「大压」。');
+
+  resetLeStreak(actor);
+  consumeSkillUse(state, actor);
+  const targets = getCrushTargets(actor, direction);
+  const outcome = resolveAreaAttack(state, actor, targets);
+  const summary = describeAreaAttackOutcome(state, outcome);
+  const targetText = targets.length > 0 ? `攻击 ${targets.map(formatCoord).join('、')}` : '该方向没有可攻击的格子';
+
+  addPublicLog(
+    state,
+    areaLogKind(outcome.killedIds, outcome.blockedIds),
+    `${actor.name} 使用「大压」，${targetText}：${summary}`,
+  );
+  addPrivateLog(
+    state,
+    actor.id,
+    'skill',
+    `裁判记录：使用「大压」，方向 ${direction}，覆盖 ${
+      targets.length > 0 ? targets.map(formatCoord).join('、') : '无'
+    }；结果：${summary}`,
+  );
+
+  concludeAction(state, false);
+  return ok(state);
+}
+
+function handleInvincible(state: GameState, actor: PlayerState): EngineResult {
+  const skillError = validateActiveSkill(state, actor, 'invincible');
+  if (skillError) return fail(skillError);
+
+  resetLeStreak(actor);
+  consumeSkillUse(state, actor);
+  // 使用当回合立即免疫；共覆盖 5 个自己的回合（含当前回合），
+  // 当前回合结束时 finishOwnTurn / concludeDuelAction 会将其扣为 4。
+  actor.invincibleTurns = 5;
+
+  addPublicLog(
+    state,
+    'skill',
+    `${actor.name} 使用「无敌」：本回合立即免疫伤害，并连续 5 个自己的回合免疫伤害。`,
+  );
+  addPrivateLog(
+    state,
+    actor.id,
+    'skill',
+    `裁判记录：「无敌」生效，含当前回合共 5 个自己的回合免疫伤害（使用后剩余次数 ${
+      actor.skillUsesLeft ?? '∞'
+    }）。`,
+  );
+
+  concludeAction(state, false);
+  return ok(state);
+}
+
+/** 领域：3×3 内多人则拉入 2×2 死斗；只有自己则扣 0.5 血。 */
+function handleDomain(state: GameState, actor: PlayerState, rng: Rng): EngineResult {
+  const skillError = validateActiveSkill(state, actor, 'domain');
+  if (skillError) return fail(skillError);
+  const origin = activePosition(actor);
+  if (!origin) return fail('尚未选择初始位置，无法发动「领域」。');
+
+  resetLeStreak(actor);
+
+  // 以发动者为中心的 3×3（行、列差均 ≤1）内的全部存活主棋盘玩家。
+  const participants = getTurnOrderedPlayers(state).filter((player) => {
+    if (!player.alive || player.inDuel) return false;
+    const pos = activePosition(player);
+    return !!pos && chebyshev(pos, origin) <= 1;
+  });
+
+  if (participants.length <= 1) {
+    // 只有发动者一人：领域结束，发动者扣 0.5；无敌可挡。
+    const result = applyHalfDamage(actor, 0.5);
+    let message: string;
+    if (result.blocked) {
+      message = `${actor.name} 使用「领域」：3×3 范围内没有其他存活玩家；无敌生效，${actor.name} 未扣血。`;
+    } else if (result.died) {
+      message = `${actor.name} 使用「领域」：3×3 范围内没有其他存活玩家，${actor.name} 扣除 0.5 点血量后死亡。`;
+    } else {
+      message = `${actor.name} 使用「领域」：3×3 范围内没有其他存活玩家，${actor.name} 扣除 0.5 点血量。`;
+    }
+    addPublicLog(state, result.died ? 'death' : 'skill', message);
+    addPrivateLog(state, actor.id, 'skill', `裁判记录：${message}`);
+
+    concludeAction(state, false);
+    return ok(state);
+  }
+
+  const others = participants.filter((player) => player.id !== actor.id);
+  const order = [actor.id, ...shuffle(others.map((player) => player.id), rng)];
+
+  // 进入死斗：保留主棋盘原位置，重置连续「了」计数，清除可能存在的补刀待结算。
+  state.phase = 'duel';
+  state.pendingFinisher = null;
+  state.duel = {
+    participants: participants.map((player) => player.id),
+    order,
+    currentIndex: 0,
+    mapSize: 2,
+    stage: 'picking',
+    pickIndex: 0,
+    activatorId: actor.id,
+  };
+
+  for (const player of participants) {
+    player.inDuel = true;
+    player.originalPosition = player.position ? { ...player.position } : undefined;
+    player.duelPosition = undefined;
+    player.consecutiveLeCount = 0;
+  }
+
+  addPublicLog(
+    state,
+    'skill',
+    `${actor.name} 使用「领域」：将 ${others.map((player) => player.name).join('、')} 拉入 2×2 死斗！参与者：${participants
+      .map((player) => player.name)
+      .join('、')}；死斗先手：${actor.name}。`,
+  );
+  addPublicLog(
+    state,
+    'duel',
+    '死斗开始：参与者按死斗行动顺序秘密选择 2×2 初始站位，可重叠。',
+    { type: 'duel_start', participants: participants.map((player) => player.id) },
+  );
+
+  for (const player of participants) {
+    const duelOrder = order.indexOf(player.id) + 1;
+    addPrivateLog(
+      state,
+      player.id,
+      'duel',
+      `裁判记录：进入死斗，主棋盘原位置 ${
+        player.position ? formatCoord(player.position) : '未知'
+      } 已记录；死斗行动顺序第 ${duelOrder} 位${
+        player.id === actor.id ? '（领域发动者先手）' : ''
+      }。`,
+    );
+  }
+
+  return ok(state);
+}
+
+// ---------------------------------------------------------------------------
+// 死斗阶段（2×2 子地图）：只允许普通操作 1~5；技能（含被动）全部不可用
+// ---------------------------------------------------------------------------
+
+const DUEL_ORDINARY_ACTIONS = new Set<GameAction['type']>([
+  'le',
+  'walkTwo',
+  'searchArea',
+  'inspectLine',
+  'normalAttack',
+]);
+
+function applyDuelAction(state: GameState, action: GameAction): EngineResult {
+  if (!state.duel || state.duel.stage !== 'active') {
+    return fail('死斗尚在选位阶段，不能执行行动。');
+  }
+  if (!DUEL_ORDINARY_ACTIONS.has(action.type)) {
+    return fail('死斗中所有技能不可用（包括被动与触发技能），只能使用普通操作。');
+  }
+
+  const actor = getCurrentPlayer(state);
+  if (!actor.alive) return fail('当前死斗玩家已死亡，无法行动。');
+  if (!actor.inDuel || !activePosition(actor)) return fail('当前玩家尚未选好死斗站位。');
+
+  switch (action.type) {
+    case 'le':
+      return handleDuelLe(state, actor, action.to, action.footStrengthTwo === true);
+    case 'walkTwo':
+      return handleDuelWalkTwo(state, actor, action.to);
+    case 'searchArea':
+      return handleDuelSearchArea(state, actor, action.targetId);
+    case 'inspectLine':
+      return handleDuelInspectLine(state, actor, action.targetId, action.lineType);
+    case 'normalAttack':
+      return handleDuelNormalAttack(state, actor, action.target);
+    default:
+      return fail('死斗中所有技能不可用（包括被动与触发技能），只能使用普通操作。');
+  }
+}
+
+function handleDuelLe(
+  state: GameState,
+  actor: PlayerState,
+  to: Coord,
+  footStrengthTwo: boolean,
+): EngineResult {
+  if (footStrengthTwo) return fail('死斗中被动技能无效，不能触发「足力健」。');
+  if (!isInsideBoard(to, 2)) return fail('目标格不在 2×2 死斗地图内。');
+  const error = validateLe(actor, to, false, 2);
+  if (error) return fail(error);
+
+  setActivePosition(actor, to);
+  actor.consecutiveLeCount += 1;
+  addPublicLog(state, 'action', `${actor.name} 执行了普通操作「了」。`, {
+    type: 'move',
+    actorId: actor.id,
+    kind: 'le',
+  });
+
+  concludeDuelAction(state, false);
+  return ok(state);
+}
+
+function handleDuelWalkTwo(state: GameState, actor: PlayerState, to: Coord): EngineResult {
+  const origin = activePosition(actor);
+  if (!origin) return fail('尚未选好死斗站位，无法移动。');
+  const error = validateWalkTwo(actor, to, 2);
+  if (error) return fail(error);
+
+  setActivePosition(actor, to);
+  resetLeStreak(actor);
+
+  // 走 2 步只公开出发位置；死斗中回马枪失效。
+  addPublicLog(
+    state,
+    'action',
+    `${actor.name} 执行了普通操作「走 2 步」，出发位置为 ${formatCoord(origin)}。`,
+    { type: 'move_walkTwo', actorId: actor.id, origin: { ...origin } },
+  );
+
+  concludeDuelAction(state, false);
+  return ok(state);
+}
+
+function handleDuelSearchArea(state: GameState, actor: PlayerState, targetId: string): EngineResult {
+  const resolved = resolveSupportTarget(state, actor, targetId);
+  if (!resolved.ok) return fail(resolved.error);
+
+  resetLeStreak(actor);
+  const targetPos = activePosition(resolved.target);
+  addPublicLog(
+    state,
+    'info',
+    `${actor.name} 对 ${resolved.target.name} 执行「搜区」：${describeQuadrantReveal(resolved.target)}`,
+    targetPos
+      ? {
+          type: 'reveal_quadrant',
+          targetId: resolved.target.id,
+          quadrant: quadrantOf(targetPos, 2),
+        }
+      : undefined,
+  );
+
+  concludeDuelAction(state, false);
+  return ok(state);
+}
+
+function handleDuelInspectLine(
+  state: GameState,
+  actor: PlayerState,
+  targetId: string,
+  lineType: 'row' | 'col',
+): EngineResult {
+  if (lineType !== 'row' && lineType !== 'col') return fail('查行列必须指定询问行或列。');
+  const resolved = resolveSupportTarget(state, actor, targetId);
+  if (!resolved.ok) return fail(resolved.error);
+
+  resetLeStreak(actor);
+  const asked = lineType === 'row' ? '所在行' : '所在列';
+  const targetPos = activePosition(resolved.target);
+  addPublicLog(
+    state,
+    'info',
+    `${actor.name} 对 ${resolved.target.name} 执行「查行列」，询问${asked}：${describeLineAnswer(
+      resolved.target,
+      lineType,
+    )}`,
+    targetPos
+      ? {
+          type: 'reveal_line',
+          targetId: resolved.target.id,
+          lineType,
+          index: lineType === 'row' ? targetPos.row - 1 : targetPos.col,
+        }
+      : undefined,
+  );
+
+  concludeDuelAction(state, false);
+  return ok(state);
+}
+
+function handleDuelNormalAttack(state: GameState, actor: PlayerState, target: Coord): EngineResult {
+  const error = validateNormalAttackTarget(actor, target, 2);
+  if (error) return fail(error);
+
+  resetLeStreak(actor);
+  const outcome = resolveCellAttack(state, actor, target);
+  const resultText = describeAttackOutcome(state, outcome, actor.name);
+  addPublicLog(
+    state,
+    attackOutcomeLogKind(outcome),
+    `${actor.name} 攻击 ${formatCoord(target)}：${resultText}`,
+  );
+
+  // 死斗中补刀失效：未命中也不会进入补刀待结算。
+  concludeDuelAction(state, false);
+  return ok(state);
+}
+
+/**
+ * 死斗回合结束：
+ * - 先结算当前行动者的回合末计数（无敌倒计时、足力健标记清理）；
+ * - 若还剩 ≥2 名存活参与者：切换到死斗行动顺序中的下一位存活者并继续；
+ * - 若只剩 1 人：结束死斗，存活者回到主棋盘原位置，主游戏继续；
+ * - 若死斗中无存活者：直接判平局（即使场外还有存活玩家）。
+ */
+function concludeDuelAction(state: GameState, triggeredFootStrength: boolean): void {
+  const actor = getCurrentPlayer(state);
+  applyEndOfOwnTurnCounters(actor, triggeredFootStrength);
+
+  const aliveDuelists = getDuelOrderedPlayers(state).filter((player) => player.alive);
+  if (aliveDuelists.length > 1) {
+    const duel = state.duel!;
+    const total = duel.order.length;
+    for (let step = 1; step <= total; step += 1) {
+      const index = (duel.currentIndex + step) % total;
+      const candidate = getPlayer(state, duel.order[index]);
+      if (candidate?.alive) {
+        duel.currentIndex = index;
+        break;
+      }
+    }
+    state.turnNumber += 1;
+    return;
+  }
+
+  finishDuel(state, aliveDuelists[0] ?? null);
+}
+
+function finishDuel(state: GameState, survivor: PlayerState | null): void {
+  const duel = state.duel;
+  if (!duel) return;
+
+  const participantIds = [...duel.participants];
+  for (const id of participantIds) {
+    const player = requirePlayer(state, id);
+    // 存活者回到进入死斗前的原位置；死者也保留主棋盘记录位置（但 alive=false 永久淘汰）。
+    if (player.originalPosition) player.position = { ...player.originalPosition };
+    player.inDuel = false;
+    player.duelPosition = undefined;
+    player.originalPosition = undefined;
+  }
+
+  state.duel = null;
+  state.phase = 'normal';
+
+  if (!survivor) {
+    addPublicLog(state, 'duel', '死斗结束：死斗中无存活者。', {
+      type: 'duel_end',
+      survivorId: null,
+    });
+    addPublicLog(state, 'system', '对局结束：死斗中无存活者，本局平局。');
+    state.phase = 'gameOver';
+    state.result = 'draw';
+    state.winnerIds = [];
+    state.pendingFinisher = null;
+    return;
+  }
+
+  addPublicLog(
+    state,
+    'duel',
+    `死斗结束：${survivor.name} 是唯一存活者，回到进入死斗前的原位置。`,
+    { type: 'duel_end', survivorId: survivor.id },
+  );
+
+  // 结束发动「领域」的主回合：若只剩一名存活者则 evaluateGameOver 立即结束；
+  // 否则按主行动顺序从发动者之后继续（跳过死者），并继续处理可能的额外回合/眩晕跳过。
+  concludeAction(state, false);
+}

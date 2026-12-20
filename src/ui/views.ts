@@ -1,0 +1,1976 @@
+/** 页面视图：全部为纯函数（状态 → HTML 字符串），由 app.ts 统一挂载与事件委托。 */
+
+import {
+  COL_LETTERS,
+  Coord,
+  DIRECTIONS,
+  Direction,
+  GameState,
+  LogEntry,
+  PlayerState,
+  SkillId,
+  activePosition,
+  coordKey,
+  coordsEqual,
+  coordsInCol,
+  coordsInRow,
+  formatCoord,
+  getCurrentPicker,
+  getCurrentPlayer,
+  getDuelOrderedPlayers,
+  getPlayer,
+  getPlayerIndex,
+  getTurnOrderedPlayers,
+} from '../engine/state';
+import { canUseFootStrengthTwo, getMoveDestinations } from '../engine/moveRules';
+import {
+  getBowTargets,
+  getCrushTargets,
+  getGoldenBladeTargets,
+  getHeavyStrikeTargets,
+  getNormalAttackTargets,
+  getSpikeTargets,
+} from '../engine/attackRules';
+import { isConcealed, lineLabel } from '../engine/infoRules';
+import {
+  SKILL_ORDER,
+  SKILLS,
+  formatUsesLeft,
+  getSkillDef,
+} from '../engine/skillRules';
+import type { UiState } from './types';
+import { escapeHtml, cx } from './dom';
+import { icon, SKILL_ICONS, type IconName } from './icons';
+import { colorVars, tokenMarkup } from './theme';
+import {
+  type BoardHighlight,
+  type HighlightTone,
+  renderPickBoard,
+  renderRefereeBoard,
+  renderTurnBoard,
+} from './board';
+
+// ---------------------------------------------------------------------------
+// 通用片段
+// ---------------------------------------------------------------------------
+
+function phaseLabel(game: GameState): string {
+  if (game.phase === 'picking') return '秘密选位';
+  if (game.phase === 'normal') return '正常回合';
+  if (game.phase === 'duel') return game.duel?.stage === 'picking' ? '死斗选位' : '死斗进行中';
+  return '对局结束';
+}
+
+function errorHtml(error: string | null): string {
+  if (!error) return '';
+  return `<div class="inline-error" role="alert">${icon('alert')}<span>${escapeHtml(error)}</span></div>`;
+}
+
+function targetKey(coord: Coord | null): string | null {
+  return coord ? coordKey(coord) : null;
+}
+
+function skillUsageLabel(actor: PlayerState): string {
+  if (actor.skillId === 'footStrength' || actor.skillId === 'stealth' || actor.skillId === 'returnSpear') {
+    return '常驻生效';
+  }
+  if (actor.skillUsesLeft === null) return '∞ 无限制';
+  return `${actor.skillUsesLeft} 次`;
+}
+
+const DIRECTION_META: Record<Direction, { arrow: string; name: string }> = {
+  up: { arrow: '↑', name: '上' },
+  right: { arrow: '→', name: '右' },
+  down: { arrow: '↓', name: '下' },
+  left: { arrow: '←', name: '左' },
+};
+
+function directionText(direction: Direction): string {
+  return `${DIRECTION_META[direction].arrow} ${DIRECTION_META[direction].name}`;
+}
+
+function activeSkillShortDesc(skillId: SkillId): string {
+  switch (skillId) {
+    case 'flashlight':
+      return '公开一行或一列上所有存活玩家的位置';
+    case 'heavyStrike':
+      return '攻击周围一圈 8 格 · 公开自己位置与结果';
+    case 'goldenBlade':
+      return '攻击斜对角相邻 1 格 · 公开日志不显示技能名';
+    case 'bow':
+      return '攻击场上任意一格';
+    case 'curse':
+      return '诅咒任意格：其他玩家各扣 0.5；独自在目标格则自扣 0.5';
+    case 'sprint':
+      return '至多移动 6 格 · 不公开出发位置与落点';
+    case 'stun':
+      return '仅双人：对方跳过 2 回合，自己获得 2 个额外回合';
+    case 'spikes':
+      return '攻击十字距离 1~2 的 8 格 · 公开自己位置与结果';
+    case 'crush':
+      return '选一个方向，攻击距离 1~3 的格子 · 公开攻击格与结果';
+    case 'invincible':
+      return '立即免疫伤害，连续 5 个自己的回合';
+    case 'domain':
+      return '3×3 内所有玩家进入 2×2 死斗；仅自己则扣 0.5';
+    default:
+      return SKILLS[skillId].tagline;
+  }
+}
+
+export function renderTopbar(game: GameState | null, ui: UiState): string {
+  let right = '';
+
+  if (ui.screen === 'setup') {
+    right = `<span class="version-pill">规则 v1.0 · 完整技能</span>`;
+  } else if (game && (ui.screen === 'turn' || ui.screen === 'result')) {
+    const status =
+      ui.screen === 'result'
+        ? '对局结束'
+        : game.phase === 'duel'
+          ? `死斗 · 第 ${game.turnNumber} 回合`
+          : `第 ${game.turnNumber} 回合`;
+    right = `
+      <div class="topbar-status"><span class="status-dot"></span><span>${status}</span></div>
+      <button
+        type="button"
+        class="btn btn-ghost btn-sm"
+        data-action="open-referee"
+        data-focus-key="top-referee"
+        aria-label="打开裁判面板"
+        title="裁判面板（仅裁判查看）"
+      >
+        ${icon('referee')}<span>裁判面板</span>
+      </button>
+    `;
+  } else if (game && ui.screen === 'pick') {
+    const isDuelPick = game.phase === 'duel' && game.duel?.stage === 'picking';
+    right = `<span class="topbar-phase">${icon('lock')} ${isDuelPick ? '死斗选位中' : '秘密选位中'}</span>`;
+  }
+
+  return `
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <div class="brand-text">
+          <span class="brand-name">暗棋棋盘</span>
+          <span class="brand-sub">HIDDEN BOARD · 机器裁判</span>
+        </div>
+      </div>
+      <div class="topbar-right">${right}</div>
+    </header>
+  `;
+}
+
+function renderLogItem(entry: LogEntry, latest: boolean): string {
+  const turnLabel = entry.turn === 0 ? '选位' : `T${entry.turn}`;
+  return `
+    <li class="log-item log-item--${entry.kind}${latest ? ' is-latest' : ''}">
+      <span class="log-turn">${turnLabel}</span>
+      <p>${escapeHtml(entry.text)}</p>
+    </li>
+  `;
+}
+
+function renderLogCard(game: GameState, variant: 'turn' | 'result'): string {
+  const entries = game.publicLog;
+  const list = entries.length
+    ? `<ol class="log-list">${entries.map((entry, index) => renderLogItem(entry, index === entries.length - 1)).join('')}</ol>`
+    : `<p class="empty-note">暂无公开记录。</p>`;
+  return `
+    <section class="log-column">
+      <div class="panel log-card${variant === 'result' ? ' log-card--result' : ''}">
+        <div class="panel-title-row">
+          <h3>${icon('eye')} 公开日志</h3>
+          <span class="log-count">${entries.length} 条 · 所有人可见</span>
+        </div>
+        <div class="log-scroll" data-log-scroll tabindex="0" aria-label="公开日志">${list}</div>
+      </div>
+    </section>
+  `;
+}
+
+// ---------------------------------------------------------------------------
+// 设置页
+// ---------------------------------------------------------------------------
+
+function renderHeroVisual(): string {
+  const cells = Array.from({ length: 36 }, (_, index) => {
+    const row = Math.floor(index / 6);
+    const col = index % 6;
+    if (row === 2 && col === 2) {
+      return `<span class="mv-cell mv-cell--self">${tokenMarkup('你', 0, { size: 'sm', self: true })}</span>`;
+    }
+    if ([4, 13, 26, 31].includes(index)) {
+      return `<span class="mv-cell mv-cell--unknown">?</span>`;
+    }
+    if (row === 2 && (col === 3 || col === 4)) {
+      return `<span class="mv-cell mv-cell--beam"></span>`;
+    }
+    return `<span class="mv-cell"></span>`;
+  }).join('');
+
+  return `
+    <div class="hero-visual" aria-hidden="true">
+      <div class="mv-board">${cells}</div>
+      <div class="mv-caption">${icon('lock')} 其他人的位置，对你来说都是未知格</div>
+    </div>
+  `;
+}
+
+export function renderSetupView(ui: UiState): string {
+  const { count, entries } = ui.setup;
+  const availableSkills = SKILL_ORDER.filter(
+    (skillId) => count === 2 || skillId !== 'stun',
+  );
+
+  const playerRows = entries
+    .slice(0, count)
+    .map((entry, index) => {
+      const seat = index;
+      const skill = SKILLS[entry.skillId];
+      return `
+        <div class="setup-player" data-seat="${seat}" style="${colorVars(seat)}">
+          <div class="setup-token" data-token-for="${seat}">
+            ${tokenMarkup(entry.name, seat, { size: 'md', title: `玩家 ${index + 1}` })}
+          </div>
+          <div class="setup-fields">
+            <div class="setup-input-row">
+              <label class="sr-only" for="setup-name-${index}">玩家 ${index + 1} 的名字</label>
+              <input
+                id="setup-name-${index}"
+                class="input name-input"
+                type="text"
+                maxlength="12"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="玩家 ${index + 1}"
+                value="${escapeHtml(entry.name)}"
+                data-setup-name="${index}"
+              />
+              <label class="sr-only" for="setup-skill-${index}">玩家 ${index + 1} 的技能</label>
+              <select id="setup-skill-${index}" class="input select skill-select" data-setup-skill="${index}">
+                ${availableSkills
+                  .map(
+                    (skillId) =>
+                      `<option value="${skillId}"${skillId === entry.skillId ? ' selected' : ''}>${SKILLS[skillId].name} · ${SKILLS[skillId].tagline}</option>`,
+                  )
+                  .join('')}
+              </select>
+              <label class="sr-only" for="setup-controller-${index}">玩家 ${index + 1} 的控制方式</label>
+              <select
+                id="setup-controller-${index}"
+                class="input select controller-select${entry.controller === 'ai' ? ' is-ai' : ''}"
+                data-setup-controller="${index}"
+                title="控制方式：人类热座玩家或本地 AI"
+              >
+                <option value="human"${entry.controller === 'human' ? ' selected' : ''}>人类</option>
+                <option value="ai"${entry.controller === 'ai' ? ' selected' : ''}>AI</option>
+              </select>
+            </div>
+            <p class="setup-skill-desc" data-skill-desc="${index}">${escapeHtml(skill.description)}</p>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  const skillCards = SKILL_ORDER.map((skillId) => {
+    const skill = SKILLS[skillId];
+    return `
+      <article class="skill-card" data-skill="${skillId}">
+        <div class="skill-card-head">
+          <span class="skill-glyph">${icon(SKILL_ICONS[skillId])}</span>
+          <div>
+            <h3>${skill.name}</h3>
+            <span class="skill-tag">${skill.tagline}</span>
+          </div>
+        </div>
+        <p>${escapeHtml(skill.description)}</p>
+      </article>
+    `;
+  }).join('');
+
+  return `
+    <div class="page setup-page">
+      <div class="setup-top">
+        <section class="hero">
+          <div class="eyebrow">${icon('sparkles')} 2–6 人 · 本地热座 · 隐藏信息</div>
+          <h1 class="hero-title"><span>暗棋</span><span class="hero-title-accent">棋盘</span></h1>
+          <p class="hero-lead">看不见对手，也别让对手看见你。</p>
+          <p class="hero-desc">
+            在 6×6 的暗棋盘上秘密选位、试探、出手。机器裁判替你守住每一格秘密，
+            直到只剩最后一名存活者。
+          </p>
+          <div class="hero-chips">
+            <span class="hero-chip">${icon('grid')} 6×6 棋盘</span>
+            <span class="hero-chip">${icon('domain')} 2×2 死斗</span>
+            <span class="hero-chip">${icon('le')} 5 种普通操作</span>
+            <span class="hero-chip">${icon('sparkles')} 15 种可选技能</span>
+            <span class="hero-chip">${icon('users')} AI 对手 · 信息对称</span>
+          </div>
+          <div class="hero-points">
+            <div class="hero-point">
+              <span class="hero-point-icon">${icon('lock')}</span>
+              <div><b>位置私密，日志公开</b><p>选位与移动默认不公开，只有规则要求的信息才进入公开日志。</p></div>
+            </div>
+            <div class="hero-point">
+              <span class="hero-point-icon">${icon('normalAttack')}</span>
+              <div><b>一回合，一次行动</b><p>普通操作或技能二选一。攻击自己所在空格，连自己也会出局。</p></div>
+            </div>
+          </div>
+          ${renderHeroVisual()}
+        </section>
+
+        <section class="panel setup-card" aria-labelledby="setup-title">
+          <div class="panel-head">
+            <div>
+              <span class="eyebrow">开一局</span>
+              <h2 id="setup-title">配置玩家与技能</h2>
+            </div>
+            <span class="count-badge">${count} 人局</span>
+          </div>
+
+          <div class="field-block">
+            <span class="field-label" id="count-label">玩家人数</span>
+            <div class="segmented segmented--count" role="group" aria-labelledby="count-label">
+              ${[2, 3, 4, 5, 6]
+                .map(
+                  (n) => `
+                    <button
+                      type="button"
+                      class="${cx('seg-btn', n === count && 'is-active')}"
+                      data-action="set-count"
+                      data-count="${n}"
+                      data-focus-key="count-${n}"
+                      aria-pressed="${n === count}"
+                    >${n}</button>
+                  `,
+                )
+                .join('')}
+            </div>
+          </div>
+
+          <div class="setup-players">${playerRows}</div>
+
+          ${errorHtml(ui.error)}
+
+          <div class="setup-foot">
+            <p class="setup-note">
+              ${icon('info')}
+              <span>技能选择公开；初始位置按随机顺序秘密选择，可以重叠。选位顺序即行动顺序；「眩晕」仅双人局可选。</span>
+            </p>
+            <p class="setup-note setup-note--ai">
+              ${icon('users')}
+              <span>AI 玩家与人类信息对称：只读取公开日志、自己的位置与状态，不查看对手隐藏位置或裁判私记；轮到 AI 时会自动行动。</span>
+            </p>
+            <button type="button" class="btn btn-primary btn-lg btn-block" data-action="start-game" data-focus-key="start-game">
+              ${icon('play')} 开始对局
+            </button>
+          </div>
+        </section>
+      </div>
+
+      <section class="skill-guide" aria-labelledby="skill-guide-title">
+        <div class="section-heading">
+          <span class="eyebrow">技能图鉴</span>
+          <h2 id="skill-guide-title">可选技能（15 种）</h2>
+          <p>每位玩家开局选择一个技能（可重复）。主动技能消耗一个回合；被动与触发技能在满足条件时自动生效。死斗中所有技能不可用，已生效的无敌仍可挡伤害。</p>
+        </div>
+        <div class="skill-grid">${skillCards}</div>
+        <p class="guide-footnote">
+          ${icon('info')} 完整规则见 <code>rules-v1.0.md</code>。「眩晕」仅在 2 人局出现；选择「领域」会把 3×3 内的存活玩家拉入 2×2 死斗。AI 对手仅使用公开信息与自己的私密信息进行决策。
+        </p>
+      </section>
+    </div>
+  `;
+}
+
+// ---------------------------------------------------------------------------
+// 隐私交接页
+// ---------------------------------------------------------------------------
+
+export function renderHandoffView(game: GameState, ui: UiState): string {
+  if (!ui.handoff) return '';
+  const player = getPlayer(game, ui.handoff.playerId);
+  if (!player) return '';
+  const seat = getPlayerIndex(game, ui.handoff.playerId);
+  const isPick = ui.handoff.purpose === 'pick';
+  const isDuelPick = isPick && game.phase === 'duel' && game.duel?.stage === 'picking';
+  const isDuelTurn = !isPick && game.phase === 'duel' && !!game.duel;
+
+  let eyebrow = '隐私交接 · 准备行动';
+  let orderPosition = game.turnOrder.indexOf(player.id) + 1;
+  let desc = `第 ${game.turnNumber} 回合，轮到你行动。点击按钮后才会显示你的位置与行动面板。`;
+  let buttonText = '开始回合';
+  let meta = `第 ${game.turnNumber} 回合 · 行动顺序第 ${orderPosition} 位`;
+
+  if (isPick && isDuelPick && game.duel) {
+    eyebrow = '隐私交接 · 死斗选位';
+    orderPosition = game.duel.pickIndex + 1;
+    desc = '轮到你秘密选择死斗初始站位（2×2 地图，可重叠）。请确认其他玩家看不到屏幕，再开始选位。';
+    buttonText = '选择死斗站位';
+    meta = `死斗选位第 ${orderPosition} 位 · 共 ${game.duel.order.length} 人`;
+  } else if (isPick) {
+    eyebrow = '隐私交接 · 秘密选位';
+    orderPosition = game.pickIndex + 1;
+    desc = '轮到你秘密选择初始位置。请确认其他玩家看不到屏幕，再开始选位。';
+    buttonText = '开始选位';
+    meta = `选位顺序第 ${orderPosition} 位 · 共 ${game.turnOrder.length} 人`;
+  } else if (isDuelTurn && game.duel) {
+    eyebrow = '隐私交接 · 死斗回合';
+    orderPosition = game.duel.order.indexOf(player.id) + 1;
+    desc = `死斗第 ${game.turnNumber} 回合，轮到你行动。点击按钮后才会显示你的死斗站位与行动面板；死斗中只能使用普通操作。`;
+    buttonText = '开始死斗回合';
+    meta = `死斗 · 第 ${game.turnNumber} 回合 · 行动顺序第 ${orderPosition} 位 / 共 ${game.duel.order.length} 人`;
+  }
+
+  return `
+    <div class="handoff-screen" style="${colorVars(seat)}">
+      <div class="handoff-bg" aria-hidden="true">
+        <span class="handoff-orb handoff-orb--a"></span>
+        <span class="handoff-orb handoff-orb--b"></span>
+        <div class="handoff-grid"></div>
+      </div>
+      <div class="handoff-brand">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <span>暗棋棋盘</span>
+      </div>
+      <section class="handoff-card" aria-labelledby="handoff-title">
+        <div class="handoff-lock">${icon('lock')}</div>
+        <span class="eyebrow">${eyebrow}</span>
+        <h1 id="handoff-title">请将设备交给</h1>
+        <div class="handoff-player">
+          ${tokenMarkup(player.name, seat, { size: 'lg', title: player.name })}
+          <span>${escapeHtml(player.name)}</span>
+        </div>
+        <p class="handoff-desc">${escapeHtml(desc)}</p>
+        <div class="handoff-points">
+          <span>${icon('eye')} 其他玩家请暂时移开视线</span>
+          <span>${icon('lock')} 点击按钮前不显示任何私密信息</span>
+        </div>
+        <button
+          type="button"
+          class="btn btn-primary btn-lg btn-block"
+          data-action="begin-handoff"
+          data-focus-key="begin-handoff"
+        >
+          <span>我是 ${escapeHtml(player.name)} · ${buttonText}</span>${icon('arrowRight')}
+        </button>
+        <p class="handoff-meta">${meta}</p>
+      </section>
+    </div>
+  `;
+}
+
+// ---------------------------------------------------------------------------
+// AI 自动行动遮罩（不显示任何私密信息）
+// ---------------------------------------------------------------------------
+
+export function renderAiView(game: GameState, ui: UiState): string {
+  const step = ui.ai;
+  if (!step) return '';
+  const player = getPlayer(game, step.playerId);
+  if (!player) return '';
+  const seat = getPlayerIndex(game, step.playerId);
+  const isDuelPick = game.phase === 'duel' && game.duel?.stage === 'picking';
+  const isDuelTurn = game.phase === 'duel' && game.duel?.stage === 'active';
+
+  let eyebrow = 'AI · 自动行动';
+  let title = 'AI 正在思考行动…';
+  let desc =
+    'AI 只根据公开日志、自己的位置/技能/状态与公开揭示过的信息决策，不会读取对手隐藏位置或裁判私记。';
+  let meta = `第 ${game.turnNumber} 回合`;
+
+  if (step.purpose === 'pick') {
+    if (isDuelPick && game.duel) {
+      eyebrow = 'AI · 死斗秘密选位';
+      title = 'AI 正在秘密选择死斗站位…';
+      desc = '2×2 死斗站位不公开坐标；AI 只依据公开信息随机选择，不读取其他参与者的站位。';
+      meta = `死斗选位第 ${game.duel.pickIndex + 1} 位 · 共 ${game.duel.order.length} 人`;
+    } else {
+      eyebrow = 'AI · 秘密选位';
+      title = 'AI 正在秘密选择初始位置…';
+      desc = '初始位置不会公开；AI 只根据自己的技能与公开信息随机选择，不读取其他玩家的位置。';
+      meta = `选位顺序第 ${game.pickIndex + 1} 位 · 共 ${game.turnOrder.length} 人`;
+    }
+  } else if (isDuelTurn && game.duel) {
+    eyebrow = 'AI · 死斗回合';
+    title = 'AI 正在思考死斗行动…';
+    desc =
+      '死斗中只能使用普通操作；AI 只根据公开日志、自己的死斗位置与对对手位置的公开认知决策，不读取隐藏站位。';
+    meta = `死斗 · 第 ${game.turnNumber} 回合 · 行动顺序 ${game.duel.currentIndex + 1}/${game.duel.order.length}`;
+  } else {
+    eyebrow = 'AI · 回合行动';
+    title = 'AI 正在思考行动…';
+    desc =
+      'AI 只根据公开日志、自己的位置/技能/状态、公开揭示与公开推算出的信息决策，不会读取对手隐藏位置或裁判私记。';
+    meta = `第 ${game.turnNumber} 回合 · 行动顺序 ${game.currentPlayerIndex + 1}/${game.turnOrder.length}`;
+  }
+
+  return `
+    <div class="ai-screen" style="${colorVars(seat)}" role="status" aria-live="polite" aria-label="AI 玩家行动中">
+      <div class="handoff-bg" aria-hidden="true">
+        <span class="handoff-orb handoff-orb--a"></span>
+        <span class="handoff-orb handoff-orb--b"></span>
+        <div class="handoff-grid"></div>
+      </div>
+      <div class="handoff-brand">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <span>暗棋棋盘</span>
+      </div>
+      <section class="ai-card">
+        <div class="ai-avatar" aria-hidden="true">
+          ${tokenMarkup(player.name, seat, { size: 'lg', title: player.name })}
+        </div>
+        <span class="eyebrow">${eyebrow}</span>
+        <h1>${title}</h1>
+        <div class="ai-player">
+          ${tokenMarkup(player.name, seat, { size: 'sm', title: player.name })}
+          <span>${escapeHtml(player.name)}</span>
+          <em class="ai-chip">AI</em>
+        </div>
+        <p class="ai-desc">${desc}</p>
+        <div class="ai-thinking" aria-hidden="true"><i></i><i></i><i></i></div>
+        <p class="ai-meta">${meta}</p>
+        <p class="ai-privacy">${icon('lock')} <span>不显示 AI 的私密状态；它只掌握与人类玩家相同的信息</span></p>
+      </section>
+    </div>
+  `;
+}
+
+// ---------------------------------------------------------------------------
+// 秘密选位页
+// ---------------------------------------------------------------------------
+
+export function renderPickView(game: GameState, ui: UiState): string {
+  const player = getCurrentPicker(game);
+  if (!player) return '';
+  const seat = getPlayerIndex(game, player.id);
+  const selected = ui.pickCoord;
+  const selectedKey = targetKey(selected);
+
+  const isDuelPick = game.phase === 'duel' && game.duel?.stage === 'picking';
+  const boardSize = isDuelPick ? 2 : 6;
+  const pickIndex = isDuelPick && game.duel ? game.duel.pickIndex : game.pickIndex;
+  const total = isDuelPick && game.duel ? game.duel.order.length : game.turnOrder.length;
+  const firstMover = isDuelPick
+    ? getPlayerNameSafe(game, game.duel?.order[0])
+    : getPlayerNameSafe(game, game.turnOrder[0]);
+
+  const chip = isDuelPick ? '死斗选位' : '秘密选位';
+  const pickLabel = isDuelPick ? '死斗站位' : '初始位置';
+  const heading = isDuelPick ? '选择你的死斗初始站位' : '选择你的初始位置';
+  const caption = isDuelPick
+    ? '点击 2×2 地图任意一格作为死斗站位。四格对应左上（1a）、右上（1b）、左下（2a）、右下（2b）；可与其他参与者重叠。'
+    : '点击任意一格。初始位置可以与其他玩家重叠，但不会公开给其他人。';
+  const emptyHint = isDuelPick ? '请在 2×2 地图上选择一格' : '请在棋盘上选择一格';
+  const confirmPrefix = isDuelPick ? '确认死斗站位' : '确认选择';
+  const quickConfirm = isDuelPick ? '确认站位' : '确认选择';
+  const footnote = isDuelPick
+    ? '确认后立即进入下一位死斗参与者的隐私交接；死斗站位不公开坐标。'
+    : '确认后立即进入下一位玩家的隐私交接。';
+
+  const rulesHtml = isDuelPick
+    ? `
+      <ul class="rule-list">
+        <li>${icon('lock')} <span>死斗站位不会公开，也不会在公开日志中写入坐标。</span></li>
+        <li>${icon('users')} <span>可与其他死斗参与者选择同一格。2×2 四格对应：1a 左上、1b 右上、2a 左下、2b 右下。</span></li>
+        <li>${icon('shield')} <span>死斗中只能使用普通操作，所有技能（含被动与触发）不可用；死亡永久。</span></li>
+        <li>${icon('eye')} <span>选位结束后由 ${escapeHtml(firstMover)}（领域发动者）先行动；唯一存活者回到进入死斗前的原位置。</span></li>
+      </ul>
+    `
+    : `
+      <ul class="rule-list">
+        <li>${icon('lock')} <span>初始位置不会公开，也不会写入公开日志。</span></li>
+        <li>${icon('users')} <span>可以和其他玩家选择同一格，之后移动也能穿过或停在同格。</span></li>
+        <li>${icon('shield')} <span>初始血量为 1；被攻击命中通常会直接淘汰。</span></li>
+        <li>${icon('eye')} <span>选位顺序就是行动顺序，选位结束后由 ${escapeHtml(firstMover)} 先行动。</span></li>
+      </ul>
+    `;
+
+  return `
+    <div class="page pick-page" style="${colorVars(seat)}">
+      <div class="pick-grid">
+        <section class="board-column">
+          <div class="turn-heading">
+            <div>
+              <div class="eyebrow">
+                <span class="turn-chip">${chip}</span>
+                <span>${isDuelPick ? '死斗选位顺序' : '选位顺序'} ${pickIndex + 1}/${total}</span>
+              </div>
+              <h1><span class="name-accent">${escapeHtml(player.name)}</span>，${heading}</h1>
+            </div>
+            <span class="privacy-pill">${icon('lock')} 位置不公开</span>
+          </div>
+          <div class="panel board-panel">
+            ${renderPickBoard(selected, { name: player.name, seatIndex: seat }, boardSize)}
+            <div class="board-caption">
+              ${icon(isDuelPick ? 'domain' : 'grid')}
+              <span>${caption}</span>
+            </div>
+          </div>
+        </section>
+
+        <aside class="pick-side">
+          <div class="panel pick-card">
+            <div class="my-head">
+              ${tokenMarkup(player.name, seat, { size: 'lg', title: player.name })}
+              <div>
+                <span class="eyebrow">${chip}</span>
+                <h2>${escapeHtml(player.name)}</h2>
+              </div>
+            </div>
+
+            <div class="pick-selected${selected ? ' has-value' : ''}">
+              <span class="pick-selected-label">已选${pickLabel}</span>
+              <span class="pick-selected-coord">${selectedKey ?? '— —'}</span>
+            </div>
+
+            ${errorHtml(ui.error)}
+
+            ${rulesHtml}
+
+            <button
+              type="button"
+              class="btn btn-primary btn-lg btn-block"
+              data-action="confirm-pick"
+              data-focus-key="confirm-pick"
+              ${selected ? '' : 'disabled'}
+            >
+              ${selected ? `${confirmPrefix} ${selectedKey}` : emptyHint}${icon('arrowRight')}
+            </button>
+            <p class="pick-footnote">${icon('info')} ${footnote}</p>
+          </div>
+        </aside>
+      </div>
+
+      ${
+        selected
+          ? `<div class="pick-quickbar" style="${colorVars(seat)}">
+               <div class="pick-quickbar-info">
+                 <span class="pick-quickbar-label">已选${pickLabel}</span>
+                 <span class="coord-badge">${selectedKey}</span>
+               </div>
+               <button
+                 type="button"
+                 class="btn btn-primary"
+                 data-action="confirm-pick"
+                 data-focus-key="confirm-pick-quick"
+               ><span>${quickConfirm}</span>${icon('check')}</button>
+             </div>`
+          : ''
+      }
+    </div>
+  `;
+}
+
+function getPlayerNameSafe(game: GameState, playerId: string | undefined): string {
+  if (!playerId) return '第一位玩家';
+  return getPlayer(game, playerId)?.name ?? '第一位玩家';
+}
+
+// ---------------------------------------------------------------------------
+// 回合页 — 侧栏
+// ---------------------------------------------------------------------------
+
+function personalNote(actor: PlayerState, inDuel: boolean): string {
+  if (inDuel) {
+    if (actor.consecutiveLeCount >= 2) {
+      return '连续「了」已达上限（2 次），本回合必须选择其他普通操作；死斗中没有被动技能可以绕过限制。';
+    }
+    return '死斗中只能使用普通操作；所有技能（含被动与触发技能）失效；死亡永久，最后一人回到进入死斗前的原位置。';
+  }
+  if (actor.consecutiveLeCount >= 2) {
+    return actor.skillId === 'footStrength'
+      ? '连续「了」已达上限（2 次），本回合必须选择其他行动，足力健也无法触发。'
+      : '连续「了」已达上限（2 次），本回合必须选择其他行动。';
+  }
+  switch (actor.skillId) {
+    case 'footStrength':
+      return actor.footStrengthUsedLastTurn
+        ? '上一回合已触发足力健走 2 格；本回合不能再触发走 2 格。'
+        : '本回合使用「了」时可以选择走 2 格（可拐弯、不公开位置）。';
+    case 'returnSpear':
+      return '进行普通操作「走 2 步」时，会同时攻击出发点上的其他玩家（不会伤害自己）。';
+    case 'finisher':
+      return '普通攻击未命中任何玩家时，会询问是否追加一次普通攻击。';
+    case 'stealth':
+      return '不会被搜区或查行列指定为目标；手电仍然可以照到你。';
+    case 'invincible':
+      return actor.invincibleTurns > 0
+        ? '无敌生效中：免疫所有伤害。'
+        : '尚未开启无敌。';
+    default:
+      return getSkillDef(actor.skillId).description;
+  }
+}
+
+function renderSideColumn(
+  game: GameState,
+  actor: PlayerState,
+  seatIndex: number,
+  inDuel: boolean,
+): string {
+  const skill = SKILLS[actor.skillId];
+  const pos = activePosition(actor);
+  const position = pos ? formatCoord(pos) : '—';
+  const invincibleActive = actor.invincibleTurns > 0;
+  const lePips = [0, 1]
+    .map((index) => `<i class="${index < actor.consecutiveLeCount ? 'is-on' : ''}"></i>`)
+    .join('');
+
+  const orderPlayers = inDuel ? getDuelOrderedPlayers(game) : getTurnOrderedPlayers(game);
+  const outsideAlive = inDuel
+    ? game.players.filter((player) => player.alive && !player.inDuel).length
+    : 0;
+
+  const players = orderPlayers
+    .map((player, orderIndex) => {
+      const seat = getPlayerIndex(game, player.id);
+      const isSelf = player.id === actor.id;
+      const isCurrent = player.alive && player.id === actor.id;
+      const statusText = player.alive ? (isCurrent ? '行动中' : '存活') : '淘汰';
+      return `
+        <li class="${cx('player-row', !player.alive && 'is-dead', isSelf && 'is-self')}">
+          <span class="order-index">${orderIndex + 1}</span>
+          ${tokenMarkup(player.name, seat, { size: 'sm', self: isSelf, title: player.name })}
+          <span class="player-main">
+            <span class="player-name">${escapeHtml(player.name)}${isSelf ? '<em>你</em>' : ''}${player.isAi ? '<em class="player-ai-tag">AI</em>' : ''}</span>
+            <span class="player-skill">${icon(SKILL_ICONS[player.skillId])} ${SKILLS[player.skillId].name}</span>
+          </span>
+          <span class="player-status ${player.alive ? 'is-alive' : 'is-out'}">${statusText}</span>
+        </li>
+      `;
+    })
+    .join('');
+
+  const bannerStatus = inDuel ? '死斗中不可用' : skillUsageLabel(actor);
+  const statSkillText = inDuel ? '死斗禁用' : skillUsageLabel(actor);
+
+  return `
+    <aside class="side-column" style="${colorVars(seatIndex)}">
+      <section class="panel my-card" aria-labelledby="my-card-title">
+        <div class="my-head">
+          ${tokenMarkup(actor.name, seatIndex, { size: 'lg', self: true, title: actor.name })}
+          <div class="my-head-text">
+            <span class="eyebrow">${inDuel ? '你的身份 · 死斗中' : '你的身份'}</span>
+            <h2 id="my-card-title">${escapeHtml(actor.name)}</h2>
+          </div>
+          <span class="badge badge-live">行动中</span>
+        </div>
+
+        <div class="skill-banner${inDuel ? ' skill-banner--locked' : ''}" data-skill="${skill.id}">
+          <span class="skill-glyph">${icon(SKILL_ICONS[skill.id])}</span>
+          <div class="skill-banner-text">
+            <div class="skill-line">
+              <b>${skill.name}</b>
+              <span class="skill-tag">${skill.tagline}</span>
+            </div>
+            <span class="skill-uses">${escapeHtml(bannerStatus)}</span>
+          </div>
+        </div>
+
+        <dl class="stat-grid">
+          <div class="stat-cell">
+            <dt>${inDuel ? '死斗位置' : '你的位置'}</dt>
+            <dd><span class="mono stat-coord">${position}</span><small>仅你可见</small></dd>
+          </div>
+          <div class="stat-cell">
+            <dt>技能次数</dt>
+            <dd>${escapeHtml(statSkillText)}</dd>
+          </div>
+          <div class="stat-cell">
+            <dt>连续「了」</dt>
+            <dd><span class="pip-row" aria-hidden="true">${lePips}</span><span>${actor.consecutiveLeCount} / 2</span></dd>
+          </div>
+          <div class="stat-cell">
+            <dt>无敌状态</dt>
+            <dd class="${invincibleActive ? 'stat-good' : ''}">
+              ${invincibleActive ? `${icon('shield')} 剩余 ${actor.invincibleTurns} 个自己的回合` : '未开启'}
+            </dd>
+          </div>
+        </dl>
+
+        <p class="my-note">${icon('info')} <span>${escapeHtml(personalNote(actor, inDuel))}</span></p>
+      </section>
+
+      <section class="panel players-card" aria-labelledby="players-title">
+        <div class="panel-title-row">
+          <h3 id="players-title">${icon('users')} ${inDuel ? '死斗参与者' : '场上玩家'}</h3>
+          <span class="muted">${inDuel ? '按死斗行动顺序' : '按行动顺序'}</span>
+        </div>
+        <ol class="player-order">${players}</ol>
+        ${
+          inDuel && outsideAlive > 0
+            ? `<p class="mini-note">${icon('info')} <span>场外仍有 ${outsideAlive} 名存活玩家等待死斗结束，不会受到死斗影响。</span></p>`
+            : ''
+        }
+      </section>
+    </aside>
+  `;
+}
+
+// ---------------------------------------------------------------------------
+// 回合页 — 棋盘高亮与提示
+// ---------------------------------------------------------------------------
+
+type TurnVisual = {
+  highlights: Map<string, BoardHighlight>;
+  previewKeys?: Set<string>;
+  caption: string;
+};
+
+function buildTurnVisual(game: GameState, actor: PlayerState, ui: UiState): TurnVisual {
+  const highlights = new Map<string, BoardHighlight>();
+  let previewKeys: Set<string> | undefined;
+  const inDuel = actor.inDuel;
+  const size = inDuel ? 2 : 6;
+  let caption = inDuel
+    ? '死斗只显示你的位置；其他参与者的位置不会出现在棋盘上。'
+    : '只显示你的位置；其他玩家的位置不会出现在棋盘上。';
+
+  const add = (
+    coords: Coord[],
+    tone: HighlightTone,
+    selectedKey: string | null,
+    interactive = true,
+  ): void => {
+    for (const coord of coords) {
+      const key = coordKey(coord);
+      highlights.set(key, { tone, selected: key === selectedKey, interactive });
+    }
+  };
+
+  const awaitingFinisher = game.pendingFinisher?.playerId === actor.id;
+  if (awaitingFinisher) {
+    add(getNormalAttackTargets(actor, 6), 'attack', targetKey(ui.finisherTarget));
+    return {
+      highlights,
+      caption: '补刀：在棋盘上选择自己所在格或上下左右相邻格作为追加攻击目标。',
+    };
+  }
+
+  const selection = ui.selection;
+  if (!selection) return { highlights, caption };
+
+  const selectedKey = targetKey(ui.boardTarget);
+
+  switch (selection.type) {
+    case 'le': {
+      const destinations = getMoveDestinations(
+        actor,
+        selection.footStrengthTwo && !inDuel ? 'leFootStrength' : 'le',
+      );
+      add(destinations, 'move', selectedKey);
+      caption = selection.footStrengthTwo
+        ? '足力健「了」：选择恰好 2 步可达的落点；位置不会公开。'
+        : '「了」：选择上下左右相邻的 1 格；位置不会公开。';
+      break;
+    }
+    case 'walkTwo': {
+      add(getMoveDestinations(actor, 'walkTwo'), 'move', selectedKey);
+      caption = inDuel
+        ? '「走 2 步」：在 2×2 内选择恰好 2 步可达的落点（可拐弯或折返）；公开出发位置，不公开落点。'
+        : '「走 2 步」：选择恰好 2 步可达的落点（可拐弯）；执行后公开出发位置，不公开落点。';
+      break;
+    }
+    case 'normalAttack': {
+      add(getNormalAttackTargets(actor, size), 'attack', selectedKey);
+      caption = inDuel
+        ? '普通攻击：选择自己所在格或上下左右相邻格；目标格与结果公开，死斗中不会触发补刀。'
+        : '普通攻击：选择自己所在格或上下左右相邻格；目标格与结果将公开。';
+      break;
+    }
+    case 'goldenBlade': {
+      add(getGoldenBladeTargets(actor), 'attack', selectedKey);
+      caption = '金刀：选择斜对角相邻的 1 格；公开日志只显示目标与结果。';
+      break;
+    }
+    case 'bow': {
+      add(getBowTargets(), 'attack', selectedKey);
+      caption = '弓箭：选择棋盘上任意一格作为目标。';
+      break;
+    }
+    case 'heavyStrike': {
+      add(getHeavyStrikeTargets(actor), 'attack', null, false);
+      caption = '重击：攻击周围一圈 8 格（不含自己格）；确认后公开你的位置与结果。';
+      break;
+    }
+    case 'spikes': {
+      add(getSpikeTargets(actor), 'attack', null, false);
+      caption = '尖刺：同时攻击上下左右距离 1 和 2 的十字 8 格（不含自己格）；确认后公开你的位置与结果。';
+      break;
+    }
+    case 'crush': {
+      if (ui.crushDirection) {
+        const targets = getCrushTargets(actor, ui.crushDirection);
+        add(targets, 'attack', null, false);
+        caption = `大压（${directionText(ui.crushDirection)}）：${
+          targets.length > 0
+            ? `将攻击 ${targets.map(formatCoord).join('、')}；`
+            : '该方向没有可攻击的格子；'
+        }确认后公开攻击格与结果。`;
+      } else {
+        caption = '大压：在行动面板选择上下左右一个方向，攻击该方向距离 1~3 的格子。';
+      }
+      break;
+    }
+    case 'curse': {
+      add(getBowTargets(6), 'curse', selectedKey);
+      caption = '诅咒：选择主棋盘任意一格；确认后公开目标格与结果。';
+      break;
+    }
+    case 'sprint': {
+      add(getMoveDestinations(actor, 'sprint'), 'move', selectedKey);
+      caption = '疾跑：选择至多 6 步可达的落点（可拐弯、可不走满）；不公开出发位置，也不公开落点。';
+      break;
+    }
+    case 'searchArea': {
+      caption = inDuel
+        ? '搜区：在行动面板选择一名其他死斗参与者并公开其 2×2 分区（隐秘在死斗中无效）。'
+        : '搜区：在行动面板选择一名其他存活玩家（隐秘玩家不可指定）。';
+      break;
+    }
+    case 'inspectLine': {
+      caption = inDuel
+        ? '查行列：在行动面板选择一名其他死斗参与者，并指定询问其所在行或列（2×2 中行 1~2、列 a~b）。'
+        : '查行列：在行动面板选择目标玩家，并指定询问所在行或所在列。';
+      break;
+    }
+    case 'flashlight': {
+      if (ui.lineIndex !== null) {
+        const coords =
+          ui.lineType === 'row' ? coordsInRow(ui.lineIndex + 1) : coordsInCol(ui.lineIndex);
+        previewKeys = new Set(coords.map(coordKey));
+        caption = `手电预览：${lineLabel(ui.lineType, ui.lineIndex)}；确认后公开该行/列上所有存活玩家（包括自己）。`;
+      } else {
+        caption = '手电：在行动面板选择要照射的行或列。';
+      }
+      break;
+    }
+    case 'stun': {
+      caption = '眩晕：确认后对方接下来的 2 个回合被跳过，你立即获得 2 个额外行动回合；然后轮到对方正常行动。';
+      break;
+    }
+    case 'domain': {
+      caption = '领域：以自己为中心的 3×3 内所有存活玩家被拉入 2×2 死斗；若只有自己则自己扣 0.5 点血量。';
+      break;
+    }
+    case 'invincible': {
+      caption = '无敌：确认后本回合立即免疫伤害，并连续 5 个自己的回合生效。';
+      break;
+    }
+  }
+
+  return { highlights, previewKeys, caption };
+}
+
+// ---------------------------------------------------------------------------
+// 回合页 — 行动面板
+// ---------------------------------------------------------------------------
+
+const NORMAL_OPS: Array<{
+  op: 'le' | 'walkTwo' | 'searchArea' | 'inspectLine' | 'normalAttack';
+  index: number;
+  name: string;
+  glyph: IconName;
+}> = [
+  { op: 'le', index: 1, name: '了', glyph: 'le' },
+  { op: 'walkTwo', index: 2, name: '走 2 步', glyph: 'walkTwo' },
+  { op: 'searchArea', index: 3, name: '搜区', glyph: 'searchArea' },
+  { op: 'normalAttack', index: 4, name: '普通攻击', glyph: 'normalAttack' },
+  { op: 'inspectLine', index: 5, name: '查行列', glyph: 'inspectLine' },
+];
+
+function normalOpDescription(
+  op: (typeof NORMAL_OPS)[number]['op'],
+  actor: PlayerState,
+  inDuel: boolean,
+): string {
+  switch (op) {
+    case 'le':
+      if (actor.consecutiveLeCount >= 2) return '已连续 2 个回合，本回合禁用';
+      if (inDuel) return '上下左右走 1 格 · 不公开位置 · 死斗中被动失效';
+      return actor.skillId === 'footStrength'
+        ? '走 1 格，或触发足力健走 2 格'
+        : '上下左右走 1 格 · 不公开位置';
+    case 'walkTwo':
+      return '恰好 2 步，可拐弯 · 公开出发位置';
+    case 'searchArea':
+      return inDuel ? '令一名死斗参与者公开所在 2×2 分区' : '令一名其他存活玩家公开所在分区';
+    case 'inspectLine':
+      return inDuel ? '令一名死斗参与者公开所在行或列' : '令一名其他存活玩家公开所在行或列';
+    case 'normalAttack':
+      return '攻击自己所在格或上下左右相邻格';
+  }
+}
+
+function isSelectionType(selection: UiState['selection'], type: string): boolean {
+  return selection?.type === type;
+}
+
+function renderNormalOpButtons(actor: PlayerState, ui: UiState, inDuel: boolean): string {
+  return NORMAL_OPS.map(({ op, index, name, glyph }) => {
+    const disabled = op === 'le' && actor.consecutiveLeCount >= 2;
+    const selected = isSelectionType(ui.selection, op);
+    return `
+      <button
+        type="button"
+        class="${cx('op-btn', 'op-btn--' + op, selected && 'is-selected', disabled && 'is-disabled')}"
+        data-action="select-op"
+        data-op="${op}"
+        data-focus-key="op-${op}"
+        aria-pressed="${selected}"
+        ${disabled ? 'disabled' : ''}
+      >
+        <span class="op-icon">${icon(glyph)}</span>
+        <span class="op-text">
+          <span class="op-name">${name}</span>
+          <span class="op-desc">${escapeHtml(normalOpDescription(op, actor, inDuel))}</span>
+        </span>
+        <span class="op-index" aria-hidden="true">${index}</span>
+      </button>
+    `;
+  }).join('');
+}
+
+function renderLockedSkillCard(): string {
+  return `
+    <div class="passive-card passive-card--locked" aria-label="死斗中技能不可用">
+      <span class="op-icon op-icon--passive">${icon('lock')}</span>
+      <div class="passive-text">
+        <div class="passive-head">
+          <b>技能已封锁</b>
+          <span class="passive-status">死斗规则</span>
+        </div>
+        <p>死斗中所有技能不可用（包括被动与触发技能），只能使用普通操作。已生效的无敌仍可挡伤害。</p>
+      </div>
+    </div>
+  `;
+}
+
+function renderSkillArea(actor: PlayerState, ui: UiState, inDuel: boolean): string {
+  if (inDuel) return renderLockedSkillCard();
+
+  const skill = SKILLS[actor.skillId];
+  const glyph = SKILL_ICONS[actor.skillId];
+
+  if (skill.kind === 'active') {
+    const exhausted = actor.skillUsesLeft !== null && actor.skillUsesLeft <= 0;
+    const selected = ui.selection?.type === actor.skillId;
+    const usesText = actor.skillUsesLeft === null ? '∞ 无限制' : `剩余 ${actor.skillUsesLeft} 次`;
+    return `
+      <button
+        type="button"
+        class="${cx('op-btn', 'op-btn--skill', selected && 'is-selected', exhausted && 'is-disabled')}"
+        data-action="select-op"
+        data-op="skill"
+        data-skill="${actor.skillId}"
+        data-focus-key="op-skill"
+        aria-pressed="${selected}"
+        ${exhausted ? 'disabled' : ''}
+      >
+        <span class="op-icon op-icon--skill">${icon(glyph)}</span>
+        <span class="op-text">
+          <span class="op-name">${skill.name} <span class="uses-pill">${exhausted ? '已用完' : usesText}</span></span>
+          <span class="op-desc">${escapeHtml(activeSkillShortDesc(actor.skillId))}</span>
+        </span>
+        <span class="op-index op-index--skill" aria-hidden="true">${icon('sparkles')}</span>
+      </button>
+    `;
+  }
+
+  let status = '常驻生效';
+  let desc = skill.description;
+  if (actor.skillId === 'footStrength') {
+    const twoAvailable = canUseFootStrengthTwo(actor);
+    if (actor.consecutiveLeCount >= 2) {
+      status = '连续「了」已满';
+    } else if (actor.footStrengthUsedLastTurn) {
+      status = '本回合不可触发';
+    } else {
+      status = twoAvailable ? '本回合可触发' : '常驻生效';
+    }
+    desc = '「了」可走 1 格或 2 格；不能连续两个自己的回合走 2 格；死斗中无效。';
+  } else if (actor.skillId === 'finisher') {
+    status = `${formatUsesLeft(actor)}`;
+    desc = '普通攻击未命中时，可追加一次普通攻击；不可连锁、不占额外回合；死斗中无效。';
+  } else if (actor.skillId === 'stealth') {
+    status = '隐秘生效中';
+    desc = '不能被搜区、查行列指定为目标；不免疫手电；死斗中无效。';
+  } else if (actor.skillId === 'returnSpear') {
+    status = '常驻生效';
+    desc = '普通操作「走 2 步」时攻击出发点上的其他玩家；不对足力健的「了」或疾跑生效；死斗中无效。';
+  }
+
+  return `
+    <div class="passive-card" data-skill="${actor.skillId}">
+      <span class="op-icon op-icon--passive">${icon(glyph)}</span>
+      <div class="passive-text">
+        <div class="passive-head">
+          <b>${skill.name}</b>
+          <span class="skill-tag">${skill.tagline}</span>
+          <span class="passive-status">${escapeHtml(status)}</span>
+        </div>
+        <p>${escapeHtml(desc)}</p>
+      </div>
+    </div>
+  `;
+}
+
+function renderTargetChips(game: GameState, actor: PlayerState, ui: UiState): string {
+  const orderPlayers = actor.inDuel ? getDuelOrderedPlayers(game) : getTurnOrderedPlayers(game);
+  const candidates = orderPlayers.filter(
+    (player) => player.id !== actor.id && player.alive,
+  );
+  if (candidates.length === 0) {
+    return `<p class="muted-note">没有其他存活玩家可作为目标。</p>`;
+  }
+  return `
+    <div class="target-list" role="group" aria-label="选择目标玩家">
+      ${candidates
+        .map((player) => {
+          const seat = getPlayerIndex(game, player.id);
+          const blocked = isConcealed(player);
+          const selected = ui.supportTargetId === player.id;
+          return `
+            <button
+              type="button"
+              class="${cx('target-chip', selected && 'is-selected', blocked && 'is-blocked')}"
+              data-action="select-support-target"
+              data-player-id="${player.id}"
+              data-focus-key="support-${player.id}"
+              aria-pressed="${selected}"
+              ${blocked ? 'disabled' : ''}
+            >
+              ${tokenMarkup(player.name, seat, { size: 'sm', title: player.name })}
+              <span class="target-chip-text">
+                <b>${escapeHtml(player.name)}</b>
+                <small>${blocked ? '隐秘 · 不可指定' : SKILLS[player.skillId].name}</small>
+              </span>
+              ${selected ? `<span class="target-check">${icon('check')}</span>` : ''}
+            </button>
+          `;
+        })
+        .join('')}
+    </div>
+  `;
+}
+
+function renderLineTypeToggle(ui: UiState, rowLabel: string, colLabel: string): string {
+  return `
+    <div class="segmented segmented--wide" role="group" aria-label="选择行或列">
+      <button
+        type="button"
+        class="${cx('seg-btn', ui.lineType === 'row' && 'is-active')}"
+        data-action="set-line-type"
+        data-line-type="row"
+        data-focus-key="line-type-row"
+        aria-pressed="${ui.lineType === 'row'}"
+      >${rowLabel}</button>
+      <button
+        type="button"
+        class="${cx('seg-btn', ui.lineType === 'col' && 'is-active')}"
+        data-action="set-line-type"
+        data-line-type="col"
+        data-focus-key="line-type-col"
+        aria-pressed="${ui.lineType === 'col'}"
+      >${colLabel}</button>
+    </div>
+  `;
+}
+
+function renderOwnCellWarning(
+  actor: PlayerState,
+  target: Coord | null,
+  prefix: string,
+): string {
+  const pos = activePosition(actor);
+  if (!target || !pos || !coordsEqual(pos, target)) return '';
+  return `
+    <div class="callout callout-danger">
+      ${icon('alert')}
+      <span>${prefix}是你当前所在格：若格内没有其他玩家，<b>你会死亡</b>；若格内有其他玩家，则对方死亡、你存活。</span>
+    </div>
+  `;
+}
+
+function renderCurseOwnCellWarning(actor: PlayerState, target: Coord | null): string {
+  const pos = activePosition(actor);
+  if (!target || !pos || !coordsEqual(pos, target)) return '';
+  return `
+    <div class="callout callout-danger">
+      ${icon('alert')}
+      <span>目标是你当前所在格：若格内没有其他玩家，<b>你会扣除 0.5 点血量</b>；若格内有其他玩家，则其他玩家各扣 0.5，你不受影响。无敌可挡。</span>
+    </div>
+  `;
+}
+
+function renderSelectionDetail(
+  game: GameState,
+  actor: PlayerState,
+  ui: UiState,
+  selection: NonNullable<UiState['selection']>,
+): string {
+  let title = '';
+  let glyph: IconName = 'normalAttack';
+  let desc = '';
+  let body = '';
+  let confirmLabel = '';
+  let confirmEnabled = false;
+
+  const boardKey = targetKey(ui.boardTarget);
+
+  switch (selection.type) {
+    case 'le': {
+      title = '了';
+      glyph = 'le';
+      desc = selection.footStrengthTwo
+        ? '触发「足力健」：本次「了」走 2 格，可拐弯；不公开位置，仍计入连续「了」。'
+        : actor.inDuel
+          ? '在 2×2 死斗地图中沿上下左右走 1 格；不公开位置。死斗中被动技能失效。'
+          : '沿上下左右走 1 格；不公开位置。';
+      if (actor.skillId === 'footStrength' && !actor.inDuel) {
+        const twoAvailable = canUseFootStrengthTwo(actor);
+        const note = actor.footStrengthUsedLastTurn
+          ? '上一回合已触发走 2 格；本回合不能再走 2 格。'
+          : '每连续两个自己的回合最多触发一次走 2 格。';
+        body = `
+          <div class="field-block">
+            <span class="field-label">足力健模式</span>
+            <div class="segmented segmented--wide" role="group" aria-label="足力健模式">
+              <button
+                type="button"
+                class="${cx('seg-btn', !selection.footStrengthTwo && 'is-active')}"
+                data-action="set-le-mode"
+                data-mode="one"
+                data-focus-key="le-mode-one"
+                aria-pressed="${!selection.footStrengthTwo}"
+              >走 1 格</button>
+              <button
+                type="button"
+                class="${cx('seg-btn', selection.footStrengthTwo && 'is-active')}"
+                data-action="set-le-mode"
+                data-mode="two"
+                data-focus-key="le-mode-two"
+                aria-pressed="${selection.footStrengthTwo}"
+                ${twoAvailable ? '' : 'disabled'}
+              >足力健走 2 格</button>
+            </div>
+            <p class="mini-note">${escapeHtml(note)}</p>
+          </div>
+        `;
+      }
+      confirmLabel = selection.footStrengthTwo
+        ? `确认以足力健走 2 格${boardKey ? `至 ${boardKey}` : ''}`
+        : `确认移动${boardKey ? `至 ${boardKey}` : ''}`;
+      confirmEnabled = ui.boardTarget !== null;
+      break;
+    }
+    case 'walkTwo': {
+      title = '走 2 步';
+      glyph = 'walkTwo';
+      desc = actor.inDuel
+        ? '在 2×2 死斗地图中沿上下左右恰好走 2 步（可拐弯或折返）；可穿过或与其他参与者重叠。执行后公开出发位置，不公开落点。死斗中回马枪失效。'
+        : `沿上下左右恰好走 2 步，可以拐弯；可穿过或与其他玩家重叠。执行后公开你的出发位置，不公开落点。${
+            actor.skillId === 'returnSpear'
+              ? ' 被动「回马枪」将同时攻击出发点上的其他玩家（不会伤害自己）。'
+              : ''
+          }`;
+      confirmLabel = `确认走 2 步${boardKey ? `至 ${boardKey}` : ''}`;
+      confirmEnabled = ui.boardTarget !== null;
+      break;
+    }
+    case 'normalAttack': {
+      title = '普通攻击';
+      glyph = 'normalAttack';
+      desc = `选择自己所在格或上下左右相邻格。目标格内的其他存活玩家全部受到致死伤害；目标格与结果将公开。${
+        actor.inDuel ? ' 死斗中所有技能（含补刀）失效。' : ''
+      }`;
+      body = renderOwnCellWarning(actor, ui.boardTarget, '目标格');
+      confirmLabel = `确认攻击${boardKey ? ` ${boardKey}` : ''}`;
+      confirmEnabled = ui.boardTarget !== null;
+      break;
+    }
+    case 'goldenBlade': {
+      title = '金刀';
+      glyph = 'goldenBlade';
+      desc = '攻击斜对角相邻的 1 格。裁判内部扣除 1 次使用次数并在私密记录中保留技能名；公开日志只显示攻击目标与结果。';
+      const remaining = actor.skillUsesLeft ?? 0;
+      body = `<div class="callout callout-info">${icon('goldenBlade')}<span>本次消耗 1 次：剩余 ${remaining} → ${Math.max(0, remaining - 1)} 次。</span></div>`;
+      confirmLabel = `确认金刀攻击${boardKey ? ` ${boardKey}` : ''}`;
+      confirmEnabled = ui.boardTarget !== null;
+      break;
+    }
+    case 'bow': {
+      title = '弓箭';
+      glyph = 'bow';
+      desc = '攻击棋盘上任意一格。若攻击自己所在格且格内没有其他玩家，你会死亡；若格内有其他玩家，则对方死亡、你存活。';
+      const remaining = actor.skillUsesLeft ?? 0;
+      body = `
+        ${renderOwnCellWarning(actor, ui.boardTarget, '目标格')}
+        <div class="callout callout-info">${icon('bow')}<span>本次消耗 1 次：剩余 ${remaining} → ${Math.max(0, remaining - 1)} 次。</span></div>
+      `;
+      confirmLabel = `确认弓箭攻击${boardKey ? ` ${boardKey}` : ''}`;
+      confirmEnabled = ui.boardTarget !== null;
+      break;
+    }
+    case 'heavyStrike': {
+      title = '重击';
+      glyph = 'heavyStrike';
+      desc =
+        '攻击以你为中心周围一圈 8 格（正交与斜角相邻格，不含自己所在格；棋盘边缘处只会覆盖界内格子）。确认后公开你的位置与结果；无敌可挡。';
+      const remaining = actor.skillUsesLeft ?? 0;
+      body = `<div class="callout callout-info">${icon('heavyStrike')}<span>本次消耗 1 次：剩余 ${remaining} → ${Math.max(0, remaining - 1)} 次；确认后将公开你的位置。</span></div>`;
+      confirmLabel = '确认重击并公开位置';
+      confirmEnabled = true;
+      break;
+    }
+    case 'spikes': {
+      title = '尖刺';
+      glyph = 'spikes';
+      desc =
+        '同时攻击上下左右四个方向上距离 1 和 2 的十字 8 格（不含自己所在格；棋盘边缘处只会覆盖界内格子）。确认后公开你的位置与结果；无敌可挡。';
+      const remaining = actor.skillUsesLeft ?? 0;
+      body = `<div class="callout callout-info">${icon('spikes')}<span>本次消耗 1 次：剩余 ${remaining} → ${Math.max(0, remaining - 1)} 次；确认后将公开你的位置。</span></div>`;
+      confirmLabel = '确认尖刺并公开位置';
+      confirmEnabled = true;
+      break;
+    }
+    case 'crush': {
+      title = '大压';
+      glyph = 'crush';
+      desc =
+        '选择上下左右一个方向，攻击该方向上距离 1~3 的所有界内格子（不含自己所在格）。公开被攻击的格子与结果，不直接公开你的位置；无敌可挡。';
+      const remaining = actor.skillUsesLeft ?? 0;
+      const direction = ui.crushDirection;
+      const targets = direction ? getCrushTargets(actor, direction) : [];
+      const targetText = !direction
+        ? '尚未选择方向。'
+        : targets.length > 0
+          ? `将攻击：${targets.map(formatCoord).join('、')}。`
+          : '该方向没有可攻击的格子。';
+      body = `
+        <div class="field-block">
+          <span class="field-label">攻击方向</span>
+          <div class="direction-picker" role="group" aria-label="选择大压的攻击方向">
+            ${DIRECTIONS.map((dir) => {
+              const active = ui.crushDirection === dir;
+              return `
+                <button
+                  type="button"
+                  class="${cx('direction-btn', active && 'is-selected')}"
+                  data-action="set-crush-direction"
+                  data-direction="${dir}"
+                  data-focus-key="crush-${dir}"
+                  aria-pressed="${active}"
+                  aria-label="攻击方向：${DIRECTION_META[dir].name}"
+                >${DIRECTION_META[dir].arrow}<span>${DIRECTION_META[dir].name}</span></button>
+              `;
+            }).join('')}
+          </div>
+          <p class="mini-note">${icon('info')} <span>${escapeHtml(targetText)}</span></p>
+        </div>
+        <div class="callout callout-info">${icon('crush')}<span>本次消耗 1 次：剩余 ${remaining} → ${Math.max(0, remaining - 1)} 次；公开攻击格与结果。</span></div>
+      `;
+      confirmLabel = direction ? `确认大压（${directionText(direction)}）` : '请选择攻击方向';
+      confirmEnabled = direction !== null;
+      break;
+    }
+    case 'curse': {
+      title = '诅咒';
+      glyph = 'curse';
+      desc =
+        '对任意一格施放诅咒：目标格内有其他存活玩家时，所有其他玩家各扣 0.5 点血量；诅咒自己所在格且格内无其他玩家时，自己扣 0.5 点血量；自己与其他玩家同格时自己不受影响。扣半两次即死亡，无敌可挡。公开目标格与结果。';
+      const remaining = actor.skillUsesLeft ?? 0;
+      body = `
+        ${renderCurseOwnCellWarning(actor, ui.boardTarget)}
+        <div class="callout callout-info">${icon('curse')}<span>本次消耗 1 次：剩余 ${remaining} → ${Math.max(0, remaining - 1)} 次；扣血结果将公开。</span></div>
+      `;
+      confirmLabel = `确认诅咒${boardKey ? ` ${boardKey}` : ''}`;
+      confirmEnabled = ui.boardTarget !== null;
+      break;
+    }
+    case 'sprint': {
+      title = '疾跑';
+      glyph = 'sprint';
+      desc =
+        '本回合移动至多 6 格：可拐弯、可不走满、可穿过或与其他玩家重叠；原地折返也合法（终点与出发点曼哈顿距离 ≤6）。不公开出发位置与落点，并清空连续「了」计数。';
+      const remaining = actor.skillUsesLeft ?? 0;
+      body = `<div class="callout callout-info">${icon('sprint')}<span>本次消耗 1 次：剩余 ${remaining} → ${Math.max(0, remaining - 1)} 次；公开日志只显示使用了「疾跑」。</span></div>`;
+      confirmLabel = `确认疾跑${boardKey ? `至 ${boardKey}` : ''}`;
+      confirmEnabled = ui.boardTarget !== null;
+      break;
+    }
+    case 'stun': {
+      title = '眩晕';
+      glyph = 'stun';
+      desc =
+        '仅双人模式可用。使用后对方接下来的 2 个回合被跳过，你立即获得 2 个额外行动回合；然后轮到对方正常行动。';
+      const remaining = actor.skillUsesLeft ?? 0;
+      body = `<div class="callout callout-info">${icon('stun')}<span>本次消耗 1 次：剩余 ${remaining} → ${Math.max(0, remaining - 1)} 次。被跳过的回合不执行行动，也不改变对方的连续「了」与无敌剩余回合。</span></div>`;
+      confirmLabel = '确认使用「眩晕」';
+      confirmEnabled = true;
+      break;
+    }
+    case 'domain': {
+      title = '领域';
+      glyph = 'domain';
+      desc =
+        '以自己为中心的 3×3 范围内所有存活玩家被拉入 2×2 死斗，你是死斗先手。若 3×3 内只有自己，则自己扣 0.5 点血量（无敌可挡），领域结束、不进入死斗。';
+      body = `<div class="callout callout-info">${icon('domain')}<span>死斗中只能使用普通操作，所有技能（含被动与触发）不可用；死亡永久，唯一存活者回到进入死斗前的原位置。</span></div>`;
+      confirmLabel = '确认发动「领域」';
+      confirmEnabled = true;
+      break;
+    }
+    case 'searchArea': {
+      title = '搜区';
+      glyph = 'searchArea';
+      desc = actor.inDuel
+        ? '选择一名其他死斗参与者，机器裁判会公开其当前所在的 2×2 分区（左上 / 右上 / 左下 / 右下）。隐秘在死斗中失效，不能免疫搜区。'
+        : '选择一名其他存活玩家，机器裁判会公开其当前所在四分区（左上 / 右上 / 左下 / 右下）。隐秘玩家不能被指定。';
+      const target = ui.supportTargetId ? getPlayer(game, ui.supportTargetId) : undefined;
+      const validTarget =
+        target &&
+        target.alive &&
+        target.id !== actor.id &&
+        target.inDuel === actor.inDuel &&
+        !isConcealed(target);
+      body = `<div class="field-block"><span class="field-label">选择目标玩家</span>${renderTargetChips(game, actor, ui)}</div>`;
+      confirmLabel = validTarget ? `确认搜区 ${target.name}` : '请选择目标玩家';
+      confirmEnabled = !!validTarget;
+      break;
+    }
+    case 'inspectLine': {
+      title = '查行列';
+      glyph = 'inspectLine';
+      desc = actor.inDuel
+        ? '选择一名其他死斗参与者，指定询问其所在行或所在列；2×2 地图中行号为 1~2、列号为 a~b。隐秘在死斗中失效。'
+        : '选择一名其他存活玩家，指定询问其所在行或所在列，机器裁判会公开真实答案。隐秘玩家不能被指定。';
+      const target = ui.supportTargetId ? getPlayer(game, ui.supportTargetId) : undefined;
+      const validTarget =
+        target &&
+        target.alive &&
+        target.id !== actor.id &&
+        target.inDuel === actor.inDuel &&
+        !isConcealed(target);
+      const lineWord = ui.lineType === 'row' ? '所在行' : '所在列';
+      body = `
+        <div class="field-block"><span class="field-label">选择目标玩家</span>${renderTargetChips(game, actor, ui)}</div>
+        <div class="field-block">
+          <span class="field-label">询问内容</span>
+          ${renderLineTypeToggle(ui, '问所在行', '问所在列')}
+        </div>
+      `;
+      confirmLabel = validTarget ? `确认询问 ${target.name} 的${lineWord}` : '请选择目标玩家';
+      confirmEnabled = !!validTarget;
+      break;
+    }
+    case 'flashlight': {
+      title = '手电';
+      glyph = 'flashlight';
+      desc = '选择一行或一列，公开该行/列上全部存活玩家的真实位置，包括你自己。隐秘不能免疫手电；使用无次数限制。';
+      body = `
+        <div class="field-block">
+          <span class="field-label">照射方向</span>
+          ${renderLineTypeToggle(ui, '照一行', '照一列')}
+        </div>
+        <div class="field-block">
+          <span class="field-label">${ui.lineType === 'row' ? '选择行' : '选择列'}</span>
+          <div class="line-picker" role="group" aria-label="${ui.lineType === 'row' ? '选择行' : '选择列'}">
+            ${[0, 1, 2, 3, 4, 5]
+              .map((index) => {
+                const label = ui.lineType === 'row' ? String(index + 1) : COL_LETTERS[index];
+                const selected = ui.lineIndex === index;
+                return `
+                  <button
+                    type="button"
+                    class="${cx('line-btn', selected && 'is-selected')}"
+                    data-action="select-line-index"
+                    data-index="${index}"
+                    data-focus-key="line-${ui.lineType}-${index}"
+                    aria-pressed="${selected}"
+                    aria-label="${lineLabel(ui.lineType, index)}"
+                  >${label}</button>
+                `;
+              })
+              .join('')}
+          </div>
+        </div>
+      `;
+      confirmLabel =
+        ui.lineIndex !== null
+          ? `确认照射${ui.lineType === 'col' ? ' ' : ''}${lineLabel(ui.lineType, ui.lineIndex)}`
+          : '请选择要照射的行或列';
+      confirmEnabled = ui.lineIndex !== null;
+      break;
+    }
+    case 'invincible': {
+      title = '无敌';
+      glyph = 'invincible';
+      desc = '使用当回合立即免疫所有伤害，并连续覆盖 5 个自己的回合（含当前回合）；第 6 个自己的回合开始前失效。';
+      body = `<div class="callout callout-info">${icon('shield')}<span>无敌可挡下所有伤害（包括普通攻击、技能攻击、诅咒扣半、死斗伤害与领域单人扣 0.5）；不阻挡眩晕等非伤害效果。</span></div>`;
+      confirmLabel = '确认使用「无敌」';
+      confirmEnabled = true;
+      break;
+    }
+  }
+
+  return `
+    <div class="action-detail" data-selection="${selection.type}">
+      <div class="detail-head">
+        <div class="detail-title">
+          <span class="detail-glyph">${icon(glyph)}</span>
+          <div>
+            <span class="eyebrow">已选行动</span>
+            <h3>${title}</h3>
+          </div>
+        </div>
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm detail-back"
+          data-action="cancel-selection"
+          data-focus-key="cancel-selection"
+          aria-label="取消当前行动并重新选择"
+          title="取消当前行动并重新选择"
+        >${icon('restart')}<span>重选</span></button>
+      </div>
+      <p class="selection-desc">${desc}</p>
+      ${body}
+      ${
+        boardKey &&
+        ['le', 'walkTwo', 'normalAttack', 'goldenBlade', 'bow', 'curse', 'sprint'].includes(
+          selection.type,
+        )
+          ? `<div class="target-readout"><span class="coord-badge">${boardKey}</span><span>已选择目标格；点击棋盘上其他高亮格可更改。</span></div>`
+          : ''
+      }
+      <button
+        type="button"
+        class="btn btn-primary btn-block"
+        data-action="confirm-action"
+        data-focus-key="confirm-action"
+        ${confirmEnabled ? '' : 'disabled'}
+      ><span>${escapeHtml(confirmLabel)}</span>${icon('check')}</button>
+    </div>
+  `;
+}
+
+function renderFinisherActionColumn(
+  ui: UiState,
+  actor: PlayerState,
+  seatIndex: number,
+): string {
+  const target = ui.finisherTarget;
+  const key = targetKey(target);
+  const remaining = actor.skillUsesLeft ?? 0;
+  return `
+    <aside class="action-column" style="${colorVars(seatIndex)}">
+      <div class="panel action-panel finisher-panel">
+        ${errorHtml(ui.error)}
+        <div class="finisher-banner">
+          <span class="finisher-icon">${icon('finisher')}</span>
+          <div>
+            <span class="eyebrow">触发技能 · 补刀</span>
+            <h2>普通攻击未命中，再攻击一次？</h2>
+          </div>
+        </div>
+        <p class="selection-desc">
+          你的普通攻击没有命中任何玩家。「补刀」剩余 <b>${remaining}</b> 次，可立即再普通攻击一次：
+          仍限自己所在格或上下左右相邻格，<b>不占用额外回合</b>，且不会再次触发补刀。
+        </p>
+        <div class="field-block">
+          <span class="field-label">追加攻击目标</span>
+          ${
+            key
+              ? `<div class="target-readout"><span class="coord-badge">${key}</span><span>已选择目标；点击棋盘上其他高亮格可更改。</span></div>`
+              : `<p class="muted-note">请在棋盘上选择自己所在格或上下左右相邻格。</p>`
+          }
+        </div>
+        ${renderOwnCellWarning(actor, target, '目标格')}
+        <div class="detail-actions">
+          <button
+            type="button"
+            class="btn btn-danger btn-block"
+            data-action="confirm-finisher"
+            data-focus-key="confirm-finisher"
+            ${target ? '' : 'disabled'}
+          >${icon('finisher')}<span>${key ? `发动补刀攻击 ${key}` : '选择目标后发动补刀'}</span></button>
+          <button
+            type="button"
+            class="btn btn-secondary btn-block"
+            data-action="decline-finisher"
+            data-focus-key="decline-finisher"
+          >放弃补刀，结束回合</button>
+        </div>
+        <p class="mini-note">${icon('info')} 追加攻击的目标与结果会进入公开日志；「补刀」触发与次数只记入裁判侧。</p>
+      </div>
+    </aside>
+  `;
+}
+
+function renderActionColumn(
+  game: GameState,
+  ui: UiState,
+  actor: PlayerState,
+  seatIndex: number,
+  inDuel: boolean,
+): string {
+  if (game.pendingFinisher?.playerId === actor.id) {
+    return renderFinisherActionColumn(ui, actor, seatIndex);
+  }
+
+  const skill = SKILLS[actor.skillId];
+
+  // 选定行动后，右侧面板只保留目标选择与确认，避免重复信息并让确认按钮保持在视野内。
+  if (ui.selection) {
+    return `
+      <aside class="action-column" style="${colorVars(seatIndex)}">
+        <div class="panel action-panel action-panel--detail${inDuel ? ' action-panel--duel' : ''}">
+          ${errorHtml(ui.error)}
+          ${renderSelectionDetail(game, actor, ui, ui.selection)}
+        </div>
+      </aside>
+    `;
+  }
+
+  const kicker = inDuel ? '技能禁用' : '二选一';
+  const heading = inDuel ? '选择普通操作' : '选择本回合行动';
+  const eyebrow = inDuel ? '死斗行动面板' : '行动面板';
+  const skillHint = inDuel
+    ? '所有技能不可用'
+    : skill.kind === 'active'
+      ? '技能操作'
+      : '被动 / 触发，不单独占用行动';
+  const placeholderText = inDuel
+    ? '死斗中只能使用普通操作：从上方选择一项普通操作，再在棋盘或本面板中指定目标。'
+    : '从上方选择一项普通操作或技能，再在棋盘或本面板中指定目标。';
+
+  return `
+    <aside class="action-column" style="${colorVars(seatIndex)}">
+      <div class="panel action-panel${inDuel ? ' action-panel--duel' : ''}">
+        <div class="panel-head action-head">
+          <div>
+            <span class="eyebrow">${eyebrow}</span>
+            <h2>${heading}</h2>
+          </div>
+          <span class="panel-kicker">${kicker}</span>
+        </div>
+
+        ${errorHtml(ui.error)}
+
+        <div class="op-section">
+          <div class="section-label"><span>普通操作</span><small>每回合选一项</small></div>
+          <div class="op-list">${renderNormalOpButtons(actor, ui, inDuel)}</div>
+        </div>
+
+        <div class="op-section">
+          <div class="section-label">
+            <span>技能${inDuel ? '（已封锁）' : ''}</span>
+            <small>${skillHint}</small>
+          </div>
+          ${renderSkillArea(actor, ui, inDuel)}
+        </div>
+
+        <div class="action-placeholder">
+          <span class="placeholder-glyph">${icon(inDuel ? 'lock' : 'sparkles')}</span>
+          <p>${placeholderText}</p>
+        </div>
+      </div>
+    </aside>
+  `;
+}
+
+// ---------------------------------------------------------------------------
+// 回合页
+// ---------------------------------------------------------------------------
+
+export function renderTurnView(game: GameState, ui: UiState): string {
+  const current = getTurnPlayers(game);
+  if (!current) return '';
+  const actorState = current.player;
+  const seat = current.seatIndex;
+  const inDuel = actorState.inDuel;
+  const duel = game.duel;
+  const visual = buildTurnVisual(game, actorState, ui);
+
+  const chip = inDuel ? `死斗 · 第 ${game.turnNumber} 回合` : `第 ${game.turnNumber} 回合`;
+  const orderText =
+    inDuel && duel
+      ? `死斗行动顺序 ${duel.currentIndex + 1}/${duel.order.length}`
+      : `行动顺序 ${game.currentPlayerIndex + 1}/${game.turnOrder.length}`;
+  const headingTail = inDuel ? ' 的死斗回合' : ' 的回合';
+  const boardSize = inDuel ? 2 : 6;
+
+  return `
+    <div class="page turn-page" style="${colorVars(seat)}">
+      <div class="turn-grid">
+        ${renderSideColumn(game, actorState, seat, inDuel)}
+        <section class="board-column">
+          <div class="turn-heading">
+            <div>
+              <div class="eyebrow">
+                <span class="turn-chip${inDuel ? ' turn-chip--duel' : ''}">${chip}</span>
+                <span>${orderText}</span>
+              </div>
+              <h1><span class="name-accent">${escapeHtml(actorState.name)}</span>${headingTail}</h1>
+            </div>
+            <span class="privacy-pill">${icon('lock')} 只显示你的位置</span>
+          </div>
+          <div class="panel board-panel${inDuel ? ' board-panel--duel' : ''}">
+            ${renderTurnBoard(actorState, seat, visual.highlights, visual.previewKeys, boardSize)}
+            <div class="board-caption">
+              ${icon(inDuel ? 'domain' : 'info')}
+              <span>${escapeHtml(visual.caption)}</span>
+            </div>
+          </div>
+        </section>
+        ${renderActionColumn(game, ui, actorState, seat, inDuel)}
+        ${renderLogCard(game, 'turn')}
+      </div>
+    </div>
+  `;
+}
+
+function getTurnPlayers(game: GameState): { player: PlayerState; seatIndex: number } | null {
+  let player: PlayerState;
+  try {
+    player = getCurrentPlayer(game);
+  } catch {
+    return null;
+  }
+  return { player, seatIndex: getPlayerIndex(game, player.id) };
+}
+
+// ---------------------------------------------------------------------------
+// 结算页
+// ---------------------------------------------------------------------------
+
+export function renderResultView(game: GameState): string {
+  const winner = game.result === 'winner' ? getPlayer(game, game.winnerIds[0] ?? '') : undefined;
+  const seat = winner ? getPlayerIndex(game, winner.id) : 0;
+  const aliveCount = game.players.filter((player) => player.alive).length;
+  const isDraw = game.result === 'draw' || !winner;
+
+  const titleHtml = isDraw
+    ? `<h1 class="result-title result-title--draw"><span class="result-icon">${icon('users')}</span><span>平局</span></h1>`
+    : `<h1 class="result-title" style="${colorVars(seat)}">
+         <span class="result-icon result-icon--winner" style="${colorVars(seat)}">${icon('crown')}</span>
+         <span class="result-winner">${tokenMarkup(winner.name, seat, { size: 'xl', title: winner.name })}<span>${escapeHtml(winner.name)}</span></span>
+         <span class="result-win-word">获胜</span>
+       </h1>`;
+
+  return `
+    <div class="page result-page">
+      <section class="panel result-hero" aria-labelledby="result-heading">
+        <span class="eyebrow" id="result-heading">对局结束</span>
+        ${titleHtml}
+        <p class="result-sub">
+          ${isDraw ? '本次结算后无存活者，本局判为平局。' : '最后的存活者已经诞生，其他玩家均已淘汰。'}
+        </p>
+        <div class="result-meta">
+          <span class="meta-chip">${icon('grid')} 6×6 棋盘</span>
+          <span class="meta-chip">${icon('users')} ${game.players.length} 人局</span>
+          <span class="meta-chip">${icon('normalAttack')} 进行到第 ${game.turnNumber} 回合</span>
+          <span class="meta-chip">${icon('shield')} 存活者 ${aliveCount} 人</span>
+        </div>
+        <div class="result-actions">
+          <button type="button" class="btn btn-primary" data-action="play-again" data-focus-key="play-again">
+            ${icon('restart')}<span>再来一局（相同配置）</span>
+          </button>
+          <button type="button" class="btn btn-secondary" data-action="back-to-setup" data-focus-key="back-to-setup">
+            ${icon('users')}<span>返回设置</span>
+          </button>
+          <button type="button" class="btn btn-ghost" data-action="open-referee" data-focus-key="result-referee">
+            ${icon('referee')}<span>裁判面板</span>
+          </button>
+        </div>
+      </section>
+      ${renderLogCard(game, 'result')}
+    </div>
+  `;
+}
+
+// ---------------------------------------------------------------------------
+// 裁判面板（仅在打开时渲染进 DOM）
+// ---------------------------------------------------------------------------
+
+function renderRefereeTable(game: GameState): string {
+  const rows = getTurnOrderedPlayers(game)
+    .map((player) => {
+      const seat = getPlayerIndex(game, player.id);
+      let position = player.position ? formatCoord(player.position) : '未选位';
+      if (player.inDuel) {
+        position = `主 ${player.position ? formatCoord(player.position) : '?'} / 斗 ${
+          player.duelPosition ? formatCoord(player.duelPosition) : '未选'
+        }`;
+      }
+      const uses = player.skillUsesLeft === null ? '∞' : `${player.skillUsesLeft} 次`;
+      const notes: string[] = [];
+      if (player.footStrengthUsedLastTurn) notes.push('足力健：上回合已触发');
+      if (player.invincibleTurns > 0) notes.push(`无敌剩余 ${player.invincibleTurns} 回合`);
+      if (player.extraTurns > 0) notes.push(`额外行动回合 ${player.extraTurns}`);
+      if (player.stunSkipTurns > 0) notes.push(`待跳过回合 ${player.stunSkipTurns}`);
+      if (game.pendingFinisher?.playerId === player.id) notes.push('等待补刀结算');
+      const noteText = notes.length ? notes.join('；') : '—';
+      return `
+        <tr class="${cx(!player.alive && 'is-dead')}">
+          <td>
+            <span class="ref-player">
+              ${tokenMarkup(player.name, seat, { size: 'sm', title: player.name })}
+              <span><b>${escapeHtml(player.name)}</b><small>${player.id}</small></span>
+            </span>
+          </td>
+          <td>${player.alive ? `<span class="ref-status ref-status--alive">存活</span>` : `<span class="ref-status ref-status--dead">淘汰</span>`}</td>
+          <td><span class="hp-badge${player.hp <= 0 ? ' is-zero' : ''}">${player.hp}</span></td>
+          <td class="mono nowrap">${position}</td>
+          <td class="nowrap">${icon(SKILL_ICONS[player.skillId])} ${SKILLS[player.skillId].name} <small class="muted">(${uses})</small></td>
+          <td class="num">${player.consecutiveLeCount}</td>
+          <td class="num">${player.invincibleTurns}</td>
+          <td><small>${escapeHtml(noteText)}</small></td>
+        </tr>
+      `;
+    })
+    .join('');
+
+  return `
+    <div class="table-scroll">
+      <table class="ref-table">
+        <thead>
+          <tr>
+            <th>玩家</th>
+            <th>状态</th>
+            <th>血量</th>
+            <th>真实位置</th>
+            <th>技能（剩余）</th>
+            <th>连续了</th>
+            <th>无敌</th>
+            <th>裁判备注</th>
+          </tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+  `;
+}
+
+function renderRefereeLogs(game: GameState): string {
+  const combined = Object.entries(game.privateLogs)
+    .flatMap(([playerId, entries]) => entries.map((entry) => ({ ...entry, playerId })))
+    .sort((a, b) => a.id - b.id);
+
+  if (combined.length === 0) {
+    return `<p class="empty-note">暂无裁判私密记录。</p>`;
+  }
+
+  return `
+    <ol class="ref-log-list">
+      ${combined
+        .map((entry) => {
+          const player = getPlayer(game, entry.playerId);
+          const seat = getPlayerIndex(game, entry.playerId);
+          const turnLabel = entry.turn === 0 ? '选位' : `T${entry.turn}`;
+          return `
+            <li class="ref-log-item">
+              <span class="log-turn">${turnLabel}</span>
+              <span class="ref-log-player">${player ? tokenMarkup(player.name, seat, { size: 'xs', title: player.name }) : ''}${player ? escapeHtml(player.name) : entry.playerId}</span>
+              <p>${escapeHtml(entry.text)}</p>
+            </li>
+          `;
+        })
+        .join('')}
+    </ol>
+  `;
+}
+
+export function renderRefereeModal(game: GameState, ui: UiState): string {
+  if (!ui.refereeOpen) return '';
+
+  const actor =
+    game.phase === 'picking' || (game.phase === 'duel' && game.duel?.stage === 'picking')
+      ? getCurrentPicker(game)
+      : game.phase === 'normal' || game.phase === 'duel'
+        ? (() => {
+            try {
+              return getCurrentPlayer(game);
+            } catch {
+              return undefined;
+            }
+          })()
+        : undefined;
+  const resultText =
+    game.result === 'winner'
+      ? `${getPlayer(game, game.winnerIds[0] ?? '')?.name ?? '未知'} 获胜`
+      : game.result === 'draw'
+        ? '平局'
+        : '进行中';
+  const duelOrderText = getDuelOrderedPlayers(game)
+    .map((player) => player.name)
+    .join(' → ');
+  const isDuel = game.phase === 'duel' && !!game.duel;
+
+  return `
+    <div class="modal-backdrop" data-action="referee-backdrop">
+      <div class="modal referee-modal" role="dialog" aria-modal="true" aria-labelledby="referee-title">
+        <header class="modal-head">
+          <div>
+            <span class="eyebrow">${icon('referee')} 仅裁判查看</span>
+            <h2 id="referee-title">机器裁判面板</h2>
+          </div>
+          <button
+            type="button"
+            class="icon-btn"
+            data-action="close-referee"
+            data-focus-key="referee-close"
+            aria-label="关闭裁判面板"
+            title="关闭（Esc）"
+          >${icon('close')}</button>
+        </header>
+
+        <div class="modal-body">
+          <div class="referee-warning">
+            ${icon('alert')}
+            <span>此面板显示全部真实位置、技能剩余次数与私密记录。请勿让当前行动玩家看到。</span>
+          </div>
+
+          <div class="referee-meta">
+            <span class="meta-chip">阶段：${phaseLabel(game)}</span>
+            <span class="meta-chip">回合：${game.turnNumber}</span>
+            <span class="meta-chip">当前：${actor ? escapeHtml(actor.name) : '—'}</span>
+            <span class="meta-chip">补刀待结算：${game.pendingFinisher ? escapeHtml(getPlayer(game, game.pendingFinisher.playerId)?.name ?? '是') : '否'}</span>
+            <span class="meta-chip">结果：${escapeHtml(resultText)}</span>
+            ${
+              game.duel
+                ? `<span class="meta-chip">死斗顺序：${escapeHtml(duelOrderText)}</span>
+                   <span class="meta-chip">死斗阶段：${game.duel.stage === 'picking' ? '秘密选位' : '进行中'}</span>`
+                : ''
+            }
+          </div>
+
+          <div class="referee-main">
+            <section class="referee-board-panel" aria-label="真实位置棋盘">
+              <div class="section-label">
+                <span>${isDuel ? '死斗参与者真实站位（2×2）' : '全部存活玩家真实位置'}</span>
+                <small>${isDuel ? '主棋盘原位置见右侧表格' : '棋盘'}</small>
+              </div>
+              ${renderRefereeBoard(game)}
+            </section>
+            <section class="referee-data" aria-label="玩家完整状态">
+              <div class="section-label"><span>玩家完整状态</span><small>按行动顺序</small></div>
+              ${renderRefereeTable(game)}
+            </section>
+          </div>
+
+          <section class="referee-logs" aria-label="裁判私密记录">
+            <div class="section-label">
+              <span>裁判私密记录</span>
+              <small>初始位置 · 技能内部记录 · 疾跑起止点 · 死斗原位置与站位 · 眩晕额外/跳过回合等</small>
+            </div>
+            <div class="ref-log-scroll" data-log-scroll tabindex="0" aria-label="裁判私密记录">${renderRefereeLogs(game)}</div>
+          </section>
+        </div>
+      </div>
+    </div>
+  `;
+}

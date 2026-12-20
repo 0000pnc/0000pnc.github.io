@@ -1,0 +1,177 @@
+/**
+ * moveRules.ts — 移动类规则：
+ * - 普通操作 1「了」（足力健可改为走 2 格）；
+ * - 普通操作 2「走 2 步」；
+ * - 技能「疾跑」（至多 6 格）。
+ *
+ * 约定：
+ * - 移动只看终点是否可由规定步数的正交单位步到达，路径不检查其他玩家，
+ *   因此可以穿过其他玩家、停在同格（初始位置也可以重叠）。
+ * - 「走 2 步」允许每一步改变方向（拐弯），也允许第二步折返回到出发点；
+ *   这是对「恰好走 2 步」的字面实现。走 2 步的公开信息是【出发位置】，落点不公开。
+ * - 死斗 2×2 中技能与被动全部失效：不能触发足力健，移动只使用 2×2 边界。
+ * - 疾跑：终点与出发点曼哈顿距离 ≤ 6 即可（可拐弯、可不走满、可穿过/重叠）；
+ *   原地也可通过「走出再折返」实现；出发位置与落点均不公开。
+ * - 足力健只改变「了」的步数，不改变「了」的性质：
+ *   仍然计入连续「了」，仍然不公开位置，仍然受最多连续 2 个自己的回合限制。
+ */
+
+import {
+  BOARD_SIZE,
+  Coord,
+  DUEL_SIZE,
+  PlayerState,
+  activePosition,
+  allCoords,
+  boardSizeFor,
+  coordsEqual,
+  isInsideBoard,
+  manhattan,
+  orthogonalNeighbors,
+} from './state';
+
+export const SPRINT_MAX_STEPS = 6;
+
+/** 普通「了」的全部合法落点：上下左右相邻 1 格。 */
+export function getOneStepDestinations(from: Coord, size: number = BOARD_SIZE): Coord[] {
+  return orthogonalNeighbors(from, size);
+}
+
+/** 「走 2 步」/ 足力健「了」的全部合法落点：恰好两步正交移动的所有终点。 */
+export function getTwoStepDestinations(from: Coord, size: number = BOARD_SIZE): Coord[] {
+  const destinations = new Map<string, Coord>();
+  for (const middle of orthogonalNeighbors(from, size)) {
+    for (const destination of orthogonalNeighbors(middle, size)) {
+      destinations.set(`${destination.row},${destination.col}`, destination);
+    }
+  }
+  return [...destinations.values()];
+}
+
+/** 从 from 出发，沿上下左右恰好走 2 步（可拐弯）能否到达 to。 */
+export function isTwoStepReachable(from: Coord, to: Coord, size: number = BOARD_SIZE): boolean {
+  return getTwoStepDestinations(from, size).some((destination) => coordsEqual(destination, to));
+}
+
+export function isOneStepReachable(from: Coord, to: Coord): boolean {
+  const rowDelta = Math.abs(from.row - to.row);
+  const colDelta = Math.abs(from.col - to.col);
+  return rowDelta + colDelta === 1;
+}
+
+/**
+ * 校验「了」。
+ * @param footStrengthTwo 是否以足力健效果走 2 格（仅足力健拥有者、非死斗状态可用）
+ * @param size 当前棋盘尺寸（主棋盘 6，死斗 2）
+ * @returns 合法返回 null，否则返回面向玩家的中文错误信息。
+ */
+export function validateLe(
+  player: PlayerState,
+  to: Coord,
+  footStrengthTwo: boolean,
+  size: number = BOARD_SIZE,
+): string | null {
+  const from = activePosition(player);
+  if (!from) return '尚未选择初始位置，无法移动。';
+  if (!isInsideBoard(to, size)) return '目标格不在棋盘内。';
+
+  if (player.consecutiveLeCount >= 2) {
+    return '不能连续三个自己的回合使用「了」，本回合请选择其他行动。';
+  }
+
+  if (footStrengthTwo) {
+    if (player.inDuel) {
+      return '死斗中被动技能无效，不能触发「足力健」。';
+    }
+    if (player.skillId !== 'footStrength') {
+      return '只有拥有「足力健」的玩家才能用「了」走 2 格。';
+    }
+    if (player.footStrengthUsedLastTurn) {
+      return '「足力健」不能连续两个自己的回合都触发走 2 格。';
+    }
+    if (!isTwoStepReachable(from, to, size)) {
+      return '足力健的「了」只能走到恰好 2 步可达的格子（可拐弯）。';
+    }
+    return null;
+  }
+
+  if (!isOneStepReachable(from, to)) {
+    return '「了」只能走到上下左右相邻的 1 格。';
+  }
+  return null;
+}
+
+/** 校验普通操作 2「走 2 步」。 */
+export function validateWalkTwo(
+  player: PlayerState,
+  to: Coord,
+  size: number = BOARD_SIZE,
+): string | null {
+  const from = activePosition(player);
+  if (!from) return '尚未选择初始位置，无法移动。';
+  if (!isInsideBoard(to, size)) return '目标格不在棋盘内。';
+  if (!isTwoStepReachable(from, to, size)) {
+    return '「走 2 步」必须沿上下左右恰好走 2 步（可以拐弯）。';
+  }
+  return null;
+}
+
+/** 足力健玩家本回合是否可以选择「了」走 2 格（死斗中被动无效）。 */
+export function canUseFootStrengthTwo(player: PlayerState): boolean {
+  return (
+    player.alive &&
+    !player.inDuel &&
+    player.skillId === 'footStrength' &&
+    player.consecutiveLeCount < 2 &&
+    !player.footStrengthUsedLastTurn
+  );
+}
+
+/**
+ * 疾跑的全部合法落点：与当前所在格曼哈顿距离 ≤ 6 的棋盘内格子。
+ * 因为允许拐弯与穿过其他玩家，最短路径长度就是曼哈顿距离（6×6 内不会超过 10）。
+ */
+export function getSprintDestinations(player: PlayerState): Coord[] {
+  const from = activePosition(player);
+  if (!from) return [];
+  return allCoords(boardSizeFor(player)).filter((coord) => manhattan(from, coord) <= SPRINT_MAX_STEPS);
+}
+
+/** 校验技能「疾跑」。 */
+export function validateSprint(player: PlayerState, to: Coord): string | null {
+  const from = activePosition(player);
+  if (!from) return '尚未选择初始位置，无法移动。';
+  if (player.inDuel) return '死斗中所有技能不可用（包括被动技能）。';
+  if (!isInsideBoard(to, BOARD_SIZE)) return '目标格不在棋盘内。';
+  if (manhattan(from, to) > SPRINT_MAX_STEPS) {
+    return '「疾跑」一回合最多移动 6 格（可拐弯、可不走满）。';
+  }
+  return null;
+}
+
+/**
+ * 返回移动类操作对应的全部可选落点，供 UI 高亮使用。
+ * 不合法的操作返回空数组。
+ */
+export function getMoveDestinations(
+  player: PlayerState,
+  kind: 'le' | 'leFootStrength' | 'walkTwo' | 'sprint',
+): Coord[] {
+  const from = activePosition(player);
+  if (!from) return [];
+  const size = player.inDuel ? DUEL_SIZE : BOARD_SIZE;
+
+  if (kind === 'le') {
+    if (player.consecutiveLeCount >= 2) return [];
+    return getOneStepDestinations(from, size);
+  }
+  if (kind === 'walkTwo') {
+    return getTwoStepDestinations(from, size);
+  }
+  if (kind === 'sprint') {
+    return player.inDuel ? [] : getSprintDestinations(player);
+  }
+  // 足力健走 2 格
+  if (!canUseFootStrengthTwo(player)) return [];
+  return getTwoStepDestinations(from, size);
+}
