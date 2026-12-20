@@ -17,7 +17,7 @@ const twoPlayers = [
 ];
 
 describe('v1.3 · 可定制棋盘大小', () => {
-  it('默认棋盘为 6×6，可在 4~10 之间定制', () => {
+  it('默认棋盘为 6×6，可在 4~10 的偶数（4/6/8/10）中定制', () => {
     const defaultState = createGame({
       players: [
         { name: '甲', skillId: 'bow' },
@@ -38,17 +38,19 @@ describe('v1.3 · 可定制棋盘大小', () => {
     expect(custom.players.every((player) => player.boardSize === 8)).toBe(true);
   });
 
-  it('非法棋盘大小会被配置校验拒绝', () => {
+  it('非法棋盘大小会被配置校验拒绝：仅接受 4~10 的偶数（4/6/8/10）', () => {
     const basePlayers = [
       { name: '甲', skillId: 'bow' as const },
       { name: '乙', skillId: 'goldenBlade' as const },
     ];
-    expect(validateGameConfig({ players: basePlayers, boardSize: 4 })).toBeNull();
-    expect(validateGameConfig({ players: basePlayers, boardSize: 10 })).toBeNull();
-    expect(validateGameConfig({ players: basePlayers, boardSize: 3 })).toContain('4~10');
-    expect(validateGameConfig({ players: basePlayers, boardSize: 11 })).toContain('4~10');
-    expect(validateGameConfig({ players: basePlayers, boardSize: 6.5 })).toContain('4~10');
-    expect(validateGameConfig({ players: basePlayers, boardSize: Number.NaN })).toContain('4~10');
+    for (const size of [4, 6, 8, 10]) {
+      expect(validateGameConfig({ players: basePlayers, boardSize: size })).toBeNull();
+    }
+    for (const size of [3, 5, 7, 9, 11, 6.5, Number.NaN]) {
+      const error = validateGameConfig({ players: basePlayers, boardSize: size });
+      expect(error).toContain('4~10');
+      expect(error).toContain('偶数');
+    }
   });
 
   it('8×8 棋盘可正常选位、移动、攻击与限制边界', () => {

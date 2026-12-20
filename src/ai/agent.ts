@@ -1056,6 +1056,199 @@ function hardScoreAction(
   return score;
 }
 
+// ---------------------------------------------------------------------------
+// 困难 AI 的简单搜索：自己的候选行动 → 采样对手可能位置 → 对手最佳反击 / 自己下一回合机会
+// 只使用 Observation（对手位置来自公开信息推导出的可能范围），不读取任何隐藏状态。
+// ---------------------------------------------------------------------------
+
+function actionResultPosition(ctx: HardContext, action: GameAction): Coord {
+  if (action.type === 'le' || action.type === 'walkTwo' || action.type === 'sprint') {
+    return action.to;
+  }
+  return ctx.pos;
+}
+
+/** 该行动预计击杀各对手的概率（与 hardEffectsForAction 使用同一套公开信息估计）。 */
+function actionKilledProbabilities(ctx: HardContext, action: GameAction): number[] {
+  const { obs, opponents, pos, size } = ctx;
+  switch (action.type) {
+    case 'normalAttack':
+    case 'finisherAttack':
+    case 'goldenBlade':
+    case 'bow':
+      return opponents.map((opponent) => probabilityAt(obs, opponent.id, action.target));
+    case 'heavyStrike': {
+      const cells: Coord[] = [];
+      for (let dr = -1; dr <= 1; dr += 1) {
+        for (let dc = -1; dc <= 1; dc += 1) {
+          if (dr === 0 && dc === 0) continue;
+          const coord = { row: pos.row + dr, col: pos.col + dc };
+          if (inside(coord, size)) cells.push(coord);
+        }
+      }
+      return areaEffects(obs, opponents, cells).killed;
+    }
+    case 'spikes': {
+      const cells: Coord[] = [];
+      for (const direction of DIRECTIONS) {
+        for (const distance of [1, 2]) {
+          const coord = stepAlong(pos, direction, distance);
+          if (inside(coord, size)) cells.push(coord);
+        }
+      }
+      return areaEffects(obs, opponents, cells).killed;
+    }
+    case 'crush': {
+      const cells: Coord[] = [];
+      for (let distance = 1; distance <= 3; distance += 1) {
+        const coord = stepAlong(pos, action.direction, distance);
+        if (inside(coord, size)) cells.push(coord);
+      }
+      return areaEffects(obs, opponents, cells).killed;
+    }
+    case 'curse':
+      return opponents.map((opponent) =>
+        opponent.hp <= 0.5 ? probabilityAt(obs, opponent.id, action.target) : 0,
+      );
+    default:
+      return opponents.map(() => 0);
+  }
+}
+
+/** 从对手的可能位置集合中确定性地均匀取样（未知时覆盖整个棋盘的代表性格子）。 */
+function sampleBeliefCells(
+  obs: Observation,
+  playerId: string,
+  maxSamples: number,
+): Coord[] {
+  const belief = beliefOf(obs, playerId);
+  const cells = belief.candidates ?? allCells(obs.boardSize);
+  if (cells.length === 0) return [];
+  if (cells.length <= maxSamples) return cells;
+  const picked: Coord[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < maxSamples; i += 1) {
+    let index = Math.floor((i * cells.length) / maxSamples);
+    while (index < cells.length - 1 && seen.has(coordKey(cells[index]))) index += 1;
+    const cell = cells[index];
+    if (seen.has(coordKey(cell))) continue;
+    seen.add(coordKey(cell));
+    picked.push(cell);
+  }
+  return picked;
+}
+
+/**
+ * 若攻击者位于 from、目标位于 target，下一步直接击杀目标的概率估计。
+ * 含位置/技能形状判断；技能剩余次数未知时按保守系数折算（只依赖公开技能与可能位置）。
+ */
+function immediateKillChance(
+  obs: Observation,
+  skillId: SkillId | null,
+  from: Coord,
+  target: Coord,
+  inDuel: boolean,
+  targetHp: number,
+): number {
+  const size = obs.boardSize;
+  // 普通攻击覆盖自己所在格与上下左右相邻格。
+  if (sameCoord(from, target) || orthNeighbors(target, size).some((cell) => sameCoord(cell, from))) {
+    return 1;
+  }
+  if (inDuel || !skillId) return 0;
+  let chance = 0;
+  switch (skillId) {
+    case 'goldenBlade':
+      if (diagonalNeighbors(target, size).some((cell) => sameCoord(cell, from))) chance = 0.9;
+      break;
+    case 'heavyStrike': {
+      const chebyshev = Math.max(Math.abs(from.row - target.row), Math.abs(from.col - target.col));
+      if (chebyshev === 1 && !sameCoord(from, target)) chance = 0.85;
+      break;
+    }
+    case 'spikes': {
+      const distance = manhattan(from, target);
+      if ((from.row === target.row || from.col === target.col) && distance >= 1 && distance <= 2) {
+        chance = 0.9;
+      }
+      break;
+    }
+    case 'crush': {
+      const distance = manhattan(from, target);
+      if ((from.row === target.row || from.col === target.col) && distance >= 1 && distance <= 3) {
+        chance = 0.85;
+      }
+      break;
+    }
+    case 'bow':
+      chance = 0.35;
+      break;
+    case 'curse':
+      if (targetHp <= 0.5) chance = 0.45;
+      break;
+    default:
+      break;
+  }
+  return clamp01(chance);
+}
+
+/**
+ * 简单浅层搜索（深度 2~3）：
+ * 1. 先按当前启发式评估自己的候选行动；
+ * 2. 对每个候选，采样每个存活对手的可能位置，搜索其下一回合对我们最佳的直接击杀机会；
+ * 3. 同时估计我们下一回合对该对手的反击机会（先手收益）；
+ * 4. 把对手反击风险按「对手定位到我们的概率」加权扣除，作为最终评分。
+ */
+function simpleSearchAdjustment(ctx: HardContext, action: GameAction): number {
+  if (action.type === 'domain' || action.type === 'stun') return 0;
+  const { obs, opponents, inDuel } = ctx;
+  const ourPos = actionResultPosition(ctx, action);
+  const invincibleAfter = ctx.invincibleActive || action.type === 'invincible';
+  const killed = actionKilledProbabilities(ctx, action);
+  const exposure = exposureAfterAction(obs, action, ourPos);
+  const riskFactor = Math.min(1, exposure + 0.28);
+  const ourSkill: SkillId | null =
+    canUseOwnedSkill(obs, obs.self.skillId) ? obs.self.skillId : null;
+  const maxSamples = 8;
+
+  let survive = 1;
+  let followUp = 0;
+  for (let i = 0; i < opponents.length; i += 1) {
+    const opponent = opponents[i];
+    const aliveProb = 1 - clamp01(killed[i] ?? 0);
+    if (aliveProb <= 0.02) continue;
+    const samples = sampleBeliefCells(obs, opponent.id, maxSamples);
+    if (samples.length === 0) continue;
+    let opponentKill = 0;
+    let ourKill = 0;
+    for (const sample of samples) {
+      if (!invincibleAfter) {
+        opponentKill += immediateKillChance(
+          obs,
+          opponent.skillId,
+          sample,
+          ourPos,
+          inDuel,
+          obs.self.hp,
+        );
+      }
+      ourKill += immediateKillChance(obs, ourSkill, ourPos, sample, inDuel, opponent.hp);
+    }
+    opponentKill /= samples.length;
+    ourKill /= samples.length;
+    survive *= 1 - aliveProb * opponentKill;
+    followUp += aliveProb * ourKill;
+  }
+
+  const retaliation = 1 - survive;
+  const patience = Math.max(0.15, 1 - Math.max(0, obs.turnNumber - 36) * 0.012);
+  // 线性项按「对手定位到我们的概率」折算；二次项在对手几乎确定能击杀时显著加权，
+  // 避免为了一点靠近收益停在对手的必杀范围内（例如已知金刀/普通攻击的相邻格）。
+  const dangerPenalty =
+    retaliation * riskFactor * 4.0 + retaliation * retaliation * 5.0;
+  return -dangerPenalty * patience + followUp * 0.45;
+}
+
 /** 对手已经很可能贴在自己身边时，继续原地搜集信息的价值下降：先出手或拉开距离更重要。 */
 function hardCloseQuartersFactor(ctx: HardContext): number {
   if (ctx.inDuel) return 1;
@@ -1340,8 +1533,12 @@ function chooseHardMainAction(obs: Observation, rng: Rng): GameAction {
   }
   const scored: ScoredAction[] = [];
   for (const candidate of hardMainCandidates(obs, opponents, ctx)) {
-    const score = hardEffectsForAction(ctx, candidate.action, candidate.infoValue ?? 0);
-    if (Number.isFinite(score)) scored.push({ action: candidate.action, score });
+    const baseScore = hardEffectsForAction(ctx, candidate.action, candidate.infoValue ?? 0);
+    if (Number.isFinite(baseScore)) {
+      // 简单搜索：在启发式分数上叠加对手采样反击与我方下一回合机会的浅层搜索结果。
+      const score = baseScore + simpleSearchAdjustment(ctx, candidate.action);
+      scored.push({ action: candidate.action, score });
+    }
   }
   if (scored.length === 0) {
     return chooseMainAction(obs, rng);
@@ -1376,8 +1573,11 @@ function chooseHardDuelAction(obs: Observation, rng: Rng): GameAction {
 
   const scored: ScoredAction[] = [];
   for (const action of candidates) {
-    const score = hardEffectsForAction(ctx, action, 0);
-    if (Number.isFinite(score)) scored.push({ action, score });
+    const baseScore = hardEffectsForAction(ctx, action, 0);
+    if (Number.isFinite(baseScore)) {
+      const score = baseScore + simpleSearchAdjustment(ctx, action);
+      scored.push({ action, score });
+    }
   }
   if (scored.length === 0) return chooseDuelAction(obs, rng);
   return pickWithNoise(scored, rng, 0.05);

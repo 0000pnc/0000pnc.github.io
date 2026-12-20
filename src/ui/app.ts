@@ -14,6 +14,7 @@ import {
   parseCoord,
   getCurrentPicker,
   getCurrentPlayer,
+  isValidBoardSize,
 } from '../engine/state';
 import {
   EngineResult,
@@ -1087,10 +1088,13 @@ function handleInput(event: Event): void {
     const raw = el.value.trim();
     const parsed = raw === '' ? NaN : Number(raw);
     ui.setup.boardSize = parsed;
-    const valid =
-      Number.isInteger(parsed) && parsed >= MIN_BOARD_SIZE && parsed <= MAX_BOARD_SIZE;
+    const valid = isValidBoardSize(parsed);
     const preview = root.querySelector<HTMLElement>('[data-board-size-preview]');
-    if (preview) preview.textContent = valid ? `${parsed}×${parsed} 棋盘` : '?×? 棋盘';
+    if (preview) {
+      preview.textContent = valid
+        ? `${parsed}×${parsed} 棋盘`
+        : `仅支持 ${MIN_BOARD_SIZE}~${MAX_BOARD_SIZE} 的偶数`;
+    }
     clearSetupErrorDom();
     return;
   }

@@ -14,6 +14,16 @@ export const DUEL_SIZE = 2;
 /** 每位玩家一局最多可以进行的「搜区」次数。 */
 export const SEARCH_AREA_LIMIT = 5;
 
+/** 定制棋盘大小必须为 4~10 之间的偶数（4、6、8、10）。 */
+export function isValidBoardSize(size: number): boolean {
+  return (
+    Number.isInteger(size) &&
+    size >= MIN_BOARD_SIZE &&
+    size <= MAX_BOARD_SIZE &&
+    size % 2 === 0
+  );
+}
+
 export const ROW_NUMBERS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
 export const COL_LETTERS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l'] as const;
 

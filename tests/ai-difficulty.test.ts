@@ -255,6 +255,28 @@ describe('三档难度的决策特征', () => {
   });
 });
 
+describe('v1.4 · 困难 AI 的简单搜索', () => {
+  it('浅层搜索会避开对手下一回合可直接击杀的落点', () => {
+    const state = started([
+      { name: 'AI', skillId: 'flashlight', at: '3c', controller: 'ai', aiDifficulty: 'hard' },
+      { name: '乙', skillId: 'goldenBlade', at: '2b' },
+    ]);
+    // 通过公开信息得知对手确切位置（模拟公开揭示后的认知，不读取隐藏位置）。
+    const obs = buildObservation(state, 'p1');
+    obs.beliefs.p2 = { candidates: [c('2b')], exact: true };
+    // 2b 的对手下一步可击杀：3c（金刀斜角）、2c / 3b（普通攻击相邻）。
+    // 安全落点为 4c 或 3d（远离上述攻击范围）。
+    const danger = new Set(['3c', '2c', '3b']);
+    for (let seed = 1; seed <= 6; seed += 1) {
+      const action = chooseAction(obs, mulberry32(seed), 'hard');
+      expect(['le', 'walkTwo']).toContain(action.type);
+      if (action.type === 'le' || action.type === 'walkTwo') {
+        expect(danger.has(formatCoord(action.to))).toBe(false);
+      }
+    }
+  });
+});
+
 describe('三档难度自对弈与强度', () => {
   it('只通过观察决策：困难/普通/简单独立与混合对局均合法结束，死斗只使用基础操作', () => {
     const scenarios: Array<{ skills: SkillId[]; diffs: AiDifficulty[]; seeds: number[] }> = [

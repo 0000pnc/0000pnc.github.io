@@ -7822,3 +7822,910 @@ body::after {
     opacity: 0.45;
   }
 }
+
+/* ==========================================================================
+   v1.4 视觉动态化：雾气流光、呼吸灯、扫光按钮与动态棋盘
+   ========================================================================== */
+
+/* ---------- 全局：流动雾夜背景与星尘 ---------- */
+body {
+  background-size: 150% 150%, 150% 150%, 140% 140%, 100% 100%;
+  animation: ambientDrift 28s ease-in-out infinite alternate;
+}
+@keyframes ambientDrift {
+  0% {
+    background-position: 0% 0%, 100% 0%, 50% 100%, 0 0;
+  }
+  100% {
+    background-position: 14% 10%, 86% 12%, 44% 88%, 0 0;
+  }
+}
+body::before {
+  animation: starField 42s linear infinite;
+}
+@keyframes starField {
+  from {
+    background-position: 0 0, 0 0, 0 0, 0 0;
+  }
+  to {
+    background-position: 190px 190px, -260px 260px, 58px 58px, -58px 58px;
+  }
+}
+body::after {
+  animation: fogDrift 21s ease-in-out infinite alternate;
+}
+
+/* 顶部暖光扫过 */
+.topbar::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(95, 214, 196, 0.15) 18%,
+    rgba(242, 200, 121, 0.85) 48%,
+    rgba(95, 214, 196, 0.4) 72%,
+    transparent 100%
+  );
+  background-size: 220% 100%;
+  animation: topbarSweep 7.5s linear infinite;
+}
+@keyframes topbarSweep {
+  from {
+    background-position: 220% 0;
+  }
+  to {
+    background-position: -120% 0;
+  }
+}
+
+/* 品牌徽记与标题流光 */
+.brand-sigil {
+  animation: brandFloat 5.6s ease-in-out infinite;
+}
+@keyframes brandFloat {
+  0%,
+  100% {
+    transform: translateY(0) rotate(-1.5deg);
+    filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.5));
+  }
+  50% {
+    transform: translateY(-3px) rotate(1.5deg);
+    filter: drop-shadow(0 8px 22px rgba(242, 200, 121, 0.35));
+  }
+}
+.brand-name {
+  background-size: 220% 100%;
+  animation: textSheen 8s ease-in-out infinite;
+}
+@keyframes textSheen {
+  0%,
+  100% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+}
+.status-dot {
+  animation: statusPulse 1.8s ease-out infinite;
+}
+@keyframes statusPulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(95, 214, 196, 0.5), 0 0 12px rgba(95, 214, 196, 0.85);
+  }
+  70% {
+    box-shadow: 0 0 0 7px rgba(95, 214, 196, 0), 0 0 16px rgba(95, 214, 196, 0.95);
+  }
+}
+.version-pill--action .version-pill-dot {
+  animation: dotBlink 2.2s ease-in-out infinite;
+}
+@keyframes dotBlink {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.25);
+  }
+}
+
+/* ---------- 主视觉：漂浮标题与动态棋盘 ---------- */
+.hero-title-glyph {
+  animation: glyphFloat 5.2s ease-in-out infinite;
+}
+.hero-title-glyph--mid {
+  animation-delay: 0.35s;
+}
+.hero-title-glyph--accent {
+  animation-delay: 0.7s;
+}
+@keyframes glyphFloat {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+.hero-title-accent {
+  background-size: 220% 100%;
+  animation: accentSheen 7s ease-in-out infinite;
+}
+@keyframes accentSheen {
+  0%,
+  100% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+}
+.hero-visual {
+  animation: heroFloat 7s ease-in-out infinite;
+}
+@keyframes heroFloat {
+  0%,
+  100% {
+    transform: translateY(0);
+    box-shadow:
+      0 24px 56px -34px rgba(0, 0, 0, 0.85),
+      inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  }
+  50% {
+    transform: translateY(-5px);
+    box-shadow:
+      0 32px 66px -34px rgba(0, 0, 0, 0.9),
+      0 0 42px -24px rgba(95, 214, 196, 0.55),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+}
+.mv-cell {
+  animation: mvCellPulse 4.8s ease-in-out infinite;
+}
+.mv-cell:nth-child(3n) {
+  animation-delay: -1.4s;
+}
+.mv-cell:nth-child(4n + 1) {
+  animation-delay: -2.6s;
+}
+@keyframes mvCellPulse {
+  0%,
+  100% {
+    opacity: 0.78;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+.mv-cell--unknown {
+  animation: mvUnknown 3.2s ease-in-out infinite;
+  animation-delay: -0.8s;
+}
+@keyframes mvUnknown {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(183, 166, 255, 0);
+    filter: brightness(0.92);
+  }
+  50% {
+    box-shadow: 0 0 16px -4px rgba(183, 166, 255, 0.65);
+    filter: brightness(1.25);
+  }
+}
+.mv-cell--beam {
+  background-size: 220% 100%;
+  animation: mvBeam 3.8s ease-in-out infinite;
+}
+@keyframes mvBeam {
+  0%,
+  100% {
+    background-position: 0% 50%;
+    opacity: 0.7;
+  }
+  50% {
+    background-position: 100% 50%;
+    opacity: 1;
+  }
+}
+.mv-cell--self {
+  animation: mvSelf 2.8s ease-in-out infinite;
+}
+@keyframes mvSelf {
+  0%,
+  100% {
+    box-shadow: 0 0 20px -6px rgba(242, 200, 121, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 32px -4px rgba(242, 200, 121, 0.95);
+  }
+}
+.hero-chip,
+.hero-point {
+  transition:
+    transform 0.22s ease,
+    border-color 0.22s ease,
+    background 0.22s ease,
+    box-shadow 0.22s ease;
+}
+.hero-chip:hover {
+  transform: translateY(-2px);
+  border-color: rgba(242, 200, 121, 0.45);
+  box-shadow: 0 10px 20px -14px rgba(0, 0, 0, 0.9);
+}
+.hero-point:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 14px 28px -24px rgba(0, 0, 0, 0.9);
+}
+
+/* 问号按钮：光晕呼吸 */
+.rules-fab {
+  background-size: 180% 180%;
+  animation: fabGlow 4.2s ease-in-out infinite;
+}
+@keyframes fabGlow {
+  0%,
+  100% {
+    background-position: 0% 50%;
+    box-shadow:
+      0 16px 34px -18px rgba(0, 0, 0, 0.9),
+      0 0 0 5px rgba(158, 216, 207, 0.05),
+      inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  }
+  50% {
+    background-position: 100% 50%;
+    box-shadow:
+      0 18px 38px -16px rgba(0, 0, 0, 0.95),
+      0 0 0 7px rgba(242, 200, 121, 0.1),
+      0 0 30px -8px rgba(242, 200, 121, 0.55),
+      inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  }
+}
+
+/* ---------- 面板与卡片：呼吸微光 / 悬停浮起 ---------- */
+.setup-card,
+.pick-card,
+.turn-grid .panel,
+.reveal-hero,
+.result-hero,
+.rules-section,
+.skill-info-card,
+.release-card,
+.changelog-foot,
+.rules-foot {
+  animation: panelBreath 8s ease-in-out infinite;
+}
+.turn-grid .panel:nth-child(2n),
+.setup-card,
+.rules-section:nth-child(2n) {
+  animation-delay: -2.4s;
+}
+@keyframes panelBreath {
+  0%,
+  100% {
+    border-color: rgba(158, 216, 207, 0.14);
+  }
+  50% {
+    border-color: rgba(158, 216, 207, 0.28);
+  }
+}
+.setup-player,
+.player-row,
+.log-item,
+.release-card,
+.skill-info-card,
+.reveal-player {
+  transition:
+    transform 0.2s ease,
+    border-color 0.2s ease,
+    background 0.2s ease,
+    box-shadow 0.2s ease;
+}
+.setup-player:hover {
+  transform: translateX(3px);
+  border-color: rgba(242, 200, 121, 0.32);
+  box-shadow: 0 10px 24px -22px rgba(0, 0, 0, 0.9);
+}
+.player-row:hover {
+  transform: translateX(2px);
+  background: rgba(158, 216, 207, 0.08);
+}
+.log-item:hover {
+  transform: translateX(2px);
+  background: rgba(158, 216, 207, 0.08);
+}
+.log-item.is-latest {
+  animation: latestLog 2.8s ease-in-out infinite;
+}
+@keyframes latestLog {
+  0%,
+  100% {
+    background: rgba(242, 200, 121, 0.06);
+    box-shadow: inset 2px 0 0 rgba(242, 200, 121, 0.5);
+  }
+  50% {
+    background: rgba(242, 200, 121, 0.14);
+    box-shadow: inset 2px 0 0 rgba(242, 200, 121, 0.95);
+  }
+}
+.reveal-player:hover,
+.release-card:hover {
+  transform: translateY(-2px);
+}
+
+/* 进度条 / 状态徽章 / 提示条 */
+.badge-live {
+  animation: badgePulse 2.2s ease-in-out infinite;
+}
+@keyframes badgePulse {
+  0%,
+  100% {
+    box-shadow: 0 0 18px -5px rgba(95, 214, 196, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 26px 0 rgba(95, 214, 196, 0.95);
+  }
+}
+.skill-banner {
+  background-size: 160% 160%;
+  animation: bannerShift 9s ease-in-out infinite alternate;
+}
+@keyframes bannerShift {
+  from {
+    background-position: 0% 50%;
+  }
+  to {
+    background-position: 100% 50%;
+  }
+}
+.mode-notice {
+  animation: noticeDrop 0.32s cubic-bezier(0.22, 1, 0.36, 1) both, noticeGlow 3s ease-in-out infinite;
+}
+@keyframes noticeGlow {
+  0%,
+  100% {
+    box-shadow: 0 20px 48px -18px rgba(0, 0, 0, 0.92), 0 0 0 1px rgba(158, 216, 207, 0.08);
+  }
+  50% {
+    box-shadow: 0 20px 52px -16px rgba(0, 0, 0, 0.95), 0 0 28px -6px rgba(95, 214, 196, 0.5);
+  }
+}
+
+/* ---------- 按钮：渐变流光 + 扫光 ---------- */
+.btn {
+  position: relative;
+  overflow: hidden;
+}
+.btn::after {
+  content: "";
+  position: absolute;
+  top: -10%;
+  bottom: -10%;
+  left: -75%;
+  width: 46%;
+  pointer-events: none;
+  background: linear-gradient(
+    100deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.28) 45%,
+    rgba(255, 255, 255, 0.08) 60%,
+    transparent 100%
+  );
+  transform: skewX(-18deg);
+  animation: btnSweep 5.8s ease-in-out infinite;
+}
+.btn:nth-child(2n)::after {
+  animation-delay: -1.8s;
+}
+.btn:nth-child(3n)::after {
+  animation-delay: -3.1s;
+}
+@keyframes btnSweep {
+  0%,
+  62% {
+    left: -75%;
+    opacity: 0;
+  }
+  66% {
+    opacity: 1;
+  }
+  100% {
+    left: 135%;
+    opacity: 0;
+  }
+}
+.btn-primary {
+  background-size: 200% 100%;
+  animation: btnGradient 5.4s ease-in-out infinite;
+}
+@keyframes btnGradient {
+  0%,
+  100% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+}
+.btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+.btn:active:not(:disabled) {
+  transform: translateY(0);
+}
+.op-btn {
+  transition:
+    transform 0.2s ease,
+    background 0.2s ease,
+    border-color 0.2s ease,
+    box-shadow 0.2s ease;
+}
+.op-btn:hover:not(:disabled) {
+  transform: translateX(3px);
+}
+.op-btn:hover:not(:disabled) .op-icon {
+  transform: scale(1.08) rotate(-3deg);
+}
+.op-icon {
+  transition:
+    transform 0.22s ease,
+    background 0.22s ease,
+    color 0.22s ease;
+}
+.op-btn.is-selected {
+  animation: opSelected 2.6s ease-in-out infinite;
+}
+@keyframes opSelected {
+  0%,
+  100% {
+    box-shadow:
+      inset 3px 0 0 var(--gold),
+      0 8px 22px -16px rgba(242, 200, 121, 0.6);
+  }
+  50% {
+    box-shadow:
+      inset 3px 0 0 var(--gold),
+      0 0 24px -8px rgba(242, 200, 121, 0.85);
+  }
+}
+.line-btn,
+.direction-btn,
+.target-chip,
+.seg-btn {
+  transition:
+    transform 0.16s ease,
+    background 0.16s ease,
+    border-color 0.16s ease,
+    box-shadow 0.16s ease,
+    color 0.16s ease;
+}
+.line-btn:hover,
+.direction-btn:hover,
+.target-chip:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+.line-btn.is-selected,
+.direction-btn.is-selected,
+.target-chip.is-selected {
+  animation: chipGlow 2.4s ease-in-out infinite;
+}
+@keyframes chipGlow {
+  0%,
+  100% {
+    box-shadow: inset 2px 0 0 var(--gold), 0 0 0 0 rgba(242, 200, 121, 0);
+  }
+  50% {
+    box-shadow: inset 2px 0 0 var(--gold), 0 0 18px -4px rgba(242, 200, 121, 0.7);
+  }
+}
+.action-placeholder .placeholder-glyph {
+  animation: placeholderFloat 3.8s ease-in-out infinite;
+}
+@keyframes placeholderFloat {
+  0%,
+  100% {
+    transform: translateY(0);
+    box-shadow: 0 0 0 0 rgba(242, 200, 121, 0);
+  }
+  50% {
+    transform: translateY(-3px);
+    box-shadow: 0 0 22px -6px rgba(242, 200, 121, 0.6);
+  }
+}
+.action-detail {
+  animation: detailIn 0.2s ease both, detailGlow 3.4s ease-in-out infinite;
+}
+@keyframes detailGlow {
+  0%,
+  100% {
+    border-color: rgba(242, 200, 121, 0.28);
+  }
+  50% {
+    border-color: rgba(242, 200, 121, 0.58);
+  }
+}
+
+/* ---------- 棋盘：雾面流动、格内微光、棋子呼吸 ---------- */
+.board-panel {
+  background-size: 170% 170%, 150% 150%, 100% 100%;
+  animation: boardMist 16s ease-in-out infinite alternate;
+}
+@keyframes boardMist {
+  from {
+    background-position: 0% 0%, 100% 100%, 0 0;
+  }
+  to {
+    background-position: 100% 40%, 0% 60%, 0 0;
+  }
+}
+.cell::before {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  z-index: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(circle at 32% 26%, rgba(158, 216, 207, 0.16), transparent 58%);
+  opacity: 0.25;
+  animation: cellMist 6.5s ease-in-out infinite;
+}
+.cell:nth-child(3n)::before {
+  animation-delay: -2.1s;
+  animation-duration: 7.6s;
+}
+.cell:nth-child(4n + 1)::before {
+  animation-delay: -4.2s;
+  animation-duration: 8.4s;
+}
+@keyframes cellMist {
+  0%,
+  100% {
+    opacity: 0.18;
+    transform: scale(0.94);
+  }
+  50% {
+    opacity: 0.5;
+    transform: scale(1.02);
+  }
+}
+.cell-coord {
+  z-index: 1;
+}
+.board-caption {
+  animation: captionGlow 5s ease-in-out infinite;
+}
+@keyframes captionGlow {
+  0%,
+  100% {
+    color: var(--text-soft);
+  }
+  50% {
+    color: #d9f2ec;
+  }
+}
+.turn-page .token,
+.pick-page .token,
+.handoff-card .token,
+.ai-card .token,
+.result-title .token,
+.reveal-hero .token,
+.reveal-player .token {
+  animation: tokenBreath 3.6s ease-in-out infinite;
+}
+.turn-page .token--self,
+.handoff-card .token,
+.ai-card .token,
+.result-title .token {
+  animation: tokenBreath 3.2s ease-in-out infinite, selfHalo 2.6s ease-in-out infinite;
+}
+@keyframes tokenBreath {
+  0%,
+  100% {
+    filter: brightness(1) saturate(1);
+  }
+  50% {
+    filter: brightness(1.14) saturate(1.12);
+  }
+}
+@keyframes selfHalo {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 2px rgba(4, 16, 19, 0.94),
+      0 0 0 4px var(--pc),
+      0 12px 28px -6px var(--pc-glow);
+  }
+  50% {
+    box-shadow:
+      0 0 0 2px rgba(4, 16, 19, 0.94),
+      0 0 0 4px var(--pc),
+      0 0 42px 2px var(--pc-glow);
+  }
+}
+.turn-page .token--fallen,
+.pick-page .token--fallen {
+  animation: none !important;
+}
+.my-card .token,
+.players-card .token {
+  transition: transform 0.2s ease;
+}
+.player-row:hover .token {
+  transform: scale(1.08);
+}
+.pick-selected.has-value .pick-selected-coord {
+  animation: coordPulse 2.2s ease-in-out infinite;
+}
+@keyframes coordPulse {
+  0%,
+  100% {
+    text-shadow: 0 0 24px color-mix(in srgb, var(--pc, var(--gold)) 42%, transparent);
+  }
+  50% {
+    text-shadow: 0 0 34px color-mix(in srgb, var(--pc, var(--gold)) 82%, transparent);
+  }
+}
+
+/* ---------- 交接 / AI / 结算 / 雾散 ---------- */
+.handoff-card,
+.ai-card {
+  animation: floatIn 0.35s ease both, cardGlow 6s ease-in-out infinite;
+}
+@keyframes cardGlow {
+  0%,
+  100% {
+    border-color: rgba(158, 216, 207, 0.14);
+  }
+  50% {
+    border-color: rgba(242, 200, 121, 0.38);
+  }
+}
+.ai-avatar::before,
+.ai-avatar::after {
+  animation: aiRing 3s ease-out infinite;
+}
+.ai-avatar::after {
+  animation-delay: 1.2s;
+}
+@keyframes aiRing {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.7;
+  }
+  75%,
+  100% {
+    transform: scale(1.22);
+    opacity: 0;
+  }
+}
+.result-title .result-icon,
+.reveal-hero .result-icon {
+  animation: crownPulse 3s ease-in-out infinite;
+}
+@keyframes crownPulse {
+  0%,
+  100% {
+    box-shadow: 0 0 30px -14px var(--pc-glow, rgba(245, 185, 66, 0.5));
+    transform: translateY(0) rotate(-2deg);
+  }
+  50% {
+    box-shadow: 0 0 46px -8px var(--pc-glow, rgba(245, 185, 66, 0.8));
+    transform: translateY(-2px) rotate(2deg);
+  }
+}
+.reveal-board-panel .cell--referee,
+.result-page .cell {
+  animation: finalCellReveal 0.55s ease both;
+}
+.reveal-board-panel .cell:nth-child(3n) {
+  animation-delay: 0.06s;
+}
+.reveal-board-panel .cell:nth-child(4n + 1) {
+  animation-delay: 0.12s;
+}
+@keyframes finalCellReveal {
+  from {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* ---------- 弹窗 / 规则手札 / 版本日志 / 回放 ---------- */
+.modal {
+  animation: modalIn 0.22s ease both, modalBorderGlow 6s ease-in-out 0.22s infinite;
+}
+@keyframes modalBorderGlow {
+  0%,
+  100% {
+    border-color: rgba(158, 216, 207, 0.18);
+  }
+  50% {
+    border-color: rgba(242, 200, 121, 0.36);
+  }
+}
+.rules-modal,
+.changelog-modal,
+.replay-modal {
+  box-shadow:
+    0 50px 120px -36px rgba(0, 0, 0, 0.95),
+    0 0 60px -32px rgba(158, 216, 207, 0.25),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  animation: modalIn 0.22s ease both, modalAura 8s ease-in-out 0.22s infinite;
+}
+@keyframes modalAura {
+  0%,
+  100% {
+    box-shadow:
+      0 50px 120px -36px rgba(0, 0, 0, 0.95),
+      0 0 60px -32px rgba(158, 216, 207, 0.22),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+  50% {
+    box-shadow:
+      0 50px 120px -36px rgba(0, 0, 0, 0.95),
+      0 0 76px -26px rgba(242, 200, 121, 0.32),
+      inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  }
+}
+.rules-skill-item > .rules-skill .rules-skill-glyph {
+  transition: transform 0.22s ease, box-shadow 0.22s ease;
+}
+.rules-skill-item > .rules-skill:hover .rules-skill-glyph,
+.rules-skill-item > .rules-skill:focus-visible .rules-skill-glyph {
+  transform: scale(1.12) rotate(-4deg);
+  box-shadow: 0 0 18px -4px var(--skill-accent, var(--gold));
+}
+.release-card {
+  transition: transform 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+}
+.release-card:hover {
+  border-color: rgba(242, 200, 121, 0.32);
+  box-shadow: 0 24px 50px -32px rgba(0, 0, 0, 0.9);
+}
+.release--current .release-card {
+  animation: currentReleaseGlow 5s ease-in-out infinite;
+}
+@keyframes currentReleaseGlow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(242, 200, 121, 0);
+  }
+  50% {
+    box-shadow: 0 0 34px -14px rgba(242, 200, 121, 0.42);
+  }
+}
+.replay-step {
+  transition: transform 0.16s ease, background 0.16s ease, border-color 0.16s ease;
+}
+.replay-step:hover {
+  transform: translateX(3px);
+}
+.replay-step.is-current {
+  animation: replayCurrent 2.6s ease-in-out infinite;
+}
+@keyframes replayCurrent {
+  0%,
+  100% {
+    box-shadow: inset 2px 0 0 var(--gold);
+  }
+  50% {
+    box-shadow: inset 2px 0 0 var(--gold), 0 0 20px -8px rgba(242, 200, 121, 0.6);
+  }
+}
+.replay-progress-bar i {
+  background-size: 220% 100%;
+  animation: progressFlow 2.8s linear infinite;
+}
+@keyframes progressFlow {
+  from {
+    background-position: 0% 50%;
+  }
+  to {
+    background-position: 200% 50%;
+  }
+}
+.replay-step-card {
+  animation: detailIn 0.2s ease both;
+}
+
+/* 选位 / 回合页标题轻微呼吸光 */
+.turn-heading h1 {
+  animation: titleGlow 6s ease-in-out infinite;
+}
+@keyframes titleGlow {
+  0%,
+  100% {
+    text-shadow: 0 0 0 rgba(242, 200, 121, 0);
+  }
+  50% {
+    text-shadow: 0 0 28px rgba(242, 200, 121, 0.22);
+  }
+}
+
+@media (max-width: 720px) {
+  .mode-notice {
+    animation: noticeRise 0.32s cubic-bezier(0.22, 1, 0.36, 1) both, noticeGlow 3s ease-in-out infinite;
+  }
+}
+
+/* ---------- 减少动态效果：关闭新增持续动画 ---------- */
+@media (prefers-reduced-motion: reduce) {
+  body,
+  body::before,
+  body::after,
+  .topbar::after,
+  .brand-sigil,
+  .brand-name,
+  .status-dot,
+  .version-pill--action .version-pill-dot,
+  .hero-title-glyph,
+  .hero-title-accent,
+  .hero-visual,
+  .mv-cell,
+  .mv-cell--unknown,
+  .mv-cell--beam,
+  .mv-cell--self,
+  .rules-fab,
+  .setup-card,
+  .pick-card,
+  .turn-grid .panel,
+  .reveal-hero,
+  .result-hero,
+  .rules-section,
+  .skill-info-card,
+  .release-card,
+  .log-item.is-latest,
+  .badge-live,
+  .skill-banner,
+  .mode-notice,
+  .btn::after,
+  .btn-primary,
+  .op-btn.is-selected,
+  .line-btn.is-selected,
+  .direction-btn.is-selected,
+  .target-chip.is-selected,
+  .action-placeholder .placeholder-glyph,
+  .action-detail,
+  .board-panel,
+  .cell::before,
+  .board-caption,
+  .turn-page .token,
+  .pick-page .token,
+  .handoff-card .token,
+  .ai-card .token,
+  .result-title .token,
+  .reveal-hero .token,
+  .reveal-player .token,
+  .handoff-card,
+  .ai-card,
+  .ai-avatar::before,
+  .ai-avatar::after,
+  .result-title .result-icon,
+  .reveal-hero .result-icon,
+  .reveal-board-panel .cell--referee,
+  .result-page .cell,
+  .modal,
+  .rules-modal,
+  .changelog-modal,
+  .replay-modal,
+  .release--current .release-card,
+  .replay-step.is-current,
+  .replay-progress-bar i,
+  .turn-heading h1 {
+    animation: none !important;
+  }
+}

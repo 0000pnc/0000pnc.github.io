@@ -52,6 +52,7 @@ import {
   getPlayer,
   getTurnOrderedPlayers,
   isInsideBoard,
+  isValidBoardSize,
   quadrantOf,
   requirePlayer,
   setActivePosition,
@@ -141,12 +142,8 @@ export function validateGameConfig(config: GameConfig): string | null {
     return '玩家人数必须为 2~6 人。';
   }
   if (config.boardSize !== undefined) {
-    if (
-      !Number.isInteger(config.boardSize) ||
-      config.boardSize < MIN_BOARD_SIZE ||
-      config.boardSize > MAX_BOARD_SIZE
-    ) {
-      return `棋盘大小必须为 ${MIN_BOARD_SIZE}~${MAX_BOARD_SIZE} 的整数。`;
+    if (!isValidBoardSize(config.boardSize)) {
+      return `棋盘大小必须为 ${MIN_BOARD_SIZE}~${MAX_BOARD_SIZE} 之间的偶数（${MIN_BOARD_SIZE}/${MIN_BOARD_SIZE + 2}/${MIN_BOARD_SIZE + 4}/${MAX_BOARD_SIZE}）。`;
     }
   }
   const seenNames = new Set<string>();

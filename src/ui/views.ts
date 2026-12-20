@@ -30,6 +30,7 @@ import {
   getPlayer,
   getPlayerIndex,
   getTurnOrderedPlayers,
+  isValidBoardSize,
 } from '../engine/state';
 import { canUseFootStrengthTwo, getMoveDestinations } from '../engine/moveRules';
 import {
@@ -366,10 +367,7 @@ export function renderSetupView(ui: UiState): string {
   const { count, entries } = ui.setup;
   const difficulty = ui.setup.difficulty;
   const boardSize = ui.setup.boardSize;
-  const previewSize =
-    Number.isInteger(boardSize) && boardSize >= MIN_BOARD_SIZE && boardSize <= MAX_BOARD_SIZE
-      ? boardSize
-      : null;
+  const previewSize = isValidBoardSize(boardSize) ? boardSize : null;
   const boardSizeInputValue = Number.isFinite(boardSize) ? String(boardSize) : '';
   const boardSizeText = previewSize ? `${previewSize}×${previewSize}` : '?×?';
   const availableSkills = SKILL_ORDER.filter(
@@ -508,7 +506,7 @@ export function renderSetupView(ui: UiState): string {
           <div class="field-block board-size-block">
             <div class="field-label-row">
               <label class="field-label" for="setup-board-size">棋盘大小</label>
-              <small class="field-hint">${MIN_BOARD_SIZE} ~ ${MAX_BOARD_SIZE} 格 · 默认 ${BOARD_SIZE}×${BOARD_SIZE}</small>
+              <small class="field-hint">${MIN_BOARD_SIZE} ~ ${MAX_BOARD_SIZE} 的偶数 · 默认 ${BOARD_SIZE}×${BOARD_SIZE}</small>
             </div>
             <div class="board-size-row">
               <input
@@ -517,7 +515,7 @@ export function renderSetupView(ui: UiState): string {
                 type="number"
                 min="${MIN_BOARD_SIZE}"
                 max="${MAX_BOARD_SIZE}"
-                step="1"
+                step="2"
                 inputmode="numeric"
                 autocomplete="off"
                 value="${boardSizeInputValue}"
@@ -528,7 +526,7 @@ export function renderSetupView(ui: UiState): string {
               <span class="board-size-x" aria-hidden="true">×</span>
               <span class="board-size-preview" id="board-size-preview" data-board-size-preview>${boardSizeText} 棋盘</span>
             </div>
-            <p class="field-hint board-size-note">主棋盘按 N×N 生成；死斗地图固定 2×2。</p>
+            <p class="field-hint board-size-note">仅支持偶数（${MIN_BOARD_SIZE}/${MIN_BOARD_SIZE + 2}/${MIN_BOARD_SIZE + 4}/${MAX_BOARD_SIZE}）；主棋盘按 N×N 生成，死斗地图固定 2×2。</p>
           </div>
 
           <div class="field-block ai-difficulty-block">
@@ -560,7 +558,7 @@ export function renderSetupView(ui: UiState): string {
           <div class="setup-foot">
             <p class="setup-note">
               ${icon('info')}
-              <span>技能选择公开；初始位置按随机顺序秘密选择，可以重叠。选位顺序即行动顺序；「眩晕」仅双人局可选；棋盘大小 ${MIN_BOARD_SIZE}~${MAX_BOARD_SIZE} 可调，默认 ${BOARD_SIZE}×${BOARD_SIZE}。</span>
+              <span>技能选择公开；初始位置按随机顺序秘密选择，可以重叠。选位顺序即行动顺序；「眩晕」仅双人局可选；棋盘大小可调（${MIN_BOARD_SIZE}~${MAX_BOARD_SIZE} 的偶数，默认 ${BOARD_SIZE}×${BOARD_SIZE}）。</span>
             </p>
             <p class="setup-note setup-note--ai">
               ${icon('users')}
@@ -2281,7 +2279,7 @@ export function renderRulesModal(skillId?: SkillId | null): string {
           <div class="rules-head-main">
             <span class="eyebrow">${icon('sparkles')} 雾中手札 · 规则速览</span>
             <h2 id="rules-title">《雾里棋》怎么玩</h2>
-            <p class="rules-lead">在 N×N（默认 6×6，可在主界面定制）的雾中棋盘上，只有你知道自己在哪里。试探、推断、出手——活到最后的人获胜。</p>
+            <p class="rules-lead">在 N×N（默认 6×6，可在主界面定制，仅支持 4~10 的偶数）的雾中棋盘上，只有你知道自己在哪里。试探、推断、出手——活到最后的人获胜。</p>
           </div>
           <button
             type="button"
