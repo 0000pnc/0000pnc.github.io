@@ -38,6 +38,7 @@ import {
   renderPickView,
   renderRefereeModal,
   renderResultView,
+  renderRulesModal,
   renderSetupView,
   renderTopbar,
   renderTurnView,
@@ -97,6 +98,7 @@ function createInitialUiState(): UiState {
     finisherTarget: null,
     error: null,
     refereeOpen: false,
+    rulesOpen: false,
   };
 }
 
@@ -188,6 +190,7 @@ function gotoHumanStep(playerId: string, purpose: HandoffPurpose, fromAi: boolea
 
 function startNewGame(config: GameConfig): void {
   clearAiPending();
+  ui.rulesOpen = false;
   lastConfig = {
     players: config.players.map((player) => ({ ...player })),
   };
@@ -429,6 +432,14 @@ function focusRefereeClose(): void {
   root.querySelector<HTMLElement>('[data-focus-key="referee-close"]')?.focus();
 }
 
+function focusRulesClose(): void {
+  root.querySelector<HTMLElement>('[data-focus-key="rules-close"]')?.focus();
+}
+
+function focusRulesTrigger(): void {
+  root.querySelector<HTMLElement>('[data-focus-key="open-rules"]')?.focus();
+}
+
 function clearSetupErrorDom(): void {
   if (!ui.error) return;
   ui.error = null;
@@ -447,6 +458,16 @@ function handleClick(event: MouseEvent): void {
     if (targetEl === actionEl) {
       ui.refereeOpen = false;
       render();
+    }
+    return;
+  }
+
+  // 点击遮罩空白处关闭规则介绍；点击手札内容不关闭。
+  if (action === 'rules-backdrop') {
+    if (targetEl === actionEl) {
+      ui.rulesOpen = false;
+      render();
+      focusRulesTrigger();
     }
     return;
   }
@@ -676,6 +697,23 @@ function handleClick(event: MouseEvent): void {
       return;
     }
 
+    case 'open-rules': {
+      if (game || ui.rulesOpen) return;
+      ui.error = null;
+      ui.rulesOpen = true;
+      render();
+      focusRulesClose();
+      return;
+    }
+
+    case 'close-rules': {
+      if (!ui.rulesOpen) return;
+      ui.rulesOpen = false;
+      render();
+      focusRulesTrigger();
+      return;
+    }
+
     case 'open-referee': {
       if (!game) return;
       ui.refereeOpen = true;
@@ -701,6 +739,7 @@ function handleClick(event: MouseEvent): void {
       game = null;
       lastConfig = null;
       ui.refereeOpen = false;
+      ui.rulesOpen = false;
       ui.handoff = null;
       ui.pickCoord = null;
       ui.screen = 'setup';
@@ -764,17 +803,20 @@ function handleChange(event: Event): void {
 }
 
 function handleKeydown(event: KeyboardEvent): void {
-  if (!ui.refereeOpen) return;
+  if (!ui.refereeOpen && !ui.rulesOpen) return;
 
   if (event.key === 'Escape') {
+    const wasRules = ui.rulesOpen && !ui.refereeOpen;
     ui.refereeOpen = false;
+    ui.rulesOpen = false;
     render();
+    if (wasRules) focusRulesTrigger();
     return;
   }
 
-  // 简单的焦点陷阱：Tab 键只在弹窗内循环。
+  // 简单的焦点陷阱：Tab 键只在当前打开的弹窗内循环。
   if (event.key === 'Tab') {
-    const modal = root.querySelector<HTMLElement>('.referee-modal');
+    const modal = root.querySelector<HTMLElement>('.referee-modal, .rules-modal');
     if (!modal) return;
     const focusables = Array.from(
       modal.querySelectorAll<HTMLElement>(
@@ -847,6 +889,7 @@ function renderAppShell(): string {
   }
 
   const modal = game && ui.refereeOpen ? renderRefereeModal(game, ui) : '';
+  const rulesModal = ui.rulesOpen ? renderRulesModal() : '';
   const notice =
     ui.screen === 'pick' || ui.screen === 'turn' ? renderNotice(ui) : '';
   return `
@@ -855,6 +898,7 @@ function renderAppShell(): string {
       <main class="main">${body}</main>
     </div>
     ${notice}
+    ${rulesModal}
     ${modal}
   `;
 }

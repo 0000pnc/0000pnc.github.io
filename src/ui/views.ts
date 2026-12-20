@@ -320,32 +320,30 @@ export function renderSetupView(ui: UiState): string {
     })
     .join('');
 
-  const skillCards = SKILL_ORDER.map((skillId) => {
-    const skill = SKILLS[skillId];
-    return `
-      <article class="skill-card" data-skill="${skillId}">
-        <div class="skill-card-head">
-          <span class="skill-glyph">${icon(SKILL_ICONS[skillId])}</span>
-          <div>
-            <h3>${skill.name}</h3>
-            <span class="skill-tag">${skill.tagline}</span>
-          </div>
-        </div>
-        <p>${escapeHtml(skill.description)}</p>
-      </article>
-    `;
-  }).join('');
-
   return `
     <div class="page setup-page">
       <div class="setup-top">
         <section class="hero">
           <div class="eyebrow">${icon('sparkles')} 2–6 人 · 本地热座 · 雾中藏子</div>
-          <h1 class="hero-title">
-            <span class="hero-title-glyph hero-title-glyph--mist">雾</span>
-            <span class="hero-title-glyph hero-title-glyph--mid">里</span>
-            <span class="hero-title-glyph hero-title-accent">棋</span>
-          </h1>
+          <div class="hero-title-row">
+            <h1 class="hero-title">
+              <span class="hero-title-glyph hero-title-glyph--mist">雾</span>
+              <span class="hero-title-glyph hero-title-glyph--mid">里</span>
+              <span class="hero-title-glyph hero-title-accent">棋</span>
+            </h1>
+            <button
+              type="button"
+              class="rules-fab"
+              data-action="open-rules"
+              data-focus-key="open-rules"
+              aria-label="查看规则介绍"
+              aria-haspopup="dialog"
+              title="规则介绍"
+            >
+              <span class="rules-fab-ring" aria-hidden="true"></span>
+              <span class="rules-fab-mark" aria-hidden="true">?</span>
+            </button>
+          </div>
           <p class="hero-lead">雾里看不见对手，也别让对手看见你。</p>
           <p class="hero-desc">
             在 6×6 的雾中棋盘上秘密选位、试探、出手。机器裁判替你守住每一格秘密，
@@ -419,18 +417,6 @@ export function renderSetupView(ui: UiState): string {
           </div>
         </section>
       </div>
-
-      <section class="skill-guide" aria-labelledby="skill-guide-title">
-        <div class="section-heading">
-          <span class="eyebrow">技能图鉴</span>
-          <h2 id="skill-guide-title">可选技能（15 种）</h2>
-          <p>每位玩家开局选择一个技能（可重复）。主动技能消耗一个回合；被动与触发技能在满足条件时自动生效。死斗中所有技能、搜区与查行列不可用（只能使用 了 / 走 2 步 / 普通攻击），已生效的无敌仍可挡伤害。</p>
-        </div>
-        <div class="skill-grid">${skillCards}</div>
-        <p class="guide-footnote">
-          ${icon('info')} 完整规则见 <code>rules-v1.0.md</code>。「眩晕」仅在 2 人局出现；选择「领域」会把 3×3 内的存活玩家拉入 2×2 死斗。AI 对手仅使用公开信息与自己的私密信息进行决策。
-        </p>
-      </section>
     </div>
   `;
 }
@@ -1937,6 +1923,188 @@ function renderRefereeLogs(game: GameState): string {
         })
         .join('')}
     </ol>
+  `;
+}
+
+// ---------------------------------------------------------------------------
+// 规则介绍（雾中手札）——设置页大标题右上方的「?」
+// ---------------------------------------------------------------------------
+
+const RULES_OPS: Array<{ index: string; name: string; text: string }> = [
+  { index: '1', name: '了', text: '上下左右走 1 格，不公开位置；最多连续使用 2 个自己的回合。' },
+  { index: '2', name: '走 2 步', text: '恰好 2 步、可拐弯；公开出发位置，不公开落点。' },
+  { index: '3', name: '搜区', text: '让一名其他存活玩家公开所在 3×3 分区；隐秘玩家不可指定，死斗中不可用。' },
+  { index: '4', name: '普通攻击', text: '攻击自己所在格或上下左右相邻格；公开目标与结果，攻击自己所在空格会自杀。' },
+  {
+    index: '5',
+    name: '查行列',
+    text: '询问目标所在行或列；问行时你公开自己所在列，问列时你同时公开自己所在行；隐秘玩家不可指定，死斗中不可用。',
+  },
+];
+
+const RULES_SKILLS: Array<{ id: SkillId; uses: string; text: string }> = [
+  { id: 'flashlight', uses: '无限制', text: '公开一行或一列上所有存活玩家的位置（包括自己）；隐秘无法免疫。' },
+  { id: 'heavyStrike', uses: '1 次', text: '攻击周围一圈 8 格（不含自己格），并公开自己的位置；无敌可挡。' },
+  { id: 'goldenBlade', uses: '6 次', text: '攻击斜对角相邻 1 格；公开日志只显示攻击目标与结果，不出现技能名。' },
+  { id: 'bow', uses: '1 次', text: '攻击场上任意一格；射击自己所在格按普通攻击规则结算。' },
+  { id: 'curse', uses: '4 次', text: '目标格内其他存活玩家各扣 0.5；若目标是自己所在格且没有别人，则自己扣 0.5。' },
+  { id: 'footStrength', uses: '被动', text: '使用「了」时可选择走 1 格或 2 格（不能连续两回合走 2 格），仍计入连续「了」。' },
+  { id: 'sprint', uses: '2 次', text: '移动到曼哈顿距离 ≤6 的任意格子；不公开出发位置与落点，并清空连续「了」计数。' },
+  { id: 'stun', uses: '2 次 · 仅双人', text: '对方接下来 2 个回合被跳过，你立即获得 2 个额外行动回合。' },
+  { id: 'spikes', uses: '1 次', text: '同时攻击上下左右距离 1、2 的十字 8 格，并公开自己的位置。' },
+  { id: 'crush', uses: '2 次', text: '选择上下左右一个方向，攻击该方向距离 1~3 的格子，并公开被攻击的格子。' },
+  { id: 'finisher', uses: '4 次 · 触发', text: '普通攻击未命中任何其他玩家时，可立即追加一次普通攻击；不可连锁、不占额外回合。' },
+  { id: 'invincible', uses: '1 次', text: '使用当回合立即免疫伤害，并连续 5 个自己的回合免疫伤害。' },
+  { id: 'domain', uses: '无限制', text: '以自己为中心的 3×3 内所有存活玩家进入 2×2 死斗，自己先手；只有自己时自己扣 0.5。' },
+  { id: 'returnSpear', uses: '被动', text: '使用「走 2 步」时同时攻击出发点上的其他玩家，不会伤害自己。' },
+  { id: 'stealth', uses: '被动', text: '不能被「搜区」与「查行列」指定为目标；不免疫「手电」；死斗中失效。' },
+];
+
+export function renderRulesModal(): string {
+  const opsHtml = RULES_OPS.map(
+    (op) => `
+      <li class="rules-op">
+        <span class="rules-op-num" aria-hidden="true">${op.index}</span>
+        <div>
+          <b>${op.name}</b>
+          <p>${op.text}</p>
+        </div>
+      </li>`,
+  ).join('');
+
+  const skillsHtml = RULES_SKILLS.map(
+    (skill) => `
+      <li class="rules-skill" data-skill="${skill.id}">
+        <span class="rules-skill-glyph" aria-hidden="true">${icon(SKILL_ICONS[skill.id])}</span>
+        <div class="rules-skill-text">
+          <b>${SKILLS[skill.id].name}<em>${skill.uses}</em></b>
+          <p>${skill.text}</p>
+        </div>
+      </li>`,
+  ).join('');
+
+  return `
+    <div class="modal-backdrop rules-backdrop" data-action="rules-backdrop">
+      <div class="modal rules-modal" role="dialog" aria-modal="true" aria-labelledby="rules-title">
+        <header class="rules-head">
+          <div class="rules-head-main">
+            <span class="eyebrow">${icon('sparkles')} 雾中手札 · 规则速览</span>
+            <h2 id="rules-title">《雾里棋》怎么玩</h2>
+            <p class="rules-lead">在 6×6 的雾中棋盘上，只有你知道自己在哪里。试探、推断、出手——活到最后的人获胜。</p>
+          </div>
+          <button
+            type="button"
+            class="icon-btn rules-close"
+            data-action="close-rules"
+            data-focus-key="rules-close"
+            aria-label="关闭规则介绍"
+            title="关闭（Esc）"
+          >${icon('close')}</button>
+        </header>
+
+        <div class="rules-body">
+          <div class="rules-flow" aria-label="游戏流程速览">
+            <div class="rules-flow-step">
+              <span aria-hidden="true">壹</span>
+              <b>秘密选位</b>
+              <p>6×6 棋盘任选一格，位置可以重叠。</p>
+            </div>
+            <div class="rules-flow-arrow" aria-hidden="true">${icon('chevronRight')}</div>
+            <div class="rules-flow-step">
+              <span aria-hidden="true">贰</span>
+              <b>每回合一次行动</b>
+              <p>普通操作或技能二选一，公开日志同步更新。</p>
+            </div>
+            <div class="rules-flow-arrow" aria-hidden="true">${icon('chevronRight')}</div>
+            <div class="rules-flow-step">
+              <span aria-hidden="true">叁</span>
+              <b>活到最后</b>
+              <p>其他玩家全部出局即获胜；无人生还则平局。</p>
+            </div>
+          </div>
+
+          <section class="rules-section">
+            <div class="rules-section-head">
+              <span class="rules-num">01</span>
+              <h3>雾中的信息</h3>
+            </div>
+            <ul class="rules-list">
+              <li><b>位置私密</b>：你只能看到自己的位置；选位与移动默认不公开。</li>
+              <li><b>日志公开</b>：搜区、查行列、手电、攻击目标与结果等按规则写入公开日志，所有人可见。</li>
+              <li><b>机器裁判</b>：所有结算由机器完成；顶栏「裁判面板」可查看全部真实状态（请勿让其他玩家偷看）。</li>
+              <li><b>隐秘</b>：拥有「隐秘」的玩家不能被搜区或查行列指定为目标，但不免疫手电；死斗中失效。</li>
+            </ul>
+          </section>
+
+          <section class="rules-section">
+            <div class="rules-section-head">
+              <span class="rules-num">02</span>
+              <h3>每回合二选一：普通操作 或 技能</h3>
+            </div>
+            <p class="rules-p">每回合只能执行一种行动；技能次数用完后，仍可继续使用普通操作。</p>
+            <ul class="rules-ops">${opsHtml}</ul>
+          </section>
+
+          <section class="rules-section">
+            <div class="rules-section-head">
+              <span class="rules-num">03</span>
+              <h3>15 种技能（每人开局选 1 个）</h3>
+            </div>
+            <p class="rules-p">技能选择公开且允许重复；主动技能消耗一个回合，被动与触发技能在满足条件时自动生效。</p>
+            <ul class="rules-skills">${skillsHtml}</ul>
+          </section>
+
+          <section class="rules-section rules-section--duel">
+            <div class="rules-section-head">
+              <span class="rules-num">04</span>
+              <h3>领域与 2×2 死斗</h3>
+            </div>
+            <ul class="rules-list">
+              <li>发动「领域」：以你为中心的 3×3 内所有存活玩家被拉入 2×2 死斗；范围内只有自己时自己扣 0.5。</li>
+              <li><b>死斗中只能使用「了」「走 2 步」「普通攻击」</b>；所有技能（含被动）以及搜区、查行列都不可用。</li>
+              <li>已生效的无敌仍可挡伤害；连续「了」计数重置；死亡永久。</li>
+              <li>只剩一人时死斗结束，存活者回到进入死斗前的原位置；若死斗中无人生还则直接平局。</li>
+            </ul>
+          </section>
+
+          <section class="rules-section">
+            <div class="rules-section-head">
+              <span class="rules-num">05</span>
+              <h3>伤害、无敌与补刀</h3>
+            </div>
+            <ul class="rules-list">
+              <li>初始血量 1，可为 0.5；血量 ≤ 0 即永久出局。</li>
+              <li>格攻击（普通攻击 / 金刀 / 弓箭 / 补刀）命中格内其他存活玩家时将其击杀；无敌可以挡下所有伤害。</li>
+              <li>「补刀」：普通攻击未命中时可追加一次普通攻击，不占额外回合、不可连锁；死斗中不触发。</li>
+              <li>「无敌」：使用当回合立即免疫，并连续覆盖 5 个自己的回合。</li>
+            </ul>
+          </section>
+
+          <section class="rules-section rules-tips">
+            <div class="rules-section-head">
+              <span class="rules-num">06</span>
+              <h3>${icon('sparkles')} 雾中诀窍</h3>
+            </div>
+            <ul class="rules-list">
+              <li>连续「了」最多 2 次，之后必须换用其他行动。</li>
+              <li>「走 2 步」只公开出发位置，落点仍然保密；「查行列」问行会公开自己的列，问列会公开自己的行。</li>
+              <li>攻击自己所在空格会自杀——脚下没把握时别乱出手。</li>
+              <li>AI 玩家只掌握与人类相同的信息，不会偷看你的隐藏位置；单人模式下 AI 行动结束后会提示「AI 已全部行动完毕」。</li>
+            </ul>
+          </section>
+        </div>
+
+        <footer class="rules-foot">
+          <span class="rules-foot-note">${icon('lock')} 位置私密 · 日志公开 · 机器裁判</span>
+          <button
+            type="button"
+            class="btn btn-primary"
+            data-action="close-rules"
+            data-focus-key="rules-close-primary"
+          >知道了，雾起开局 ${icon('arrowRight')}</button>
+        </footer>
+      </div>
+    </div>
   `;
 }
 

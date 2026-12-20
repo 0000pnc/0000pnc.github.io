@@ -68,4 +68,6 @@ export type UiState = {
   finisherTarget: Coord | null;
   error: string | null;
   refereeOpen: boolean;
+  /** 设置页「雾里棋」大标题右上方的规则介绍（雾中手札）是否打开。 */
+  rulesOpen: boolean;
 };
