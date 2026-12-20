@@ -28,6 +28,8 @@ import {
   PlayerController,
   PlayerState,
   PublicEvent,
+  ReplaySnapshot,
+  ReplayStepKind,
   SkillId,
   activePosition,
   addPrivateLog,
@@ -215,12 +217,119 @@ export function createGame(config: GameConfig, rng: Rng = Math.random): GameStat
     publicLog: [],
     privateLogs,
     nextLogId: 1,
+    replay: [],
   };
 
   const orderNames = turnOrder.map((id) => requirePlayer(state, id).name).join(' → ');
   addPublicLog(state, 'system', `对局开始：随机决定选位顺序与行动顺序为 ${orderNames}。`);
 
   return state;
+}
+
+// ---------------------------------------------------------------------------
+// 对局回放记录（每个选位/行动步骤都保存真实操作描述与执行后的状态快照）
+// ---------------------------------------------------------------------------
+
+function captureReplaySnapshot(state: GameState): ReplaySnapshot {
+  return {
+    phase: state.phase,
+    turnNumber: state.turnNumber,
+    turnOrder: [...state.turnOrder],
+    currentPlayerIndex: state.currentPlayerIndex,
+    players: state.players.map((player) => ({
+      id: player.id,
+      name: player.name,
+      skillId: player.skillId,
+      alive: player.alive,
+      hp: player.hp,
+      position: player.position ? { ...player.position } : null,
+      ...(player.duelPosition ? { duelPosition: { ...player.duelPosition } } : {}),
+      inDuel: player.inDuel,
+      skillUsesLeft: player.skillUsesLeft,
+      consecutiveLeCount: player.consecutiveLeCount,
+      invincibleTurns: player.invincibleTurns,
+    })),
+    duel: state.duel
+      ? {
+          participants: [...state.duel.participants],
+          order: [...state.duel.order],
+          currentIndex: state.duel.currentIndex,
+          activatorId: state.duel.activatorId,
+          stage: state.duel.stage,
+        }
+      : null,
+  };
+}
+
+function pushReplayStep(
+  state: GameState,
+  kind: ReplayStepKind,
+  actor: PlayerState,
+  label: string,
+  detail: string,
+): void {
+  state.replay.push({
+    index: state.replay.length,
+    kind,
+    actorId: actor.id,
+    actorName: actor.name,
+    label,
+    detail,
+    snapshot: captureReplaySnapshot(state),
+  });
+}
+
+const REPLAY_DIRECTION_LABEL: Record<Direction, string> = {
+  up: '上',
+  right: '右',
+  down: '下',
+  left: '左',
+};
+
+/** 生成回放时间线里的简短动作标签（对局结束后公开，包含真实技能名/目标/落点）。 */
+function describeReplayAction(state: GameState, action: GameAction): string {
+  const nameOf = (id: string) => getPlayer(state, id)?.name ?? id;
+  switch (action.type) {
+    case 'le':
+      return action.footStrengthTwo
+        ? `足力健「了」→ ${formatCoord(action.to)}`
+        : `了 → ${formatCoord(action.to)}`;
+    case 'walkTwo':
+      return `走 2 步 → ${formatCoord(action.to)}`;
+    case 'searchArea':
+      return `搜区 → ${nameOf(action.targetId)}`;
+    case 'inspectLine':
+      return `查行列 → ${nameOf(action.targetId)} · 问${action.lineType === 'row' ? '所在行' : '所在列'}`;
+    case 'normalAttack':
+      return `普通攻击 → ${formatCoord(action.target)}`;
+    case 'flashlight':
+      return `手电 → ${lineLabel(action.lineType, action.index)}`;
+    case 'heavyStrike':
+      return '重击';
+    case 'goldenBlade':
+      return `金刀 → ${formatCoord(action.target)}`;
+    case 'bow':
+      return `弓箭 → ${formatCoord(action.target)}`;
+    case 'curse':
+      return `诅咒 → ${formatCoord(action.target)}`;
+    case 'sprint':
+      return `疾跑 → ${formatCoord(action.to)}`;
+    case 'stun':
+      return '眩晕';
+    case 'spikes':
+      return '尖刺';
+    case 'crush':
+      return `大压 → ${REPLAY_DIRECTION_LABEL[action.direction]}`;
+    case 'invincible':
+      return '无敌';
+    case 'domain':
+      return '领域';
+    case 'finisherAttack':
+      return `补刀 → ${formatCoord(action.target)}`;
+    case 'declineFinisher':
+      return '放弃补刀';
+  }
+  return '行动';
 }
 
 /**
@@ -257,6 +366,13 @@ export function pickStartPosition(state: GameState, playerId: string, coord: Coo
         `所有死斗参与者已秘密选好站位，死斗正式开始！先手：${first.name}。`,
       );
     }
+    pushReplayStep(
+      state,
+      'duelPick',
+      picker,
+      `死斗选位 → ${formatCoord(coord)}`,
+      `${picker.name} 秘密选择死斗站位：${formatCoord(coord)}。`,
+    );
     return ok(state);
   }
 
@@ -282,6 +398,13 @@ export function pickStartPosition(state: GameState, playerId: string, coord: Coo
     addPublicLog(state, 'system', '所有玩家已选好初始位置，对局正式开始。');
   }
 
+  pushReplayStep(
+    state,
+    'pick',
+    picker,
+    `秘密选位 → ${formatCoord(coord)}`,
+    `${picker.name} 秘密选择初始位置：${formatCoord(coord)}。`,
+  );
   return ok(state);
 }
 
@@ -409,7 +532,7 @@ function curseLogKind(outcome: ReturnType<typeof resolveCurse>): LogKind {
  * 校验并执行一个行动。非法行动不会修改 state，也不会推进回合。
  * @param rng 仅「领域」随机决定其他参与者死斗顺序时使用；默认 Math.random。
  */
-export function applyAction(state: GameState, action: GameAction, rng: Rng = Math.random): EngineResult {
+function applyActionInternal(state: GameState, action: GameAction, rng: Rng): EngineResult {
   if (state.phase === 'gameOver') return fail('对局已经结束，不能继续行动。');
   if (state.phase === 'picking' || (state.phase === 'duel' && state.duel?.stage === 'picking')) {
     return fail('选位阶段尚未完成，不能执行行动。');
@@ -470,6 +593,48 @@ export function applyAction(state: GameState, action: GameAction, rng: Rng = Mat
     default:
       return fail('未知的行动类型。');
   }
+}
+
+/**
+ * 校验并执行一个行动；成功后把这一步（含完整真实操作说明与执行后的状态快照）追加到对局回放。
+ * 非法行动不会修改 state、不会推进回合，也不会写入回放。
+ */
+export function applyAction(state: GameState, action: GameAction, rng: Rng = Math.random): EngineResult {
+  const duelBefore = state.phase === 'duel';
+  let actorBefore: PlayerState | null = null;
+  try {
+    actorBefore = getCurrentPlayer(state);
+  } catch {
+    actorBefore = null;
+  }
+  const logStartId = state.nextLogId;
+  const result = applyActionInternal(state, action, rng);
+  if (result.ok && actorBefore) {
+    const label = describeReplayAction(state, action);
+    const publicLogs = state.publicLog
+      .filter((entry) => entry.id >= logStartId)
+      .map((entry) => entry.text);
+    const privateLogs = (state.privateLogs[actorBefore.id] ?? [])
+      .filter((entry) => entry.id >= logStartId)
+      .map((entry) => entry.text.replace(/^裁判记录：/, ''));
+    const detailParts = [...publicLogs];
+    for (const note of privateLogs) {
+      if (
+        note.length > 0 &&
+        !detailParts.some((part) => part.includes(note) || note.includes(part))
+      ) {
+        detailParts.push(note);
+      }
+    }
+    pushReplayStep(
+      state,
+      duelBefore ? 'duelAction' : 'action',
+      actorBefore,
+      label,
+      detailParts.length > 0 ? detailParts.join(' ') : label,
+    );
+  }
+  return result;
 }
 
 // ---------------------------------------------------------------------------

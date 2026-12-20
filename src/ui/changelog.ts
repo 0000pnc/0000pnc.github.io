@@ -18,21 +18,47 @@ export type ChangelogEntry = {
   version: string;
   /** 发布日期或版本标记（如「初版发布」）。 */
   date: string;
-  /** 版本别名/阶段标签，例如「当前版本」「初版」。 */
+  /** 版本别名/阶段标签，例如「当前版本」「上一版本」「初版」。 */
   tag: string;
   title: string;
   summary: string;
   changes: ChangelogChange[];
 };
 
-export const CURRENT_VERSION = 'v1.1';
+export const CURRENT_VERSION = 'v1.2';
 export const RULES_VERSION = 'v1.0';
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
-    version: 'v1.1',
+    version: 'v1.2',
     date: '2026-12-20',
     tag: '当前版本',
+    title: '观局 · 复盘与布局优化',
+    summary:
+      '对局中隐藏裁判面板、结算后开放公开复盘；新增完整的逐步对局回放（含死斗全过程）；桌面端公开日志移到左侧栏。',
+    changes: [
+      {
+        category: '体验',
+        text: '对局进行中隐藏裁判面板（由机器自动裁判，选位/回合/死斗/AI 遮罩/交接屏均无入口）；对局结束后在结算页顶栏与操作区开放「裁判面板（公开复盘）」，可公开查看完整真实位置、玩家状态与机器裁判记录。',
+      },
+      {
+        category: '体验',
+        text: '对局结束后新增完整「对局回放」：逐步骤回放每个人的秘密选位、普通操作、技能、补刀与死斗（含死斗选位、死斗回合与回到原位置），公开显示每一步的真实操作与状态快照；支持时间线跳转、上一步/下一步、自动播放/暂停、键盘 ←/→/空格与移动端适配。',
+      },
+      {
+        category: '体验',
+        text: '桌面端回合页的「公开日志」移到左侧栏（自己的状态与场上玩家下方），不再占用棋盘下方空间；左侧栏加宽至 300px，日志采用更紧凑的字号与更高的滚动区，窄屏保持原有自适应布局。',
+      },
+      {
+        category: '工程',
+        text: '新增对局回放引擎与界面测试（tests/replay.test.ts 等），测试总数达到 11 个测试文件 / 133 个用例。',
+      },
+    ],
+  },
+  {
+    version: 'v1.1',
+    date: '2026-12-20',
+    tag: '上一版本',
     title: '雾起 · 更名与全面焕新',
     summary:
       '更名《雾里棋》并重做「雾隐山水」视觉；加入规则手札、版本日志与三档 AI 难度，同时落地查行列与死斗规则更新。',
@@ -55,7 +81,7 @@ export const CHANGELOG: ChangelogEntry[] = [
       },
       {
         category: '体验',
-        text: '移除主界面下方的技能图鉴长列表；顶栏新增版本更新日志入口（当前版本 v1.1）。',
+        text: '移除主界面下方的技能图鉴长列表；顶栏新增版本更新日志入口。',
       },
       {
         category: 'AI',

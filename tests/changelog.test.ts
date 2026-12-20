@@ -27,15 +27,22 @@ function compareVersion(a: string, b: string): number {
 const CATEGORIES: ChangeCategory[] = ['规则', '体验', 'AI', '美术', '工程'];
 
 describe('版本更新日志', () => {
-  it('当前版本为 v1.1，位于日志最上方，并保留 v1.0 初版记录', () => {
-    expect(CURRENT_VERSION).toBe('v1.1');
+  it('当前版本为 v1.2，位于日志最上方，并保留 v1.1 与 v1.0 历史记录', () => {
+    expect(CURRENT_VERSION).toBe('v1.2');
     expect(RULES_VERSION).toBe('v1.0');
-    expect(CHANGELOG.length).toBeGreaterThanOrEqual(2);
-    expect(CHANGELOG[0].version).toBe('v1.1');
+    expect(CHANGELOG.length).toBeGreaterThanOrEqual(3);
+    expect(CHANGELOG[0].version).toBe('v1.2');
     expect(CHANGELOG[0].tag).toBe('当前版本');
     expect(latestChangelog()).toBe(CHANGELOG[0]);
-    expect(CHANGELOG.some((entry) => entry.version === 'v1.0')).toBe(true);
-    expect(CHANGELOG.filter((entry) => entry.version === 'v1.0')[0].tag).toBe('初版');
+
+    const v11 = CHANGELOG.find((entry) => entry.version === 'v1.1');
+    expect(v11).toBeDefined();
+    expect(v11?.tag).toBe('上一版本');
+
+    const v10 = CHANGELOG.find((entry) => entry.version === 'v1.0');
+    expect(v10).toBeDefined();
+    expect(v10?.tag).toBe('初版');
+
     expect(new Set(CHANGELOG.map((entry) => entry.version)).size).toBe(CHANGELOG.length);
   });
 
@@ -55,16 +62,25 @@ describe('版本更新日志', () => {
     }
   });
 
-  it('v1.1 记录覆盖本版关键改动：规则更新、单人提示、规则手札、AI 难度与更名美术', () => {
+  it('v1.2 记录本版关键改动：裁判面板隐藏后公开、完整对局回放、公开日志移到左侧栏', () => {
     const text = latestChangelog()
       .changes.map((change) => change.text)
       .join('\n');
-    expect(text).toContain('查行列');
-    expect(text).toContain('死斗中不能进行搜区和查行列');
-    expect(text).toContain('AI 已全部行动完毕');
-    expect(text).toContain('规则手札');
-    expect(text).toContain('简单 / 普通 / 困难');
-    expect(text).toContain('雾里棋');
-    expect(text).toContain('版本更新日志');
+    expect(text).toContain('隐藏裁判面板');
+    expect(text).toContain('裁判面板（公开复盘）');
+    expect(text).toContain('对局回放');
+    expect(text).toContain('死斗');
+    expect(text).toContain('公开日志');
+    expect(text).toContain('左侧栏');
+    expect(text).toContain('133 个用例');
+
+    const v11Text = CHANGELOG.find((entry) => entry.version === 'v1.1')!
+      .changes.map((change) => change.text)
+      .join('\n');
+    expect(v11Text).toContain('查行列');
+    expect(v11Text).toContain('死斗中不能进行搜区和查行列');
+    expect(v11Text).toContain('简单 / 普通 / 困难');
+    expect(v11Text).toContain('雾里棋');
+    expect(v11Text).toContain('128 个用例');
   });
 });

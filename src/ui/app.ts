@@ -39,6 +39,7 @@ import {
   renderNotice,
   renderPickView,
   renderRefereeModal,
+  renderReplayModal,
   renderResultView,
   renderRulesModal,
   renderSetupView,
@@ -64,6 +65,8 @@ const AI_TURN_DELAY_MS = 720;
 /** 单人模式「AI 已全部行动完毕」提示条的展示时长（毫秒）。 */
 const NOTICE_DURATION_MS = 3000;
 const SINGLE_PLAYER_NOTICE = 'AI 已全部行动完毕';
+/** 对局回放自动播放时每步停留时长（毫秒）。 */
+const REPLAY_INTERVAL_MS = 950;
 
 let root: HTMLElement;
 let game: GameState | null = null;
@@ -72,6 +75,7 @@ let ui: UiState = createInitialUiState();
 let aiTimer: number | null = null;
 let aiRunId = 0;
 let noticeTimer: number | null = null;
+let replayTimer: number | null = null;
 
 function createDefaultEntries(): SetupEntry[] {
   return DEFAULT_SKILLS.map((skillId, index) => ({
@@ -104,6 +108,9 @@ function createInitialUiState(): UiState {
     refereeOpen: false,
     rulesOpen: false,
     changelogOpen: false,
+    replayOpen: false,
+    replayStep: 0,
+    replayPlaying: false,
   };
 }
 
@@ -147,6 +154,68 @@ function showNotice(text: string): void {
   }, NOTICE_DURATION_MS);
 }
 
+function clearReplayTimer(): void {
+  if (replayTimer !== null) {
+    window.clearTimeout(replayTimer);
+    replayTimer = null;
+  }
+}
+
+function stopReplay(): void {
+  clearReplayTimer();
+  ui.replayPlaying = false;
+}
+
+function resetReplayState(): void {
+  clearReplayTimer();
+  ui.replayOpen = false;
+  ui.replayPlaying = false;
+  ui.replayStep = 0;
+}
+
+/** 安排下一步自动播放；到达最后一步时自动停止。 */
+function scheduleReplayTick(): void {
+  clearReplayTimer();
+  if (!game || !ui.replayOpen || !ui.replayPlaying) return;
+  replayTimer = window.setTimeout(() => {
+    replayTimer = null;
+    if (!game || !ui.replayOpen || !ui.replayPlaying) return;
+    const total = game.replay.length;
+    if (ui.replayStep >= total - 1) {
+      ui.replayPlaying = false;
+      render();
+      return;
+    }
+    ui.replayStep += 1;
+    if (ui.replayStep >= total - 1) ui.replayPlaying = false;
+    render();
+    if (ui.replayPlaying) scheduleReplayTick();
+  }, REPLAY_INTERVAL_MS);
+}
+
+function setReplayStep(nextStep: number): void {
+  if (!game || !ui.replayOpen) return;
+  stopReplay();
+  const total = game.replay.length;
+  ui.replayStep = Math.min(Math.max(0, nextStep), Math.max(0, total - 1));
+  render();
+}
+
+function toggleReplayPlayback(): void {
+  if (!game || !ui.replayOpen) return;
+  const total = game.replay.length;
+  if (total === 0) return;
+  if (ui.replayPlaying) {
+    stopReplay();
+    render();
+    return;
+  }
+  if (ui.replayStep >= total - 1) ui.replayStep = 0;
+  ui.replayPlaying = true;
+  render();
+  scheduleReplayTick();
+}
+
 /** 取消尚未触发的 AI 计时器与遮罩，并使旧的异步回调失效。 */
 function clearAiPending(): void {
   aiRunId += 1;
@@ -156,6 +225,7 @@ function clearAiPending(): void {
   }
   ui.ai = null;
   clearNotice();
+  resetReplayState();
 }
 
 function gotoHandoff(playerId: string, purpose: HandoffPurpose): void {
@@ -197,6 +267,7 @@ function startNewGame(config: GameConfig): void {
   clearAiPending();
   ui.rulesOpen = false;
   ui.changelogOpen = false;
+  ui.refereeOpen = false;
   lastConfig = {
     players: config.players.map((player) => ({ ...player })),
   };
@@ -454,6 +525,14 @@ function focusChangelogTrigger(): void {
   root.querySelector<HTMLElement>('[data-focus-key="open-changelog"]')?.focus();
 }
 
+function focusReplayClose(): void {
+  root.querySelector<HTMLElement>('[data-focus-key="replay-close"]')?.focus();
+}
+
+function focusReplayTrigger(): void {
+  root.querySelector<HTMLElement>('[data-action="open-replay"]')?.focus();
+}
+
 function clearSetupErrorDom(): void {
   if (!ui.error) return;
   ui.error = null;
@@ -492,6 +571,17 @@ function handleClick(event: MouseEvent): void {
       ui.changelogOpen = false;
       render();
       focusChangelogTrigger();
+    }
+    return;
+  }
+
+  // 点击遮罩空白处关闭对局回放；点击回放内容不关闭。
+  if (action === 'replay-backdrop') {
+    if (targetEl === actionEl) {
+      stopReplay();
+      ui.replayOpen = false;
+      render();
+      focusReplayTrigger();
     }
     return;
   }
@@ -766,8 +856,64 @@ function handleClick(event: MouseEvent): void {
       return;
     }
 
+    case 'open-replay': {
+      if (!game || ui.screen !== 'result' || game.replay.length === 0) return;
+      stopReplay();
+      ui.refereeOpen = false;
+      ui.replayOpen = true;
+      ui.replayStep = 0;
+      ui.replayPlaying = false;
+      render();
+      focusReplayClose();
+      return;
+    }
+
+    case 'close-replay': {
+      if (!ui.replayOpen) return;
+      stopReplay();
+      ui.replayOpen = false;
+      render();
+      focusReplayTrigger();
+      return;
+    }
+
+    case 'replay-first': {
+      setReplayStep(0);
+      return;
+    }
+
+    case 'replay-prev': {
+      setReplayStep(ui.replayStep - 1);
+      return;
+    }
+
+    case 'replay-next': {
+      setReplayStep(ui.replayStep + 1);
+      return;
+    }
+
+    case 'replay-last': {
+      if (!game || !ui.replayOpen) return;
+      setReplayStep(game.replay.length - 1);
+      return;
+    }
+
+    case 'replay-toggle': {
+      toggleReplayPlayback();
+      return;
+    }
+
+    case 'replay-step': {
+      if (!game || !ui.replayOpen) return;
+      const stepIndex = Number(actionEl.dataset.step);
+      if (!Number.isInteger(stepIndex) || stepIndex < 0 || stepIndex >= game.replay.length) return;
+      setReplayStep(stepIndex);
+      return;
+    }
+
     case 'open-referee': {
-      if (!game) return;
+      // 对局进行中由机器裁判自动结算，不开放裁判面板；仅结算页（对局结束后）可公开查看。
+      if (!game || ui.screen !== 'result') return;
       ui.refereeOpen = true;
       render();
       focusRefereeClose();
@@ -856,23 +1002,52 @@ function handleChange(event: Event): void {
 }
 
 function handleKeydown(event: KeyboardEvent): void {
-  if (!ui.refereeOpen && !ui.rulesOpen && !ui.changelogOpen) return;
+  if (!ui.refereeOpen && !ui.rulesOpen && !ui.changelogOpen && !ui.replayOpen) return;
 
   if (event.key === 'Escape') {
-    const wasRules = ui.rulesOpen && !ui.refereeOpen && !ui.changelogOpen;
-    const wasChangelog = ui.changelogOpen && !ui.refereeOpen && !ui.rulesOpen;
+    const wasRules = ui.rulesOpen && !ui.refereeOpen && !ui.changelogOpen && !ui.replayOpen;
+    const wasChangelog = ui.changelogOpen && !ui.refereeOpen && !ui.rulesOpen && !ui.replayOpen;
+    const wasReplay = ui.replayOpen && !ui.refereeOpen && !ui.rulesOpen && !ui.changelogOpen;
     ui.refereeOpen = false;
     ui.rulesOpen = false;
     ui.changelogOpen = false;
+    ui.replayOpen = false;
+    stopReplay();
     render();
     if (wasRules) focusRulesTrigger();
     else if (wasChangelog) focusChangelogTrigger();
+    else if (wasReplay) focusReplayTrigger();
     return;
+  }
+
+  // 回放弹窗的键盘快捷键：← / → 切换步骤，空格播放/暂停。
+  if (
+    ui.replayOpen &&
+    !ui.refereeOpen &&
+    !ui.rulesOpen &&
+    !ui.changelogOpen &&
+    game
+  ) {
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      setReplayStep(ui.replayStep - 1);
+      return;
+    }
+    if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      setReplayStep(ui.replayStep + 1);
+      return;
+    }
+    if (event.key === ' ' || event.key === 'Spacebar') {
+      event.preventDefault();
+      toggleReplayPlayback();
+      return;
+    }
   }
 
   // 简单的焦点陷阱：Tab 键只在当前打开的弹窗内循环。
   if (event.key === 'Tab') {
-    const modal = root.querySelector<HTMLElement>('.referee-modal, .rules-modal, .changelog-modal');
+    const modal = root.querySelector<HTMLElement>('.referee-modal, .rules-modal, .changelog-modal, .replay-modal');
     if (!modal) return;
     const focusables = Array.from(
       modal.querySelectorAll<HTMLElement>(
@@ -945,6 +1120,7 @@ function renderAppShell(): string {
   }
 
   const modal = game && ui.refereeOpen ? renderRefereeModal(game, ui) : '';
+  const replayModal = game && ui.replayOpen ? renderReplayModal(game, ui) : '';
   const rulesModal = ui.rulesOpen ? renderRulesModal() : '';
   const changelogModal = ui.changelogOpen ? renderChangelogModal() : '';
   const notice =
@@ -957,8 +1133,21 @@ function renderAppShell(): string {
     ${notice}
     ${rulesModal}
     ${changelogModal}
+    ${replayModal}
     ${modal}
   `;
+}
+
+function scrollReplayTimelineToCurrent(): void {
+  const list = root.querySelector<HTMLElement>('.replay-timeline');
+  const active = root.querySelector<HTMLElement>('.replay-step.is-current');
+  if (!list || !active) return;
+  const listRect = list.getBoundingClientRect();
+  const activeRect = active.getBoundingClientRect();
+  if (activeRect.top < listRect.top || activeRect.bottom > listRect.bottom) {
+    list.scrollTop +=
+      activeRect.top - listRect.top - list.clientHeight / 2 + activeRect.height / 2;
+  }
 }
 
 function render(): void {
@@ -967,6 +1156,7 @@ function render(): void {
   root.innerHTML = renderAppShell();
   restoreFocus(focusKey);
   scrollLogsToBottom();
+  scrollReplayTimelineToCurrent();
 }
 
 export function startApp(mount: HTMLElement): void {

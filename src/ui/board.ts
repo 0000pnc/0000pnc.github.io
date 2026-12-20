@@ -7,6 +7,8 @@ import {
   DUEL_SIZE,
   GameState,
   PlayerState,
+  ReplayPlayerSnapshot,
+  ReplaySnapshot,
   activePosition,
   allCoords,
   coordKey,
@@ -270,5 +272,66 @@ export function renderRefereeBoard(state: GameState): string {
     'board-frame--referee',
     '',
     isDuel ? '裁判视角：死斗参与者 2×2 真实站位' : '裁判视角：全部存活玩家真实位置',
+  );
+}
+
+/**
+ * 对局回放棋盘：按任意一步的状态快照渲染全部存活玩家的真实位置。
+ * 死斗阶段（选位中出现死斗站位或死斗进行中）使用 2×2 棋盘；其余时候使用 6×6 主棋盘。
+ */
+export function renderReplayBoard(snapshot: ReplaySnapshot): string {
+  const hasDuelPositions = snapshot.players.some((player) => player.inDuel && !!player.duelPosition);
+  const isDuel = !!snapshot.duel && (snapshot.duel.stage === 'active' || hasDuelPositions);
+  const size = isDuel ? DUEL_SIZE : BOARD_SIZE;
+  const byCoord = new Map<string, Array<{ player: ReplayPlayerSnapshot; seatIndex: number }>>();
+
+  snapshot.players.forEach((player, seatIndex) => {
+    if (!player.alive) return;
+    const pos = isDuel
+      ? player.inDuel
+        ? player.duelPosition
+        : undefined
+      : player.inDuel
+        ? undefined
+        : player.position;
+    if (!pos) return;
+    const key = coordKey(pos);
+    const list = byCoord.get(key) ?? [];
+    list.push({ player, seatIndex });
+    byCoord.set(key, list);
+  });
+
+  const cells: string[] = [];
+  for (const coord of allCoords(size)) {
+    const key = coordKey(coord);
+    const occupants = byCoord.get(key) ?? [];
+    const tokens = occupants
+      .map(({ player, seatIndex }) =>
+        tokenMarkup(player.name, seatIndex, {
+          size: 'sm',
+          title: `${player.name}：${key}`,
+        }),
+      )
+      .join('');
+    cells.push(`
+      <div class="${cx(
+        'cell',
+        'cell--referee',
+        occupants.length > 0 && 'is-occupied',
+        occupants.length >= 5 && 'is-crowded',
+      )}" data-coord="${key}">
+        ${cellQuadrantHtml(coord, size)}
+        ${cellCoordHtml(key)}
+        <span class="cell-content cell-content--stack">${tokens}</span>
+      </div>
+    `);
+  }
+
+  return boardShell(
+    cells.join(''),
+    size,
+    'board-frame--referee board-frame--replay',
+    '',
+    isDuel ? '对局回放：死斗 2×2 真实站位' : '对局回放：全部存活玩家真实位置',
   );
 }

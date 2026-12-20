@@ -9,6 +9,9 @@ import {
   GameState,
   LogEntry,
   PlayerState,
+  ReplayPlayerSnapshot,
+  ReplaySnapshot,
+  ReplayStepKind,
   SkillId,
   activePosition,
   coordKey,
@@ -49,6 +52,7 @@ import {
   type HighlightTone,
   renderPickBoard,
   renderRefereeBoard,
+  renderReplayBoard,
   renderTurnBoard,
 } from './board';
 
@@ -191,18 +195,39 @@ export function renderTopbar(game: GameState | null, ui: UiState): string {
         : game.phase === 'duel'
           ? `死斗 · 第 ${game.turnNumber} 回合`
           : `第 ${game.turnNumber} 回合`;
-    right = `
-      <div class="topbar-status"><span class="status-dot"></span><span>${status}</span></div>
+    // 对局进行中由机器自动裁判，不向玩家展示裁判面板；仅在对局结束后（结算页）公开复盘入口。
+    const replayButton =
+      ui.screen === 'result'
+        ? `
+      <button
+        type="button"
+        class="btn btn-primary btn-sm"
+        data-action="open-replay"
+        data-focus-key="top-replay"
+        aria-label="打开对局回放"
+        title="对局结束 · 查看完整对局回放"
+      >
+        ${icon('play')}<span>对局回放</span>
+      </button>`
+        : '';
+    const refereeButton =
+      ui.screen === 'result'
+        ? `
       <button
         type="button"
         class="btn btn-ghost btn-sm"
         data-action="open-referee"
         data-focus-key="top-referee"
-        aria-label="打开裁判面板"
-        title="裁判面板（仅裁判查看）"
+        aria-label="打开裁判面板（对局已结束，可公开查看）"
+        title="对局结束 · 公开查看机器裁判记录"
       >
         ${icon('referee')}<span>裁判面板</span>
-      </button>
+      </button>`
+        : '';
+    right = `
+      <div class="topbar-status"><span class="status-dot"></span><span>${status}</span></div>
+      ${replayButton}
+      ${refereeButton}
     `;
   } else if (game && ui.screen === 'pick') {
     const isDuelPick = game.phase === 'duel' && game.duel?.stage === 'picking';
@@ -1880,8 +1905,23 @@ export function renderResultView(game: GameState): string {
           <button type="button" class="btn btn-secondary" data-action="back-to-setup" data-focus-key="back-to-setup">
             ${icon('users')}<span>返回设置</span>
           </button>
-          <button type="button" class="btn btn-ghost" data-action="open-referee" data-focus-key="result-referee">
-            ${icon('referee')}<span>裁判面板</span>
+          <button
+            type="button"
+            class="btn btn-secondary"
+            data-action="open-replay"
+            data-focus-key="result-replay"
+            title="对局结束 · 查看完整对局回放（含全部选位、行动与死斗）"
+          >
+            ${icon('play')}<span>对局回放</span>
+          </button>
+          <button
+            type="button"
+            class="btn btn-ghost"
+            data-action="open-referee"
+            data-focus-key="result-referee"
+            title="对局结束 · 公开查看机器裁判记录"
+          >
+            ${icon('referee')}<span>裁判面板（公开复盘）</span>
           </button>
         </div>
       </section>
@@ -2087,7 +2127,7 @@ export function renderRulesModal(): string {
             <ul class="rules-list">
               <li><b>位置私密</b>：你只能看到自己的位置；选位与移动默认不公开。</li>
               <li><b>日志公开</b>：搜区、查行列、手电、攻击目标与结果等按规则写入公开日志，所有人可见。</li>
-              <li><b>机器裁判</b>：所有结算由机器完成；顶栏「裁判面板」可查看全部真实状态（请勿让其他玩家偷看）。</li>
+              <li><b>机器裁判</b>：所有结算由机器自动完成；对局进行中不显示裁判面板，对局结束后可在结算页公开查看全部真实状态与裁判记录。</li>
               <li><b>隐秘</b>：拥有「隐秘」的玩家不能被搜区或查行列指定为目标，但不免疫手电；死斗中失效。</li>
             </ul>
           </section>
@@ -2238,6 +2278,206 @@ export function renderChangelogModal(): string {
   `;
 }
 
+// ---------------------------------------------------------------------------
+// 对局回放（对局结束后公开的完整逐步回放，含选位/行动/技能/死斗）
+// ---------------------------------------------------------------------------
+
+const REPLAY_KIND_LABEL: Record<ReplayStepKind, string> = {
+  pick: '秘密选位',
+  duelPick: '死斗选位',
+  action: '回合行动',
+  duelAction: '死斗回合',
+};
+
+function replayPositionText(player: ReplayPlayerSnapshot, snapshot: ReplaySnapshot): string {
+  if (!player.alive) return '—';
+  if (snapshot.duel) {
+    if (player.inDuel) {
+      return player.duelPosition ? `斗 ${formatCoord(player.duelPosition)}` : '斗 未选位';
+    }
+    return player.position ? `主 ${formatCoord(player.position)}` : '—';
+  }
+  return player.position ? formatCoord(player.position) : '未选位';
+}
+
+function replayPhaseLabel(snapshot: ReplaySnapshot): string {
+  if (snapshot.phase === 'gameOver') return '对局结束';
+  if (snapshot.phase === 'picking') return '秘密选位';
+  if (snapshot.phase === 'duel') {
+    return snapshot.duel?.stage === 'picking' ? '死斗选位中' : '死斗进行中';
+  }
+  return snapshot.turnNumber > 0 ? `第 ${snapshot.turnNumber} 回合` : '正常回合';
+}
+
+export function renderReplayModal(game: GameState, ui: UiState): string {
+  if (!ui.replayOpen) return '';
+  const steps = game.replay;
+  if (steps.length === 0) return '';
+
+  const total = steps.length;
+  const index = Math.min(Math.max(0, ui.replayStep), total - 1);
+  const step = steps[index];
+  const snapshot = step.snapshot;
+  const winner =
+    game.result === 'winner' ? getPlayer(game, game.winnerIds[0] ?? '') : undefined;
+  const resultText = game.result === 'winner' && winner ? `${winner.name} 获胜` : '平局';
+  const atStart = index <= 0;
+  const atEnd = index >= total - 1;
+  const isDuelBoard =
+    !!snapshot.duel &&
+    (snapshot.duel.stage === 'active' ||
+      snapshot.players.some((player) => player.inDuel && !!player.duelPosition));
+
+  const playersHtml = snapshot.players
+    .map((player, seatIndex) => {
+      const skill = SKILLS[player.skillId];
+      const usesLeft = player.skillUsesLeft === null ? '∞' : `${player.skillUsesLeft}`;
+      return `
+        <tr class="${player.alive ? '' : 'is-dead'}">
+          <td>
+            <span class="replay-player-cell">
+              ${tokenMarkup(player.name, seatIndex, { size: 'xs', title: player.name })}
+              <span><b>${escapeHtml(player.name)}</b><small>${escapeHtml(skill.name)}</small></span>
+            </span>
+          </td>
+          <td><span class="ref-status ${player.alive ? 'ref-status--alive' : 'ref-status--dead'}">${player.alive ? '存活' : '淘汰'}</span></td>
+          <td><span class="hp-badge${player.hp <= 0 ? ' is-zero' : ''}">${player.hp}</span></td>
+          <td class="mono">${escapeHtml(replayPositionText(player, snapshot))}</td>
+          <td class="mono">${usesLeft}</td>
+          <td class="mono">${player.invincibleTurns}</td>
+        </tr>`;
+    })
+    .join('');
+
+  const timelineHtml = steps
+    .map(
+      (item, stepIndex) => `
+        <li>
+          <button
+            type="button"
+            class="replay-step${stepIndex === index ? ' is-current' : ''}"
+            data-action="replay-step"
+            data-step="${stepIndex}"
+            data-focus-key="replay-step-${stepIndex}"
+            ${stepIndex === index ? 'aria-current="step"' : ''}
+          >
+            <span class="replay-step-no">${String(stepIndex + 1).padStart(2, '0')}</span>
+            <span class="replay-step-main">
+              <span class="replay-step-top">
+                <b>${escapeHtml(item.actorName)}</b>
+                <em class="replay-kind replay-kind--${item.kind}">${REPLAY_KIND_LABEL[item.kind]}</em>
+              </span>
+              <span class="replay-step-label">${escapeHtml(item.label)}</span>
+            </span>
+          </button>
+        </li>`,
+    )
+    .join('');
+
+  const duelOrderHtml = snapshot.duel
+    ? `<span class="replay-duel-order">${icon('domain')} 死斗顺序：${snapshot.duel.order
+        .map((id) => escapeHtml(snapshot.players.find((player) => player.id === id)?.name ?? id))
+        .join(' → ')}</span>`
+    : '';
+
+  return `
+    <div class="modal-backdrop replay-backdrop" data-action="replay-backdrop">
+      <div class="modal replay-modal" role="dialog" aria-modal="true" aria-labelledby="replay-title">
+        <header class="replay-head">
+          <div class="replay-head-main">
+            <span class="eyebrow">${icon('history')} 对局回放 · 完整复盘</span>
+            <h2 id="replay-title">《雾里棋》对局回放</h2>
+            <p class="replay-lead">${escapeHtml(resultText)} · 共 ${total} 步。对局已经结束，回放公开显示每一步的真实操作、位置与死斗过程。</p>
+          </div>
+          <button
+            type="button"
+            class="icon-btn replay-close"
+            data-action="close-replay"
+            data-focus-key="replay-close"
+            aria-label="关闭对局回放"
+            title="关闭（Esc）"
+          >${icon('close')}</button>
+        </header>
+
+        <div class="replay-body">
+          <div class="replay-main">
+            <div class="panel replay-board-panel">
+              <div class="replay-board-head">
+                <div class="replay-board-chips">
+                  <span class="turn-chip${isDuelBoard ? ' turn-chip--duel' : ''}">${isDuelBoard ? '死斗 2×2' : '主棋盘 6×6'}</span>
+                  <span class="meta-chip">${escapeHtml(replayPhaseLabel(snapshot))}</span>
+                  <span class="meta-chip">第 ${index + 1} / ${total} 步</span>
+                </div>
+                ${duelOrderHtml}
+              </div>
+              ${renderReplayBoard(snapshot)}
+            </div>
+
+            <div class="panel replay-step-card replay-step-card--${step.kind}">
+              <div class="replay-step-card-head">
+                <em class="replay-kind replay-kind--${step.kind}">${REPLAY_KIND_LABEL[step.kind]}</em>
+                <b>${escapeHtml(step.actorName)}</b>
+                <span class="replay-step-card-label">${escapeHtml(step.label)}</span>
+              </div>
+              <p>${escapeHtml(step.detail)}</p>
+            </div>
+          </div>
+
+          <aside class="replay-side">
+            <div class="panel replay-controls">
+              <div class="replay-progress">
+                <span>回放进度</span>
+                <b>${index + 1} / ${total}</b>
+              </div>
+              <div class="replay-progress-bar" aria-hidden="true">
+                <i style="width:${total > 1 ? (index / (total - 1)) * 100 : 100}%"></i>
+              </div>
+              <div class="replay-control-buttons">
+                <button type="button" class="icon-btn" data-action="replay-first" data-focus-key="replay-first" aria-label="第一步" title="第一步" ${atStart ? 'disabled' : ''}>«</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-action="replay-prev" data-focus-key="replay-prev" ${atStart ? 'disabled' : ''}>‹ 上一步</button>
+                <button type="button" class="btn btn-primary btn-sm replay-play-btn" data-action="replay-toggle" data-focus-key="replay-toggle" aria-pressed="${ui.replayPlaying}">
+                  ${ui.replayPlaying ? `${icon('pause')}<span>暂停</span>` : `${icon('play')}<span>${atEnd ? '重新播放' : '播放'}</span>`}
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" data-action="replay-next" data-focus-key="replay-next" ${atEnd ? 'disabled' : ''}>下一步 ›</button>
+                <button type="button" class="icon-btn" data-action="replay-last" data-focus-key="replay-last" aria-label="最后一步" title="最后一步" ${atEnd ? 'disabled' : ''}>»</button>
+              </div>
+              <p class="replay-shortcut-hint">${icon('info')} 键盘 ← / → 切换步骤，空格播放或暂停</p>
+            </div>
+
+            <div class="panel replay-players">
+              <div class="panel-title-row">
+                <h3>${icon('users')} 当前步骤状态</h3>
+                <span class="muted">${escapeHtml(replayPhaseLabel(snapshot))}</span>
+              </div>
+              <div class="table-scroll replay-table-scroll">
+                <table class="ref-table replay-table">
+                  <thead>
+                    <tr><th>玩家</th><th>状态</th><th>血量</th><th>位置</th><th>技能次数</th><th>无敌</th></tr>
+                  </thead>
+                  <tbody>${playersHtml}</tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="panel replay-timeline-card">
+              <div class="panel-title-row">
+                <h3>${icon('history')} 操作时间线</h3>
+                <span class="muted">共 ${total} 步 · 含全部选位与死斗</span>
+              </div>
+              <ol class="replay-timeline">${timelineHtml}</ol>
+            </div>
+          </aside>
+        </div>
+
+        <footer class="replay-foot">
+          <span class="replay-foot-note">${icon('eye')} 对局结束后的完整公开复盘：包含每个人的选位、普通操作、技能与死斗行动</span>
+          <button type="button" class="btn btn-ghost" data-action="close-replay" data-focus-key="replay-close-primary">关闭回放 ${icon('close')}</button>
+        </footer>
+      </div>
+    </div>
+  `;
+}
+
 export function renderRefereeModal(game: GameState, ui: UiState): string {
   if (!ui.refereeOpen) return '';
 
@@ -2269,7 +2509,7 @@ export function renderRefereeModal(game: GameState, ui: UiState): string {
       <div class="modal referee-modal" role="dialog" aria-modal="true" aria-labelledby="referee-title">
         <header class="modal-head">
           <div>
-            <span class="eyebrow">${icon('referee')} 仅裁判查看</span>
+            <span class="eyebrow">${icon('referee')} 对局结束 · 可公开查看</span>
             <h2 id="referee-title">机器裁判面板</h2>
           </div>
           <button
@@ -2283,9 +2523,9 @@ export function renderRefereeModal(game: GameState, ui: UiState): string {
         </header>
 
         <div class="modal-body">
-          <div class="referee-warning">
-            ${icon('alert')}
-            <span>此面板显示全部真实位置、技能剩余次数与私密记录。请勿让当前行动玩家看到。</span>
+          <div class="referee-warning referee-warning--public">
+            ${icon('eye')}
+            <span>对局已经结束，以下为可公开查看的完整复盘信息：全部真实位置、玩家完整状态与机器裁判记录。</span>
           </div>
 
           <div class="referee-meta">

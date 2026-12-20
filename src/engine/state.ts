@@ -146,6 +146,57 @@ export type PendingFinisher = {
   playerId: string;
 };
 
+// ---------------------------------------------------------------------------
+// 对局回放（对局结束后公开的完整操作记录）
+// ---------------------------------------------------------------------------
+
+export type ReplayPlayerSnapshot = {
+  id: string;
+  name: string;
+  skillId: SkillId;
+  alive: boolean;
+  hp: number;
+  position: Coord | null;
+  duelPosition?: Coord;
+  inDuel: boolean;
+  skillUsesLeft: number | null;
+  consecutiveLeCount: number;
+  invincibleTurns: number;
+};
+
+export type ReplayDuelSnapshot = {
+  participants: string[];
+  order: string[];
+  currentIndex: number;
+  activatorId: string;
+  stage: DuelStage;
+};
+
+export type ReplaySnapshot = {
+  phase: Phase;
+  turnNumber: number;
+  turnOrder: string[];
+  currentPlayerIndex: number;
+  players: ReplayPlayerSnapshot[];
+  duel: ReplayDuelSnapshot | null;
+};
+
+export type ReplayStepKind = 'pick' | 'duelPick' | 'action' | 'duelAction';
+
+export type ReplayStep = {
+  /** 从 0 开始的步骤序号。 */
+  index: number;
+  kind: ReplayStepKind;
+  actorId: string;
+  actorName: string;
+  /** 简短动作标签（含真实目标/落点；对局结束后可公开）。 */
+  label: string;
+  /** 详细说明：公开结果 + 裁判侧完整记录（技能名、真实起止点、触发信息等）。 */
+  detail: string;
+  /** 执行完该步骤后的完整状态快照。 */
+  snapshot: ReplaySnapshot;
+};
+
 export type GameState = {
   /** 按入座配置顺序保存，颜色与身份索引依赖于此顺序。 */
   players: PlayerState[];
@@ -163,6 +214,8 @@ export type GameState = {
   publicLog: LogEntry[];
   privateLogs: Record<string, LogEntry[]>;
   nextLogId: number;
+  /** 从开局到当前的全部选位/行动/死斗步骤回放记录（对局结束后公开查看）。 */
+  replay: ReplayStep[];
 };
 
 export type GameAction =

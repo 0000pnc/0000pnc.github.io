@@ -94,6 +94,7 @@ const ICON_PATHS = {
     <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>
   `,
   play: `<path d="m7 4 13 8-13 8V4Z"/>`,
+  pause: `<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>`,
   restart: `<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>`,
   close: `<path d="M18 6 6 18M6 6l12 12"/>`,
   crown: `<path d="m2 7 5 4 5-7 5 7 5-4-2 12H4L2 7Z"/><path d="M4 19h16"/>`,

@@ -74,4 +74,10 @@ export type UiState = {
   rulesOpen: boolean;
   /** 主界面顶栏版本更新日志弹窗是否打开。 */
   changelogOpen: boolean;
+  /** 对局结束后打开的完整对局回放弹窗。 */
+  replayOpen: boolean;
+  /** 回放当前步骤下标（0 起）。 */
+  replayStep: number;
+  /** 回放是否正在自动播放。 */
+  replayPlaying: boolean;
 };
