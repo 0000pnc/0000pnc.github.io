@@ -220,17 +220,19 @@ describe('开局与秘密选位', () => {
 });
 
 describe('棋盘基础函数', () => {
-  it('坐标写作「行列」，解析与格式化互为逆运算', () => {
-    for (let row = 1; row <= 6; row += 1) {
-      for (const col of 'abcdef') {
+  it('坐标写作「行列」，解析与格式化互为逆运算（支持 4~10 的可定制棋盘）', () => {
+    for (let row = 1; row <= 10; row += 1) {
+      for (const col of 'abcdefghij') {
         const text = `${row}${col}`;
         const coord = parseCoord(text)!;
         expect(formatCoord(coord)).toBe(text);
         expect(coordKey(coord)).toBe(text);
       }
     }
-    expect(parseCoord('7a')).toBeNull();
-    expect(parseCoord('3g')).toBeNull();
+    expect(parseCoord('7a')).toEqual({ row: 7, col: 0 });
+    expect(parseCoord('10j')).toEqual({ row: 10, col: 9 });
+    expect(parseCoord('11a')).toBeNull();
+    expect(parseCoord('3k')).toBeNull();
     expect(parseCoord('a3')).toBeNull();
   });
 

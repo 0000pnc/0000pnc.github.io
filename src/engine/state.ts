@@ -6,11 +6,16 @@
  * - 领域触发的 2×2 死斗子地图（坐标写作 1a、1b、2a、2b，对应左上、右上、左下、右下）。
  */
 
+/** 默认主棋盘尺寸；实际尺寸保存在 GameState.boardSize / PlayerState.boardSize 中。 */
 export const BOARD_SIZE = 6;
+export const MIN_BOARD_SIZE = 4;
+export const MAX_BOARD_SIZE = 10;
 export const DUEL_SIZE = 2;
+/** 每位玩家一局最多可以进行的「搜区」次数。 */
+export const SEARCH_AREA_LIMIT = 5;
 
-export const ROW_NUMBERS = [1, 2, 3, 4, 5, 6] as const;
-export const COL_LETTERS = ['a', 'b', 'c', 'd', 'e', 'f'] as const;
+export const ROW_NUMBERS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
+export const COL_LETTERS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l'] as const;
 
 export type Coord = { row: number; col: number };
 export type LineType = 'row' | 'col';
@@ -116,6 +121,8 @@ export type PlayerState = {
   isAi: boolean;
   /** AI 决策难度（公开配置，不影响规则；人类玩家固定为 normal）。 */
   aiDifficulty: AiDifficulty;
+  /** 所属对局的主棋盘尺寸（N×N，默认 6；死斗地图固定 2×2）。 */
+  boardSize: number;
   /** 主棋盘位置；选位完成前为 null。死斗期间仍保留主棋盘原位置。 */
   position: Coord | null;
   /** 0~1 之间，可为 1、0.5、0；≤0 即死亡。 */
@@ -126,6 +133,8 @@ export type PlayerState = {
   skillUsesLeft: number | null;
   /** 连续使用普通操作 1「了」的自己的回合数（0~2）。 */
   consecutiveLeCount: number;
+  /** 本局剩余的普通操作「搜区」次数（初始 5，每位玩家一局最多 5 次）。 */
+  searchUsesLeft: number;
   /** 剩余免疫伤害的自己的回合数；0 表示未处于无敌。 */
   invincibleTurns: number;
   /** 上一个自己的回合是否触发了足力健走 2 格。 */
@@ -144,6 +153,24 @@ export type PlayerState = {
 
 export type PendingFinisher = {
   playerId: string;
+};
+
+/** 公开棋盘临时标记所在的棋盘：主棋盘或 2×2 死斗棋盘。 */
+export type BoardMarkScope = 'main' | 'duel';
+
+/**
+ * 公开棋盘上的临时提示标记（只在下一轮内显示，过期后由引擎清理/界面忽略）：
+ * - attack：被攻击的格子（显示「×」）；
+ * - death：因攻击/伤害死亡的玩家位置（公开显示该玩家棋子一轮）。
+ */
+export type BoardMark = {
+  kind: 'attack' | 'death';
+  scope: BoardMarkScope;
+  coord: Coord;
+  /** 仅 death 标记使用：被公开位置的死亡玩家。 */
+  playerId?: string;
+  /** 过期回合序号（不含）：当 turnNumber >= expiresAtTurn 时不再显示。 */
+  expiresAtTurn: number;
 };
 
 // ---------------------------------------------------------------------------
@@ -175,10 +202,14 @@ export type ReplayDuelSnapshot = {
 export type ReplaySnapshot = {
   phase: Phase;
   turnNumber: number;
+  /** 本局主棋盘尺寸（N×N）。 */
+  boardSize: number;
   turnOrder: string[];
   currentPlayerIndex: number;
   players: ReplayPlayerSnapshot[];
   duel: ReplayDuelSnapshot | null;
+  /** 该步骤执行后仍在显示期内的公开临时标记（攻击「×」、阵亡位置公开一轮）。 */
+  boardMarks: BoardMark[];
 };
 
 export type ReplayStepKind = 'pick' | 'duelPick' | 'action' | 'duelAction';
@@ -198,6 +229,8 @@ export type ReplayStep = {
 };
 
 export type GameState = {
+  /** 主棋盘尺寸（N×N，4~10，默认 6）。 */
+  boardSize: number;
   /** 按入座配置顺序保存，颜色与身份索引依赖于此顺序。 */
   players: PlayerState[];
   /** 随机选位顺序，同时也是主棋盘行动顺序。 */
@@ -216,6 +249,8 @@ export type GameState = {
   nextLogId: number;
   /** 从开局到当前的全部选位/行动/死斗步骤回放记录（对局结束后公开查看）。 */
   replay: ReplayStep[];
+  /** 公开棋盘临时标记：攻击格「×」与阵亡玩家位置公开（显示一轮）。 */
+  boardMarks: BoardMark[];
 };
 
 export type GameAction =
@@ -268,9 +303,11 @@ export function formatCoord(coord: Coord): string {
 }
 
 export function parseCoord(text: string): Coord | null {
-  const match = /^([1-6])([a-f])$/.exec(text.trim());
+  const match = /^([1-9]|10)([a-j])$/i.exec(text.trim());
   if (!match) return null;
-  return { row: Number(match[1]), col: COL_LETTERS.indexOf(match[2] as (typeof COL_LETTERS)[number]) };
+  const col = COL_LETTERS.indexOf(match[2].toLowerCase() as (typeof COL_LETTERS)[number]);
+  if (col < 0) return null;
+  return { row: Number(match[1]), col };
 }
 
 export function coordsEqual(a: Coord | null | undefined, b: Coord | null | undefined): boolean {
@@ -374,7 +411,7 @@ export function setActivePosition(player: PlayerState, coord: Coord): void {
 }
 
 export function boardSizeFor(player: PlayerState): number {
-  return player.inDuel ? DUEL_SIZE : BOARD_SIZE;
+  return player.inDuel ? DUEL_SIZE : (player.boardSize ?? BOARD_SIZE);
 }
 
 /** 两名玩家是否处在同一张棋盘（主棋盘或同一场死斗）。 */

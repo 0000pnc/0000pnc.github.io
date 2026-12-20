@@ -2,9 +2,12 @@
 
 import {
   AiDifficulty,
+  BOARD_SIZE,
   Direction,
   GameAction,
   GameState,
+  MAX_BOARD_SIZE,
+  MIN_BOARD_SIZE,
   PlayerController,
   SkillId,
   allCoords,
@@ -21,7 +24,7 @@ import {
   type GameConfig,
 } from '../engine/turnEngine';
 import { canUseFootStrengthTwo } from '../engine/moveRules';
-import { isActiveSkill, isSkillId, SKILLS } from '../engine/skillRules';
+import { isActiveSkill, isSkillId, SKILLS, SKILL_ORDER } from '../engine/skillRules';
 import { buildObservation } from '../ai/observation';
 import {
   chooseAction,
@@ -41,6 +44,7 @@ import {
   renderRefereeModal,
   renderReplayModal,
   renderResultView,
+  renderRevealView,
   renderRulesModal,
   renderSetupView,
   renderTopbar,
@@ -66,7 +70,7 @@ const AI_TURN_DELAY_MS = 720;
 const NOTICE_DURATION_MS = 3000;
 const SINGLE_PLAYER_NOTICE = 'AI 已全部行动完毕';
 /** 对局回放自动播放时每步停留时长（毫秒）。 */
-const REPLAY_INTERVAL_MS = 950;
+const REPLAY_INTERVAL_MS = 1100;
 
 let root: HTMLElement;
 let game: GameState | null = null;
@@ -90,6 +94,7 @@ function createInitialUiState(): UiState {
     screen: 'setup',
     setup: {
       count: DEFAULT_COUNT,
+      boardSize: BOARD_SIZE,
       difficulty: DEFAULT_AI_DIFFICULTY,
       entries: createDefaultEntries(),
     },
@@ -107,6 +112,7 @@ function createInitialUiState(): UiState {
     error: null,
     refereeOpen: false,
     rulesOpen: false,
+    rulesSkillId: null,
     changelogOpen: false,
     replayOpen: false,
     replayStep: 0,
@@ -183,14 +189,57 @@ function scheduleReplayTick(): void {
     const total = game.replay.length;
     if (ui.replayStep >= total - 1) {
       ui.replayPlaying = false;
-      render();
+      refreshReplayModal();
       return;
     }
     ui.replayStep += 1;
     if (ui.replayStep >= total - 1) ui.replayPlaying = false;
-    render();
+    refreshReplayModal();
     if (ui.replayPlaying) scheduleReplayTick();
   }, REPLAY_INTERVAL_MS);
+}
+
+/**
+ * 回放步骤/播放状态变化时只原位更新回放弹窗内容：
+ * - 不重建整个页面和 `.replay-modal`（避免每步都重播 modalIn 淡入动画造成闪烁）；
+ * - 保留棋盘/时间线/侧栏的滚动位置与焦点。
+ */
+function refreshReplayModal(): void {
+  if (!game || !ui.replayOpen) return;
+  const existing = root.querySelector<HTMLElement>('.replay-modal');
+  if (!existing) {
+    render();
+    return;
+  }
+  const main = existing.querySelector<HTMLElement>('.replay-main');
+  const side = existing.querySelector<HTMLElement>('.replay-side');
+  const timeline = existing.querySelector<HTMLElement>('.replay-timeline');
+  const mainScroll = main?.scrollTop ?? 0;
+  const sideScroll = side?.scrollTop ?? 0;
+  const timelineScroll = timeline?.scrollTop ?? 0;
+  const focusKey =
+    document.activeElement instanceof HTMLElement
+      ? document.activeElement.dataset.focusKey
+      : undefined;
+
+  const html = renderReplayModal(game, ui);
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  const fresh = template.content.querySelector<HTMLElement>('.replay-modal');
+  if (!fresh) {
+    render();
+    return;
+  }
+  existing.innerHTML = fresh.innerHTML;
+
+  const nextMain = existing.querySelector<HTMLElement>('.replay-main');
+  const nextSide = existing.querySelector<HTMLElement>('.replay-side');
+  const nextTimeline = existing.querySelector<HTMLElement>('.replay-timeline');
+  if (nextMain) nextMain.scrollTop = mainScroll;
+  if (nextSide) nextSide.scrollTop = sideScroll;
+  if (nextTimeline) nextTimeline.scrollTop = timelineScroll;
+  restoreFocus(focusKey);
+  scrollReplayTimelineToCurrent();
 }
 
 function setReplayStep(nextStep: number): void {
@@ -198,7 +247,7 @@ function setReplayStep(nextStep: number): void {
   stopReplay();
   const total = game.replay.length;
   ui.replayStep = Math.min(Math.max(0, nextStep), Math.max(0, total - 1));
-  render();
+  refreshReplayModal();
 }
 
 function toggleReplayPlayback(): void {
@@ -207,12 +256,12 @@ function toggleReplayPlayback(): void {
   if (total === 0) return;
   if (ui.replayPlaying) {
     stopReplay();
-    render();
+    refreshReplayModal();
     return;
   }
   if (ui.replayStep >= total - 1) ui.replayStep = 0;
   ui.replayPlaying = true;
-  render();
+  refreshReplayModal();
   scheduleReplayTick();
 }
 
@@ -266,13 +315,26 @@ function gotoHumanStep(playerId: string, purpose: HandoffPurpose, fromAi: boolea
 function startNewGame(config: GameConfig): void {
   clearAiPending();
   ui.rulesOpen = false;
+  ui.rulesSkillId = null;
   ui.changelogOpen = false;
   ui.refereeOpen = false;
   lastConfig = {
     players: config.players.map((player) => ({ ...player })),
+    boardSize: config.boardSize,
   };
   game = createGame(config);
   proceedAfterStateChange();
+}
+
+/** 对局结束时先进入「雾散」公开页：展示全部玩家位置，赢家确认后才进入结算页。 */
+function showRevealScreen(): void {
+  clearAiPending();
+  resetTurnUi();
+  ui.handoff = null;
+  ui.refereeOpen = false;
+  ui.screen = 'reveal';
+  scrollPageToTop();
+  render();
 }
 
 function showResultScreen(): void {
@@ -370,7 +432,7 @@ function executeAiStep(): void {
   }
 
   if (game.phase === 'gameOver') {
-    showResultScreen();
+    showRevealScreen();
     return;
   }
 
@@ -399,7 +461,7 @@ function executeAiStep(): void {
 function proceedAfterStateChange(fromAi = false): void {
   if (!game) return;
   if (game.phase === 'gameOver') {
-    showResultScreen();
+    showRevealScreen();
     return;
   }
 
@@ -513,6 +575,14 @@ function focusRulesClose(): void {
   root.querySelector<HTMLElement>('[data-focus-key="rules-close"]')?.focus();
 }
 
+function focusRulesSkillBack(): void {
+  root.querySelector<HTMLElement>('[data-focus-key="rules-skill-back"]')?.focus();
+}
+
+function focusRuleSkill(skillId: SkillId): void {
+  root.querySelector<HTMLElement>(`[data-focus-key="rules-skill-${skillId}"]`)?.focus();
+}
+
 function focusRulesTrigger(): void {
   root.querySelector<HTMLElement>('[data-focus-key="open-rules"]')?.focus();
 }
@@ -559,6 +629,7 @@ function handleClick(event: MouseEvent): void {
   if (action === 'rules-backdrop') {
     if (targetEl === actionEl) {
       ui.rulesOpen = false;
+      ui.rulesSkillId = null;
       render();
       focusRulesTrigger();
     }
@@ -616,6 +687,7 @@ function handleClick(event: MouseEvent): void {
     case 'start-game': {
       if (game) return;
       const config: GameConfig = {
+        boardSize: ui.setup.boardSize,
         players: ui.setup.entries.slice(0, ui.setup.count).map((entry) => ({
           name: entry.name.trim(),
           skillId: entry.skillId,
@@ -686,6 +758,7 @@ function handleClick(event: MouseEvent): void {
         };
       } else if (op === 'searchArea' || op === 'inspectLine') {
         if (inDuel) return; // 规则更新：死斗中不能进行搜区和查行列（按钮也不会渲染）。
+        if (op === 'searchArea' && actor.searchUsesLeft <= 0) return; // 每位玩家一局最多 5 次搜区。
         ui.selection = { type: op };
       } else if (op === 'walkTwo' || op === 'normalAttack') {
         ui.selection = { type: op };
@@ -779,7 +852,7 @@ function handleClick(event: MouseEvent): void {
     case 'select-line-index': {
       if (!game || ui.selection?.type !== 'flashlight') return;
       const index = Number(actionEl.dataset.index);
-      if (!Number.isInteger(index) || index < 0 || index > 5) return;
+      if (!Number.isInteger(index) || index < 0 || index >= game.boardSize) return;
       ui.lineIndex = index;
       ui.error = null;
       render();
@@ -826,6 +899,7 @@ function handleClick(event: MouseEvent): void {
       if (game || ui.rulesOpen) return;
       ui.error = null;
       ui.rulesOpen = true;
+      ui.rulesSkillId = null;
       render();
       focusRulesClose();
       return;
@@ -834,8 +908,49 @@ function handleClick(event: MouseEvent): void {
     case 'close-rules': {
       if (!ui.rulesOpen) return;
       ui.rulesOpen = false;
+      ui.rulesSkillId = null;
       render();
       focusRulesTrigger();
+      return;
+    }
+
+    case 'open-skill-detail': {
+      if (!ui.rulesOpen) return;
+      const skillId = actionEl.dataset.skill;
+      if (!skillId || !isSkillId(skillId)) return;
+      ui.rulesSkillId = skillId;
+      render();
+      focusRulesSkillBack();
+      return;
+    }
+
+    case 'rules-skill-back': {
+      if (!ui.rulesOpen || !ui.rulesSkillId) return;
+      const previous = ui.rulesSkillId;
+      ui.rulesSkillId = null;
+      render();
+      focusRuleSkill(previous);
+      return;
+    }
+
+    case 'rules-skill-prev':
+    case 'rules-skill-next': {
+      if (!ui.rulesOpen || !ui.rulesSkillId) return;
+      const index = SKILL_ORDER.indexOf(ui.rulesSkillId);
+      if (index < 0) return;
+      const delta = action === 'rules-skill-next' ? 1 : -1;
+      ui.rulesSkillId = SKILL_ORDER[(index + delta + SKILL_ORDER.length) % SKILL_ORDER.length];
+      render();
+      return;
+    }
+
+    case 'rules-demo-replay': {
+      if (!ui.rulesOpen || !ui.rulesSkillId) return;
+      const runner = root.querySelector<HTMLElement>('.skill-demo-runner');
+      if (!runner) return;
+      runner.classList.remove('demo-run');
+      void runner.offsetWidth;
+      runner.classList.add('demo-run');
       return;
     }
 
@@ -926,9 +1041,18 @@ function handleClick(event: MouseEvent): void {
       return;
     }
 
+    case 'confirm-result': {
+      if (!game || ui.screen !== 'reveal' || game.phase !== 'gameOver') return;
+      showResultScreen();
+      return;
+    }
+
     case 'play-again': {
       if (!lastConfig) return;
-      startNewGame({ players: lastConfig.players.map((player) => ({ ...player })) });
+      startNewGame({
+        players: lastConfig.players.map((player) => ({ ...player })),
+        boardSize: lastConfig.boardSize,
+      });
       return;
     }
 
@@ -938,6 +1062,7 @@ function handleClick(event: MouseEvent): void {
       lastConfig = null;
       ui.refereeOpen = false;
       ui.rulesOpen = false;
+      ui.rulesSkillId = null;
       ui.changelogOpen = false;
       ui.handoff = null;
       ui.pickCoord = null;
@@ -956,6 +1081,20 @@ function handleClick(event: MouseEvent): void {
 function handleInput(event: Event): void {
   const el = event.target;
   if (!(el instanceof HTMLInputElement)) return;
+
+  // 主界面棋盘大小输入框（N×N，4~10，默认 6）。
+  if (el.dataset.setupBoardSize !== undefined) {
+    const raw = el.value.trim();
+    const parsed = raw === '' ? NaN : Number(raw);
+    ui.setup.boardSize = parsed;
+    const valid =
+      Number.isInteger(parsed) && parsed >= MIN_BOARD_SIZE && parsed <= MAX_BOARD_SIZE;
+    const preview = root.querySelector<HTMLElement>('[data-board-size-preview]');
+    if (preview) preview.textContent = valid ? `${parsed}×${parsed} 棋盘` : '?×? 棋盘';
+    clearSetupErrorDom();
+    return;
+  }
+
   const indexAttr = el.dataset.setupName;
   if (indexAttr === undefined) return;
   const index = Number(indexAttr);
@@ -1005,11 +1144,26 @@ function handleKeydown(event: KeyboardEvent): void {
   if (!ui.refereeOpen && !ui.rulesOpen && !ui.changelogOpen && !ui.replayOpen) return;
 
   if (event.key === 'Escape') {
+    // 技能详情页内按 Esc：先返回技能列表（不直接关闭手札）。
+    if (
+      ui.rulesOpen &&
+      ui.rulesSkillId &&
+      !ui.refereeOpen &&
+      !ui.changelogOpen &&
+      !ui.replayOpen
+    ) {
+      const previous = ui.rulesSkillId;
+      ui.rulesSkillId = null;
+      render();
+      focusRuleSkill(previous);
+      return;
+    }
     const wasRules = ui.rulesOpen && !ui.refereeOpen && !ui.changelogOpen && !ui.replayOpen;
     const wasChangelog = ui.changelogOpen && !ui.refereeOpen && !ui.rulesOpen && !ui.replayOpen;
     const wasReplay = ui.replayOpen && !ui.refereeOpen && !ui.rulesOpen && !ui.changelogOpen;
     ui.refereeOpen = false;
     ui.rulesOpen = false;
+    ui.rulesSkillId = null;
     ui.changelogOpen = false;
     ui.replayOpen = false;
     stopReplay();
@@ -1115,20 +1269,22 @@ function renderAppShell(): string {
     body = renderPickView(game, ui);
   } else if (ui.screen === 'turn') {
     body = renderTurnView(game, ui);
+  } else if (ui.screen === 'reveal') {
+    body = renderRevealView(game);
   } else {
     body = renderResultView(game);
   }
 
   const modal = game && ui.refereeOpen ? renderRefereeModal(game, ui) : '';
   const replayModal = game && ui.replayOpen ? renderReplayModal(game, ui) : '';
-  const rulesModal = ui.rulesOpen ? renderRulesModal() : '';
+  const rulesModal = ui.rulesOpen ? renderRulesModal(ui.rulesSkillId) : '';
   const changelogModal = ui.changelogOpen ? renderChangelogModal() : '';
   const notice =
     ui.screen === 'pick' || ui.screen === 'turn' ? renderNotice(ui) : '';
   return `
     <div class="app-shell">
       ${renderTopbar(game, ui)}
-      <main class="main">${body}</main>
+      <main class="main${ui.screen === 'turn' ? ' main--turn' : ''}">${body}</main>
     </div>
     ${notice}
     ${rulesModal}

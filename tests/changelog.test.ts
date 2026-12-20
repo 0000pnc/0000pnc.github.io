@@ -27,17 +27,21 @@ function compareVersion(a: string, b: string): number {
 const CATEGORIES: ChangeCategory[] = ['规则', '体验', 'AI', '美术', '工程'];
 
 describe('版本更新日志', () => {
-  it('当前版本为 v1.2，位于日志最上方，并保留 v1.1 与 v1.0 历史记录', () => {
-    expect(CURRENT_VERSION).toBe('v1.2');
+  it('当前版本为 v1.3，位于日志最上方，并保留 v1.2、v1.1 与 v1.0 历史记录', () => {
+    expect(CURRENT_VERSION).toBe('v1.3');
     expect(RULES_VERSION).toBe('v1.0');
-    expect(CHANGELOG.length).toBeGreaterThanOrEqual(3);
-    expect(CHANGELOG[0].version).toBe('v1.2');
+    expect(CHANGELOG.length).toBeGreaterThanOrEqual(4);
+    expect(CHANGELOG[0].version).toBe('v1.3');
     expect(CHANGELOG[0].tag).toBe('当前版本');
     expect(latestChangelog()).toBe(CHANGELOG[0]);
 
+    const v12 = CHANGELOG.find((entry) => entry.version === 'v1.2');
+    expect(v12).toBeDefined();
+    expect(v12?.tag).toBe('上一版本');
+
     const v11 = CHANGELOG.find((entry) => entry.version === 'v1.1');
     expect(v11).toBeDefined();
-    expect(v11?.tag).toBe('上一版本');
+    expect(v11?.tag).toBe('历史版本');
 
     const v10 = CHANGELOG.find((entry) => entry.version === 'v1.0');
     expect(v10).toBeDefined();
@@ -62,17 +66,40 @@ describe('版本更新日志', () => {
     }
   });
 
-  it('v1.2 记录本版关键改动：裁判面板隐藏后公开、完整对局回放、公开日志移到左侧栏', () => {
+  it('v1.3 记录本版关键改动，v1.2 / v1.1 / v1.0 保留各自历史记录', () => {
     const text = latestChangelog()
       .changes.map((change) => change.text)
       .join('\n');
-    expect(text).toContain('隐藏裁判面板');
-    expect(text).toContain('裁判面板（公开复盘）');
+    expect(text).toContain('棋盘大小');
+    expect(text).toContain('4~10');
+    expect(text).toContain('一局最多进行 5 次「搜区」');
+    expect(text).toContain('非法目标不扣次数');
+    expect(text).toContain('攻击提示');
+    expect(text).toContain('阵亡');
+    expect(text).toContain('只显示一轮');
+    expect(text).toContain('雾散');
     expect(text).toContain('对局回放');
+    expect(text).toContain('回放棋盘');
+    expect(text).toContain('原位更新');
+    expect(text).toContain('技能详情页');
+    expect(text).toContain('动态演示');
+    expect(text).toContain('重播动画');
     expect(text).toContain('死斗');
     expect(text).toContain('公开日志');
-    expect(text).toContain('左侧栏');
-    expect(text).toContain('133 个用例');
+    expect(text).toContain('左上');
+    expect(text).toContain('149 个用例');
+    // 裁判面板隐藏后公开属于 v1.2 的改动，不应重复归入 v1.3。
+    expect(text).not.toContain('隐藏裁判面板');
+
+    const v12Text = CHANGELOG.find((entry) => entry.version === 'v1.2')!
+      .changes.map((change) => change.text)
+      .join('\n');
+    expect(v12Text).toContain('隐藏裁判面板');
+    expect(v12Text).toContain('裁判面板（公开复盘）');
+    expect(v12Text).toContain('对局回放');
+    expect(v12Text).toContain('左侧栏');
+    expect(v12Text).toContain('133 个用例');
+    expect(v12Text).not.toContain('棋盘大小');
 
     const v11Text = CHANGELOG.find((entry) => entry.version === 'v1.1')!
       .changes.map((change) => change.text)

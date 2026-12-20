@@ -25,6 +25,7 @@ import {
   PlayerState,
   activePosition,
   allCoords,
+  boardSizeFor,
   coordsEqual,
   coordKey,
   diagonalNeighbors,
@@ -207,7 +208,10 @@ export function describeAttackOutcome(
 // ---------------------------------------------------------------------------
 
 /** 普通攻击 / 补刀：自己所在格 + 上下左右相邻格（受当前棋盘尺寸约束）。 */
-export function getNormalAttackTargets(player: PlayerState, size: number = BOARD_SIZE): Coord[] {
+export function getNormalAttackTargets(
+  player: PlayerState,
+  size: number = boardSizeFor(player),
+): Coord[] {
   const pos = activePosition(player);
   if (!pos) return [];
   return [pos, ...orthogonalNeighbors(pos, size)];
@@ -216,7 +220,7 @@ export function getNormalAttackTargets(player: PlayerState, size: number = BOARD
 export function validateNormalAttackTarget(
   player: PlayerState,
   target: Coord,
-  size: number = BOARD_SIZE,
+  size: number = boardSizeFor(player),
 ): string | null {
   const pos = activePosition(player);
   if (!pos) return '尚未选择初始位置，无法攻击。';
@@ -227,7 +231,10 @@ export function validateNormalAttackTarget(
 }
 
 /** 金刀：斜对角相邻 1 格（不含自己所在格）。 */
-export function getGoldenBladeTargets(player: PlayerState, size: number = BOARD_SIZE): Coord[] {
+export function getGoldenBladeTargets(
+  player: PlayerState,
+  size: number = boardSizeFor(player),
+): Coord[] {
   const pos = activePosition(player);
   if (!pos) return [];
   return diagonalNeighbors(pos, size);
@@ -236,7 +243,7 @@ export function getGoldenBladeTargets(player: PlayerState, size: number = BOARD_
 export function validateGoldenBladeTarget(
   player: PlayerState,
   target: Coord,
-  size: number = BOARD_SIZE,
+  size: number = boardSizeFor(player),
 ): string | null {
   const pos = activePosition(player);
   if (!pos) return '尚未选择初始位置，无法攻击。';
@@ -267,7 +274,10 @@ export function validateCurseTarget(target: Coord, size: number = BOARD_SIZE): s
 // ---------------------------------------------------------------------------
 
 /** 重击：周围一圈 8 格（正交 + 斜角），不含自己格。 */
-export function getHeavyStrikeTargets(player: PlayerState, size: number = BOARD_SIZE): Coord[] {
+export function getHeavyStrikeTargets(
+  player: PlayerState,
+  size: number = boardSizeFor(player),
+): Coord[] {
   const pos = activePosition(player);
   if (!pos) return [];
   const targets: Coord[] = [];
@@ -282,7 +292,10 @@ export function getHeavyStrikeTargets(player: PlayerState, size: number = BOARD_
 }
 
 /** 尖刺：上下左右距离 1 和 2 的十字 8 格，不含自己格。 */
-export function getSpikeTargets(player: PlayerState, size: number = BOARD_SIZE): Coord[] {
+export function getSpikeTargets(
+  player: PlayerState,
+  size: number = boardSizeFor(player),
+): Coord[] {
   const pos = activePosition(player);
   if (!pos) return [];
   const targets: Coord[] = [];
@@ -299,7 +312,7 @@ export function getSpikeTargets(player: PlayerState, size: number = BOARD_SIZE):
 export function getCrushTargets(
   player: PlayerState,
   direction: Direction,
-  size: number = BOARD_SIZE,
+  size: number = boardSizeFor(player),
 ): Coord[] {
   const pos = activePosition(player);
   if (!pos) return [];

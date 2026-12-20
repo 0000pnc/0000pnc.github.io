@@ -29,6 +29,37 @@ export type BoardHighlight = {
   interactive?: boolean;
 };
 
+/**
+ * 公开棋盘临时标记（只显示一轮）：
+ * - attacks：被攻击过的格子 key（渲染「×」）；
+ * - deaths：阵亡玩家公开位置 key → 公开显示的棋子。
+ */
+export type BoardPublicMarks = {
+  attacks: Set<string>;
+  deaths: Map<string, Array<{ name: string; seatIndex: number }>>;
+};
+
+function publicMarkHtml(
+  key: string,
+  marks?: BoardPublicMarks,
+): { x: string; tokens: string; hasAttack: boolean; hasDeath: boolean } {
+  const hasAttack = marks?.attacks.has(key) ?? false;
+  const deaths = marks?.deaths.get(key) ?? [];
+  const tokens = deaths
+    .map((item) =>
+      tokenMarkup(item.name, item.seatIndex, {
+        size: 'md',
+        title: `${item.name}：已阵亡于此格 ${key}（公开显示一轮）`,
+        extraClass: 'token--fallen',
+      }),
+    )
+    .join('');
+  const x = hasAttack
+    ? `<span class="cell-attack-mark" aria-label="被攻击的格子" title="本轮被攻击的格子">×</span>`
+    : '';
+  return { x, tokens, hasAttack, hasDeath: deaths.length > 0 };
+}
+
 function boardShell(
   gridHtml: string,
   size: number,
@@ -38,8 +69,9 @@ function boardShell(
 ): string {
   const letters = COL_LETTERS.slice(0, size);
   const rows = Array.from({ length: size }, (_, index) => index + 1);
+  const frameStyle = `--board-size:${size};${style ? style : ''}`;
   return `
-    <div class="board-frame${size === DUEL_SIZE ? ' board-frame--duel' : ''} ${extraClass}"${style ? ` style="${style}"` : ''}>
+    <div class="board-frame${size === DUEL_SIZE ? ' board-frame--duel' : ''} ${extraClass}" style="${frameStyle}">
       <div class="board-top" aria-hidden="true">
         <span class="board-corner"></span>
         <div class="col-labels${size === DUEL_SIZE ? ' col-labels--duel' : ''}">
@@ -75,6 +107,7 @@ export function renderPickBoard(
   selected: Coord | null,
   picker: { name: string; seatIndex: number },
   size: number = BOARD_SIZE,
+  marks?: BoardPublicMarks,
 ): string {
   const cells: string[] = [];
   const isDuel = size === DUEL_SIZE;
@@ -90,11 +123,12 @@ export function renderPickBoard(
             title: `${picker.name} 的${isDuel ? '死斗' : '初始'}位置：${key}`,
           })
         : '';
+      const publicMarks = publicMarkHtml(key, marks);
 
       cells.push(`
         <button
           type="button"
-          class="${cx('cell', 'cell--pick', isSelected && 'is-selected')}"
+          class="${cx('cell', 'cell--pick', isSelected && 'is-selected', publicMarks.hasAttack && 'has-attack-mark', publicMarks.hasDeath && 'has-death-mark')}"
           data-action="pick-cell"
           data-coord="${key}"
           data-focus-key="pick-${key}"
@@ -103,7 +137,8 @@ export function renderPickBoard(
         >
           ${cellQuadrantHtml(coord, size)}
           ${cellCoordHtml(key)}
-          <span class="cell-content">${token}</span>
+          ${publicMarks.x}
+          <span class="cell-content">${publicMarks.tokens}${token}</span>
         </button>
       `);
     }
@@ -114,7 +149,7 @@ export function renderPickBoard(
     size,
     'board-frame--pick',
     colorVars(picker.seatIndex),
-    `${isDuel ? '选择死斗站位的 2×2 地图' : '选择初始位置的 6×6 棋盘'}`,
+    `${isDuel ? '选择死斗站位的 2×2 地图' : `选择初始位置的 ${size}×${size} 棋盘`}`,
   );
 }
 
@@ -128,6 +163,7 @@ export function renderTurnBoard(
   highlights: Map<string, BoardHighlight>,
   previewKeys?: Set<string>,
   size: number = BOARD_SIZE,
+  marks?: BoardPublicMarks,
 ): string {
   const ownPos = activePosition(actor);
   if (!ownPos) return '';
@@ -145,7 +181,8 @@ export function renderTurnBoard(
           title: `你的位置：${key}`,
         })
       : '';
-    const content = `${cellQuadrantHtml(coord, size)}${cellCoordHtml(key)}<span class="cell-content">${token}</span>`;
+    const publicMarks = publicMarkHtml(key, marks);
+    const content = `${cellQuadrantHtml(coord, size)}${cellCoordHtml(key)}${publicMarks.x}<span class="cell-content">${publicMarks.tokens}${token}</span>`;
 
     if (highlight && highlight.interactive !== false) {
       const toneLabel =
@@ -166,6 +203,8 @@ export function renderTurnBoard(
             isPreview && 'is-preview',
             isOwn && 'is-own',
             highlight.selected && 'is-selected',
+            publicMarks.hasAttack && 'has-attack-mark',
+            publicMarks.hasDeath && 'has-death-mark',
           )}"
           data-action="board-target"
           data-coord="${key}"
@@ -187,6 +226,8 @@ export function renderTurnBoard(
             `hl-${highlight.tone}`,
             isOwn && 'is-own',
             highlight.selected && 'is-selected',
+            publicMarks.hasAttack && 'has-attack-mark',
+            publicMarks.hasDeath && 'has-death-mark',
           )}"
           data-coord="${key}"
           aria-label="${key}（技能范围）"
@@ -196,7 +237,7 @@ export function renderTurnBoard(
       `);
     } else {
       cells.push(`
-        <div class="${cx('cell', isPreview && 'is-preview', isOwn && 'is-own')}" data-coord="${key}">
+        <div class="${cx('cell', isPreview && 'is-preview', isOwn && 'is-own', publicMarks.hasAttack && 'has-attack-mark', publicMarks.hasDeath && 'has-death-mark')}" data-coord="${key}">
           ${content}
         </div>
       `);
@@ -210,7 +251,7 @@ export function renderTurnBoard(
     colorVars(seatIndex),
     size === DUEL_SIZE
       ? '2×2 死斗棋盘，仅显示你的位置与合法目标格'
-      : '6×6 雾中棋盘，仅显示你的位置与合法目标格',
+      : `${size}×${size} 雾中棋盘，仅显示你的位置与合法目标格`,
   );
 }
 
@@ -237,7 +278,7 @@ export function buildTokensByCoord(
 
 export function renderRefereeBoard(state: GameState): string {
   const isDuel = state.phase === 'duel' && !!state.duel;
-  const size = isDuel ? DUEL_SIZE : BOARD_SIZE;
+  const size = isDuel ? DUEL_SIZE : state.boardSize;
   const byCoord = buildTokensByCoord(state);
   const cells: string[] = [];
 
@@ -276,13 +317,47 @@ export function renderRefereeBoard(state: GameState): string {
 }
 
 /**
- * 对局回放棋盘：按任意一步的状态快照渲染全部存活玩家的真实位置。
- * 死斗阶段（选位中出现死斗站位或死斗进行中）使用 2×2 棋盘；其余时候使用 6×6 主棋盘。
+ * 从回放快照中提取当前棋盘（主棋盘或死斗 2×2）仍在显示期内的公开临时标记：
+ * 攻击「×」与阵亡玩家位置公开，显示规则与局内完全一致（按快照的回合序号判断一轮）。
  */
-export function renderReplayBoard(snapshot: ReplaySnapshot): string {
+export function replayMarksForSnapshot(
+  snapshot: ReplaySnapshot,
+  isDuel: boolean,
+): BoardPublicMarks | undefined {
+  const scope = isDuel ? 'duel' : 'main';
+  const marks = snapshot.boardMarks.filter(
+    (mark) => mark.scope === scope && snapshot.turnNumber < mark.expiresAtTurn,
+  );
+  if (marks.length === 0) return undefined;
+  const attacks = new Set<string>();
+  const deaths = new Map<string, Array<{ name: string; seatIndex: number }>>();
+  for (const mark of marks) {
+    const key = coordKey(mark.coord);
+    if (mark.kind === 'attack') {
+      attacks.add(key);
+    } else if (mark.playerId) {
+      const seatIndex = snapshot.players.findIndex((player) => player.id === mark.playerId);
+      const player = snapshot.players[seatIndex];
+      if (!player) continue;
+      const list = deaths.get(key) ?? [];
+      list.push({ name: player.name, seatIndex });
+      deaths.set(key, list);
+    }
+  }
+  if (attacks.size === 0 && deaths.size === 0) return undefined;
+  return { attacks, deaths };
+}
+
+/**
+ * 对局回放棋盘：按任意一步的状态快照渲染全部存活玩家的真实位置，
+ * 并遵循与局内相同的显示原则：攻击格显示「×」、阵亡玩家位置公开显示一轮。
+ * 死斗阶段（选位中出现死斗站位或死斗进行中）使用 2×2 棋盘；其余时候使用 N×N 主棋盘。
+ */
+export function renderReplayBoard(snapshot: ReplaySnapshot, marks?: BoardPublicMarks): string {
   const hasDuelPositions = snapshot.players.some((player) => player.inDuel && !!player.duelPosition);
   const isDuel = !!snapshot.duel && (snapshot.duel.stage === 'active' || hasDuelPositions);
-  const size = isDuel ? DUEL_SIZE : BOARD_SIZE;
+  const size = isDuel ? DUEL_SIZE : snapshot.boardSize;
+  const publicMarks = marks ?? replayMarksForSnapshot(snapshot, isDuel);
   const byCoord = new Map<string, Array<{ player: ReplayPlayerSnapshot; seatIndex: number }>>();
 
   snapshot.players.forEach((player, seatIndex) => {
@@ -305,6 +380,7 @@ export function renderReplayBoard(snapshot: ReplaySnapshot): string {
   for (const coord of allCoords(size)) {
     const key = coordKey(coord);
     const occupants = byCoord.get(key) ?? [];
+    const mark = publicMarkHtml(key, publicMarks);
     const tokens = occupants
       .map(({ player, seatIndex }) =>
         tokenMarkup(player.name, seatIndex, {
@@ -319,10 +395,13 @@ export function renderReplayBoard(snapshot: ReplaySnapshot): string {
         'cell--referee',
         occupants.length > 0 && 'is-occupied',
         occupants.length >= 5 && 'is-crowded',
+        mark.hasAttack && 'has-attack-mark',
+        mark.hasDeath && 'has-death-mark',
       )}" data-coord="${key}">
         ${cellQuadrantHtml(coord, size)}
         ${cellCoordHtml(key)}
-        <span class="cell-content cell-content--stack">${tokens}</span>
+        ${mark.x}
+        <span class="cell-content cell-content--stack">${mark.tokens}${tokens}</span>
       </div>
     `);
   }
@@ -333,5 +412,54 @@ export function renderReplayBoard(snapshot: ReplaySnapshot): string {
     'board-frame--referee board-frame--replay',
     '',
     isDuel ? '对局回放：死斗 2×2 真实站位' : '对局回放：全部存活玩家真实位置',
+  );
+}
+
+/** 对局结束时展示全部玩家（含已淘汰者）最后所在位置的公开棋盘。 */
+export function renderFinalRevealBoard(state: GameState): string {
+  const size = state.boardSize;
+  const byCoord = new Map<string, Array<{ player: PlayerState; seatIndex: number; dead: boolean }>>();
+  state.players.forEach((player, seatIndex) => {
+    if (!player.position) return;
+    const key = coordKey(player.position);
+    const list = byCoord.get(key) ?? [];
+    list.push({ player, seatIndex, dead: !player.alive });
+    byCoord.set(key, list);
+  });
+
+  const cells: string[] = [];
+  for (const coord of allCoords(size)) {
+    const key = coordKey(coord);
+    const occupants = byCoord.get(key) ?? [];
+    const hasDead = occupants.some((item) => item.dead);
+    const tokens = occupants
+      .map(({ player, seatIndex, dead }) =>
+        tokenMarkup(player.name, seatIndex, {
+          size: 'sm',
+          title: `${player.name}：${key}${dead ? '（已淘汰）' : ''}`,
+          extraClass: dead ? 'token--fallen' : '',
+        }),
+      )
+      .join('');
+    cells.push(`
+      <div class="${cx(
+        'cell',
+        'cell--referee',
+        occupants.length > 0 && 'is-occupied',
+        hasDead && 'cell--fallen',
+        occupants.length >= 5 && 'is-crowded',
+      )}" data-coord="${key}">
+        ${cellCoordHtml(key)}
+        <span class="cell-content cell-content--stack">${tokens}</span>
+      </div>
+    `);
+  }
+
+  return boardShell(
+    cells.join(''),
+    size,
+    'board-frame--referee board-frame--final',
+    '',
+    `对局结束：全部玩家位置（${size}×${size}）`,
   );
 }

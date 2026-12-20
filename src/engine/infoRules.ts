@@ -138,9 +138,9 @@ export function describeInspectLine(
   return { text, event };
 }
 
-/** 行、列统一用 0~5 的序号；主棋盘行对应 1~6，列对应 a~f。 */
-export function validateLineIndex(index: number): string | null {
-  if (!Number.isInteger(index) || index < 0 || index >= BOARD_SIZE) {
+/** 行、列统一用 0 起的序号；主棋盘范围由当前棋盘尺寸决定（默认 0~5）。 */
+export function validateLineIndex(index: number, size: number = BOARD_SIZE): string | null {
+  if (!Number.isInteger(index) || index < 0 || index >= size) {
     return '必须选择棋盘上的一行或一列。';
   }
   return null;

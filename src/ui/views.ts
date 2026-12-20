@@ -2,12 +2,17 @@
 
 import {
   AiDifficulty,
+  BOARD_SIZE,
   COL_LETTERS,
   Coord,
   DIRECTIONS,
+  DUEL_SIZE,
   Direction,
   GameState,
   LogEntry,
+  MAX_BOARD_SIZE,
+  MIN_BOARD_SIZE,
+  SEARCH_AREA_LIMIT,
   PlayerState,
   ReplayPlayerSnapshot,
   ReplaySnapshot,
@@ -36,6 +41,7 @@ import {
   getSpikeTargets,
 } from '../engine/attackRules';
 import { isConcealed, lineLabel } from '../engine/infoRules';
+import { getActiveBoardMarks } from '../engine/turnEngine';
 import {
   SKILL_ORDER,
   SKILLS,
@@ -46,14 +52,18 @@ import type { UiState } from './types';
 import { CHANGELOG, CURRENT_VERSION, RULES_VERSION } from './changelog';
 import { escapeHtml, cx } from './dom';
 import { icon, SKILL_ICONS, type IconName } from './icons';
+import { renderSkillGuideModal } from './skillGuide';
 import { colorVars, tokenMarkup } from './theme';
 import {
   type BoardHighlight,
+  type BoardPublicMarks,
   type HighlightTone,
+  renderFinalRevealBoard,
   renderPickBoard,
   renderRefereeBoard,
   renderReplayBoard,
   renderTurnBoard,
+  replayMarksForSnapshot,
 } from './board';
 
 // ---------------------------------------------------------------------------
@@ -119,6 +129,37 @@ function errorHtml(error: string | null): string {
 
 function targetKey(coord: Coord | null): string | null {
   return coord ? coordKey(coord) : null;
+}
+
+/** 取当前棋盘（主棋盘 / 死斗 2×2）仍在显示期内（一轮内）的公开临时标记。 */
+function boardMarksFor(game: GameState, scope: 'main' | 'duel'): BoardPublicMarks | undefined {
+  const marks = getActiveBoardMarks(game).filter((mark) => mark.scope === scope);
+  if (marks.length === 0) return undefined;
+  const attacks = new Set<string>();
+  const deaths = new Map<string, Array<{ name: string; seatIndex: number }>>();
+  for (const mark of marks) {
+    const key = coordKey(mark.coord);
+    if (mark.kind === 'attack') {
+      attacks.add(key);
+    } else if (mark.playerId) {
+      const player = getPlayer(game, mark.playerId);
+      if (!player) continue;
+      const list = deaths.get(key) ?? [];
+      list.push({ name: player.name, seatIndex: getPlayerIndex(game, player.id) });
+      deaths.set(key, list);
+    }
+  }
+  if (attacks.size === 0 && deaths.size === 0) return undefined;
+  return { attacks, deaths };
+}
+
+function boardMarksLegendHtml(marks: BoardPublicMarks | undefined): string {
+  if (!marks) return '';
+  const parts: string[] = [];
+  if (marks.attacks.size > 0) parts.push('<span class="board-legend-item"><i class="legend-x">×</i> 被攻击的格子</span>');
+  if (marks.deaths.size > 0) parts.push('<span class="board-legend-item"><i class="legend-fallen"></i> 阵亡玩家公开位置</span>');
+  if (parts.length === 0) return '';
+  return `<div class="board-mark-legend" role="note">${parts.join('')}<small>仅显示一轮</small></div>`;
 }
 
 function skillUsageLabel(actor: PlayerState): string {
@@ -188,9 +229,9 @@ export function renderTopbar(game: GameState | null, ui: UiState): string {
         <i class="version-pill-dot" aria-hidden="true"></i>
       </button>
     `;
-  } else if (game && (ui.screen === 'turn' || ui.screen === 'result')) {
+  } else if (game && (ui.screen === 'turn' || ui.screen === 'reveal' || ui.screen === 'result')) {
     const status =
-      ui.screen === 'result'
+      ui.screen === 'result' || ui.screen === 'reveal'
         ? '对局结束'
         : game.phase === 'duel'
           ? `死斗 · 第 ${game.turnNumber} 回合`
@@ -324,6 +365,13 @@ const AI_DIFFICULTY_ORDER: readonly AiDifficulty[] = ['easy', 'normal', 'hard'];
 export function renderSetupView(ui: UiState): string {
   const { count, entries } = ui.setup;
   const difficulty = ui.setup.difficulty;
+  const boardSize = ui.setup.boardSize;
+  const previewSize =
+    Number.isInteger(boardSize) && boardSize >= MIN_BOARD_SIZE && boardSize <= MAX_BOARD_SIZE
+      ? boardSize
+      : null;
+  const boardSizeInputValue = Number.isFinite(boardSize) ? String(boardSize) : '';
+  const boardSizeText = previewSize ? `${previewSize}×${previewSize}` : '?×?';
   const availableSkills = SKILL_ORDER.filter(
     (skillId) => count === 2 || skillId !== 'stun',
   );
@@ -405,11 +453,11 @@ export function renderSetupView(ui: UiState): string {
           </div>
           <p class="hero-lead">雾里看不见对手，也别让对手看见你。</p>
           <p class="hero-desc">
-            在 6×6 的雾中棋盘上秘密选位、试探、出手。机器裁判替你守住每一格秘密，
+            在 ${boardSizeText} 的雾中棋盘上秘密选位、试探、出手。机器裁判替你守住每一格秘密，
             直到雾散，只剩最后一名存活者。
           </p>
           <div class="hero-chips">
-            <span class="hero-chip">${icon('grid')} 6×6 雾中棋盘</span>
+            <span class="hero-chip">${icon('grid')} ${boardSizeText} 雾中棋盘（可定制）</span>
             <span class="hero-chip">${icon('domain')} 2×2 死斗</span>
             <span class="hero-chip">${icon('le')} 5 种普通操作</span>
             <span class="hero-chip">${icon('sparkles')} 15 种可选技能</span>
@@ -457,6 +505,32 @@ export function renderSetupView(ui: UiState): string {
             </div>
           </div>
 
+          <div class="field-block board-size-block">
+            <div class="field-label-row">
+              <label class="field-label" for="setup-board-size">棋盘大小</label>
+              <small class="field-hint">${MIN_BOARD_SIZE} ~ ${MAX_BOARD_SIZE} 格 · 默认 ${BOARD_SIZE}×${BOARD_SIZE}</small>
+            </div>
+            <div class="board-size-row">
+              <input
+                id="setup-board-size"
+                class="input board-size-input"
+                type="number"
+                min="${MIN_BOARD_SIZE}"
+                max="${MAX_BOARD_SIZE}"
+                step="1"
+                inputmode="numeric"
+                autocomplete="off"
+                value="${boardSizeInputValue}"
+                data-setup-board-size
+                data-focus-key="board-size"
+                aria-describedby="board-size-preview"
+              />
+              <span class="board-size-x" aria-hidden="true">×</span>
+              <span class="board-size-preview" id="board-size-preview" data-board-size-preview>${boardSizeText} 棋盘</span>
+            </div>
+            <p class="field-hint board-size-note">主棋盘按 N×N 生成；死斗地图固定 2×2。</p>
+          </div>
+
           <div class="field-block ai-difficulty-block">
             <div class="field-label-row">
               <span class="field-label" id="ai-difficulty-label">AI 难度</span>
@@ -486,7 +560,7 @@ export function renderSetupView(ui: UiState): string {
           <div class="setup-foot">
             <p class="setup-note">
               ${icon('info')}
-              <span>技能选择公开；初始位置按随机顺序秘密选择，可以重叠。选位顺序即行动顺序；「眩晕」仅双人局可选。</span>
+              <span>技能选择公开；初始位置按随机顺序秘密选择，可以重叠。选位顺序即行动顺序；「眩晕」仅双人局可选；棋盘大小 ${MIN_BOARD_SIZE}~${MAX_BOARD_SIZE} 可调，默认 ${BOARD_SIZE}×${BOARD_SIZE}。</span>
             </p>
             <p class="setup-note setup-note--ai">
               ${icon('users')}
@@ -667,7 +741,8 @@ export function renderPickView(game: GameState, ui: UiState): string {
   const selectedKey = targetKey(selected);
 
   const isDuelPick = game.phase === 'duel' && game.duel?.stage === 'picking';
-  const boardSize = isDuelPick ? 2 : 6;
+  const boardSize = isDuelPick ? DUEL_SIZE : game.boardSize;
+  const publicMarks = boardMarksFor(game, isDuelPick ? 'duel' : 'main');
   const pickIndex = isDuelPick && game.duel ? game.duel.pickIndex : game.pickIndex;
   const total = isDuelPick && game.duel ? game.duel.order.length : game.turnOrder.length;
   const firstMover = isDuelPick
@@ -725,7 +800,8 @@ export function renderPickView(game: GameState, ui: UiState): string {
             <span class="privacy-pill">${icon('lock')} 位置不公开</span>
           </div>
           <div class="panel board-panel">
-            ${renderPickBoard(selected, { name: player.name, seatIndex: seat }, boardSize)}
+            ${renderPickBoard(selected, { name: player.name, seatIndex: seat }, boardSize, publicMarks)}
+            ${boardMarksLegendHtml(publicMarks)}
             <div class="board-caption">
               ${icon(isDuelPick ? 'domain' : 'grid')}
               <span>${caption}</span>
@@ -946,10 +1022,10 @@ function buildTurnVisual(game: GameState, actor: PlayerState, ui: UiState): Turn
   const highlights = new Map<string, BoardHighlight>();
   let previewKeys: Set<string> | undefined;
   const inDuel = actor.inDuel;
-  const size = inDuel ? 2 : 6;
+  const size = inDuel ? DUEL_SIZE : game.boardSize;
   let caption = inDuel
-    ? '死斗只显示你的位置；其他参与者的位置不会出现在棋盘上。'
-    : '只显示你的位置；其他玩家的位置不会出现在棋盘上。';
+    ? '死斗只显示你的位置；其他参与者的位置不会出现在棋盘上（被攻击格与阵亡位置会公开显示一轮）。'
+    : '只显示你的位置；其他玩家的位置不会出现在棋盘上（被攻击格与阵亡位置会公开显示一轮）。';
 
   const add = (
     coords: Coord[],
@@ -965,7 +1041,7 @@ function buildTurnVisual(game: GameState, actor: PlayerState, ui: UiState): Turn
 
   const awaitingFinisher = game.pendingFinisher?.playerId === actor.id;
   if (awaitingFinisher) {
-    add(getNormalAttackTargets(actor, 6), 'attack', targetKey(ui.finisherTarget));
+    add(getNormalAttackTargets(actor, size), 'attack', targetKey(ui.finisherTarget));
     return {
       highlights,
       caption: '补刀：在棋盘上选择自己所在格或上下左右相邻格作为追加攻击目标。',
@@ -1009,7 +1085,7 @@ function buildTurnVisual(game: GameState, actor: PlayerState, ui: UiState): Turn
       break;
     }
     case 'bow': {
-      add(getBowTargets(), 'attack', selectedKey);
+      add(getBowTargets(size), 'attack', selectedKey);
       caption = '弓箭：选择棋盘上任意一格作为目标。';
       break;
     }
@@ -1038,7 +1114,7 @@ function buildTurnVisual(game: GameState, actor: PlayerState, ui: UiState): Turn
       break;
     }
     case 'curse': {
-      add(getBowTargets(6), 'curse', selectedKey);
+      add(getBowTargets(size), 'curse', selectedKey);
       caption = '诅咒：选择主棋盘任意一格；确认后公开目标格与结果。';
       break;
     }
@@ -1048,7 +1124,10 @@ function buildTurnVisual(game: GameState, actor: PlayerState, ui: UiState): Turn
       break;
     }
     case 'searchArea': {
-      caption = '搜区：在行动面板选择一名其他存活玩家（隐秘玩家不可指定；死斗中不可用）。';
+      caption =
+        actor.searchUsesLeft > 0
+          ? `搜区（每位玩家一局最多 ${SEARCH_AREA_LIMIT} 次，你本局剩余 ${actor.searchUsesLeft} 次）：在行动面板选择一名其他存活玩家（隐秘玩家不可指定；死斗中不可用）。`
+          : `搜区：每位玩家一局最多 ${SEARCH_AREA_LIMIT} 次，你本局次数已用完，请选择其他行动。`;
       break;
     }
     case 'inspectLine': {
@@ -1059,7 +1138,9 @@ function buildTurnVisual(game: GameState, actor: PlayerState, ui: UiState): Turn
     case 'flashlight': {
       if (ui.lineIndex !== null) {
         const coords =
-          ui.lineType === 'row' ? coordsInRow(ui.lineIndex + 1) : coordsInCol(ui.lineIndex);
+          ui.lineType === 'row'
+            ? coordsInRow(ui.lineIndex + 1, size)
+            : coordsInCol(ui.lineIndex, size);
         previewKeys = new Set(coords.map(coordKey));
         caption = `手电预览：${lineLabel(ui.lineType, ui.lineIndex)}；确认后公开该行/列上所有存活玩家（包括自己）。`;
       } else {
@@ -1116,7 +1197,9 @@ function normalOpDescription(
     case 'walkTwo':
       return '恰好 2 步，可拐弯 · 公开出发位置';
     case 'searchArea':
-      return '令一名其他存活玩家公开所在分区';
+      return actor.searchUsesLeft > 0
+        ? `公开目标所在分区 · 本局剩余 ${actor.searchUsesLeft}/${SEARCH_AREA_LIMIT} 次`
+        : `本局 ${SEARCH_AREA_LIMIT} 次搜区已用完`;
     case 'inspectLine':
       return '问目标行/列 · 同时公开自己的列/行';
     case 'normalAttack':
@@ -1132,7 +1215,9 @@ function renderNormalOpButtons(actor: PlayerState, ui: UiState, inDuel: boolean)
   // 规则更新：死斗中不能进行搜区（普通操作 3）与查行列（普通操作 5），面板只列出可用的 1 / 2 / 4。
   return NORMAL_OPS.filter(({ op }) => !inDuel || (op !== 'searchArea' && op !== 'inspectLine'))
     .map(({ op, index, name, glyph }) => {
-      const disabled = op === 'le' && actor.consecutiveLeCount >= 2;
+      const disabled =
+        (op === 'le' && actor.consecutiveLeCount >= 2) ||
+        (op === 'searchArea' && actor.searchUsesLeft <= 0);
       const selected = isSelectionType(ui.selection, op);
       return `
       <button
@@ -1548,7 +1633,7 @@ function renderSelectionDetail(
     case 'searchArea': {
       title = '搜区';
       glyph = 'searchArea';
-      desc = '选择一名其他存活玩家，机器裁判会公开其当前所在四分区（左上 / 右上 / 左下 / 右下）。隐秘玩家不能被指定。死斗中不能进行搜区。';
+      desc = `选择一名其他存活玩家，机器裁判会公开其当前所在四分区（左上 / 右上 / 左下 / 右下）。每位玩家一局最多进行 ${SEARCH_AREA_LIMIT} 次搜区，你本局剩余 ${actor.searchUsesLeft} 次。隐秘玩家不能被指定；死斗中不能进行搜区。`;
       const target = ui.supportTargetId ? getPlayer(game, ui.supportTargetId) : undefined;
       const validTarget =
         target &&
@@ -1556,9 +1641,17 @@ function renderSelectionDetail(
         target.id !== actor.id &&
         target.inDuel === actor.inDuel &&
         !isConcealed(target);
-      body = `<div class="field-block"><span class="field-label">选择目标玩家</span>${renderTargetChips(game, actor, ui)}</div>`;
-      confirmLabel = validTarget ? `确认搜区 ${target.name}` : '请选择目标玩家';
-      confirmEnabled = !!validTarget;
+      body = `
+        <div class="callout callout-info">${icon('searchArea')}<span>本局搜区次数：剩余 <b>${actor.searchUsesLeft}</b> / ${SEARCH_AREA_LIMIT} 次（每成功搜区一次扣 1 次；非法目标不扣次数）。</span></div>
+        <div class="field-block"><span class="field-label">选择目标玩家</span>${renderTargetChips(game, actor, ui)}</div>
+      `;
+      confirmLabel =
+        actor.searchUsesLeft > 0
+          ? validTarget
+            ? `确认搜区 ${target.name}（剩余 ${actor.searchUsesLeft} 次）`
+            : '请选择目标玩家'
+          : `本局 ${SEARCH_AREA_LIMIT} 次搜区已用完`;
+      confirmEnabled = !!validTarget && actor.searchUsesLeft > 0;
       break;
     }
     case 'inspectLine': {
@@ -1601,8 +1694,8 @@ function renderSelectionDetail(
         </div>
         <div class="field-block">
           <span class="field-label">${ui.lineType === 'row' ? '选择行' : '选择列'}</span>
-          <div class="line-picker" role="group" aria-label="${ui.lineType === 'row' ? '选择行' : '选择列'}">
-            ${[0, 1, 2, 3, 4, 5]
+          <div class="line-picker" role="group" aria-label="${ui.lineType === 'row' ? '选择行' : '选择列'}" style="--line-count:${game.boardSize}">
+            ${Array.from({ length: game.boardSize }, (_, index) => index)
               .map((index) => {
                 const label = ui.lineType === 'row' ? String(index + 1) : COL_LETTERS[index];
                 const selected = ui.lineIndex === index;
@@ -1824,7 +1917,8 @@ export function renderTurnView(game: GameState, ui: UiState): string {
       ? `死斗行动顺序 ${duel.currentIndex + 1}/${duel.order.length}`
       : `行动顺序 ${game.currentPlayerIndex + 1}/${game.turnOrder.length}`;
   const headingTail = inDuel ? ' 的死斗回合' : ' 的回合';
-  const boardSize = inDuel ? 2 : 6;
+  const boardSize = inDuel ? DUEL_SIZE : game.boardSize;
+  const publicMarks = boardMarksFor(game, inDuel ? 'duel' : 'main');
 
   return `
     <div class="page turn-page" style="${colorVars(seat)}">
@@ -1842,7 +1936,8 @@ export function renderTurnView(game: GameState, ui: UiState): string {
             <span class="privacy-pill">${icon('lock')} 只显示你的位置</span>
           </div>
           <div class="panel board-panel${inDuel ? ' board-panel--duel' : ''}">
-            ${renderTurnBoard(actorState, seat, visual.highlights, visual.previewKeys, boardSize)}
+            ${renderTurnBoard(actorState, seat, visual.highlights, visual.previewKeys, boardSize, publicMarks)}
+            ${boardMarksLegendHtml(publicMarks)}
             <div class="board-caption">
               ${icon(inDuel ? 'domain' : 'info')}
               <span>${escapeHtml(visual.caption)}</span>
@@ -1864,6 +1959,94 @@ function getTurnPlayers(game: GameState): { player: PlayerState; seatIndex: numb
     return null;
   }
   return { player, seatIndex: getPlayerIndex(game, player.id) };
+}
+
+// ---------------------------------------------------------------------------
+// 对局结束 · 雾散公开全部位置（赢家确认后进入结算）
+// ---------------------------------------------------------------------------
+
+export function renderRevealView(game: GameState): string {
+  const winner = game.result === 'winner' ? getPlayer(game, game.winnerIds[0] ?? '') : undefined;
+  const seat = winner ? getPlayerIndex(game, winner.id) : 0;
+  const isDraw = game.result === 'draw' || !winner;
+  const aliveCount = game.players.filter((player) => player.alive).length;
+
+  const titleHtml = isDraw
+    ? `<h1 class="result-title result-title--draw"><span class="result-icon">${icon('users')}</span><span>平局</span></h1>`
+    : `<h1 class="result-title" style="${colorVars(seat)}">
+         <span class="result-icon result-icon--winner" style="${colorVars(seat)}">${icon('crown')}</span>
+         <span class="result-winner">${tokenMarkup(winner.name, seat, { size: 'xl', title: winner.name })}<span>${escapeHtml(winner.name)}</span></span>
+         <span class="result-win-word">获胜</span>
+       </h1>`;
+
+  const playerList = getTurnOrderedPlayers(game)
+    .map((player) => {
+      const playerSeat = getPlayerIndex(game, player.id);
+      const status = player.alive ? '存活' : '已淘汰';
+      const positionText = player.position ? formatCoord(player.position) : '未知';
+      return `
+        <li class="${cx('reveal-player', !player.alive && 'is-dead', player.id === winner?.id && 'is-winner')}">
+          ${tokenMarkup(player.name, playerSeat, {
+            size: 'sm',
+            title: player.name,
+            extraClass: player.alive ? '' : 'token--fallen',
+          })}
+          <span class="reveal-player-main">
+            <b>${escapeHtml(player.name)}</b>
+            <small>${SKILLS[player.skillId].name} · ${status}</small>
+          </span>
+          <span class="coord-badge">${positionText}</span>
+        </li>
+      `;
+    })
+    .join('');
+
+  const confirmLabel = isDraw ? '确认并进入结算' : `${winner ? winner.name : '赢家'} 确认 · 进入结算`;
+
+  return `
+    <div class="page reveal-page" style="${colorVars(seat)}">
+      <section class="panel reveal-hero" aria-labelledby="reveal-heading">
+        <span class="eyebrow" id="reveal-heading">${icon('eye')} 对局结束 · 雾散</span>
+        ${titleHtml}
+        <p class="result-sub">
+          ${isDraw ? '本次结算后无存活者，本局判为平局。' : '雾已散去，最后一名存活者已经诞生。'}
+          以下是全部玩家（包括已淘汰者）最后所在的位置，确认后进入结算页。
+        </p>
+        <div class="result-meta">
+          <span class="meta-chip">${icon('grid')} ${game.boardSize}×${game.boardSize} 棋盘</span>
+          <span class="meta-chip">${icon('users')} ${game.players.length} 人局</span>
+          <span class="meta-chip">${icon('normalAttack')} 进行到第 ${game.turnNumber} 回合</span>
+          <span class="meta-chip">${icon('shield')} 存活者 ${aliveCount} 人</span>
+        </div>
+      </section>
+
+      <div class="reveal-layout">
+        <section class="panel reveal-board-panel" aria-label="对局结束时全部玩家位置">
+          <div class="panel-title-row">
+            <h3>${icon('grid')} 全部玩家位置 · ${game.boardSize}×${game.boardSize}</h3>
+            <span class="log-count">雾散公开 · 包含已淘汰玩家</span>
+          </div>
+          ${renderFinalRevealBoard(game)}
+        </section>
+        <aside class="panel reveal-side">
+          <div class="panel-title-row">
+            <h3>${icon('users')} 最终名单与位置</h3>
+            <span class="log-count">按行动顺序</span>
+          </div>
+          <ol class="reveal-player-list">${playerList}</ol>
+          <div class="reveal-confirm">
+            <p class="mini-note">${icon('info')} <span>确认后进入结算页；结算页可查看完整「对局回放」与「裁判面板（公开复盘）」。</span></p>
+            <button
+              type="button"
+              class="btn btn-primary btn-lg btn-block"
+              data-action="confirm-result"
+              data-focus-key="confirm-result"
+            >${icon('check')}<span>${escapeHtml(confirmLabel)}</span></button>
+          </div>
+        </aside>
+      </div>
+    </div>
+  `;
 }
 
 // ---------------------------------------------------------------------------
@@ -1893,7 +2076,7 @@ export function renderResultView(game: GameState): string {
           ${isDraw ? '本次结算后无存活者，本局判为平局。' : '最后的存活者已经诞生，其他玩家均已淘汰。'}
         </p>
         <div class="result-meta">
-          <span class="meta-chip">${icon('grid')} 6×6 棋盘</span>
+          <span class="meta-chip">${icon('grid')} ${game.boardSize}×${game.boardSize} 棋盘</span>
           <span class="meta-chip">${icon('users')} ${game.players.length} 人局</span>
           <span class="meta-chip">${icon('normalAttack')} 进行到第 ${game.turnNumber} 回合</span>
           <span class="meta-chip">${icon('shield')} 存活者 ${aliveCount} 人</span>
@@ -2029,7 +2212,7 @@ function renderRefereeLogs(game: GameState): string {
 const RULES_OPS: Array<{ index: string; name: string; text: string }> = [
   { index: '1', name: '了', text: '上下左右走 1 格，不公开位置；最多连续使用 2 个自己的回合。' },
   { index: '2', name: '走 2 步', text: '恰好 2 步、可拐弯；公开出发位置，不公开落点。' },
-  { index: '3', name: '搜区', text: '让一名其他存活玩家公开所在 3×3 分区；隐秘玩家不可指定，死斗中不可用。' },
+  { index: '3', name: '搜区', text: '让一名其他存活玩家公开所在 3×3 分区；每位玩家一局最多进行 5 次搜区；隐秘玩家不可指定，死斗中不可用。' },
   { index: '4', name: '普通攻击', text: '攻击自己所在格或上下左右相邻格；公开目标与结果，攻击自己所在空格会自杀。' },
   {
     index: '5',
@@ -2056,7 +2239,9 @@ const RULES_SKILLS: Array<{ id: SkillId; uses: string; text: string }> = [
   { id: 'stealth', uses: '被动', text: '不能被「搜区」与「查行列」指定为目标；不免疫「手电」；死斗中失效。' },
 ];
 
-export function renderRulesModal(): string {
+export function renderRulesModal(skillId?: SkillId | null): string {
+  if (skillId) return renderSkillGuideModal(skillId);
+
   const opsHtml = RULES_OPS.map(
     (op) => `
       <li class="rules-op">
@@ -2070,12 +2255,22 @@ export function renderRulesModal(): string {
 
   const skillsHtml = RULES_SKILLS.map(
     (skill) => `
-      <li class="rules-skill" data-skill="${skill.id}">
-        <span class="rules-skill-glyph" aria-hidden="true">${icon(SKILL_ICONS[skill.id])}</span>
-        <div class="rules-skill-text">
-          <b>${SKILLS[skill.id].name}<em>${skill.uses}</em></b>
-          <p>${skill.text}</p>
-        </div>
+      <li class="rules-skill-item" data-skill="${skill.id}">
+        <button
+          type="button"
+          class="rules-skill"
+          data-action="open-skill-detail"
+          data-skill="${skill.id}"
+          data-focus-key="rules-skill-${skill.id}"
+          aria-label="查看「${SKILLS[skill.id].name}」技能详情与动态演示"
+        >
+          <span class="rules-skill-glyph" aria-hidden="true">${icon(SKILL_ICONS[skill.id])}</span>
+          <span class="rules-skill-text">
+            <b>${SKILLS[skill.id].name}<em>${skill.uses}</em></b>
+            <span class="rules-skill-desc">${skill.text}</span>
+          </span>
+          <span class="rules-skill-more">演示 ${icon('chevronRight')}</span>
+        </button>
       </li>`,
   ).join('');
 
@@ -2086,7 +2281,7 @@ export function renderRulesModal(): string {
           <div class="rules-head-main">
             <span class="eyebrow">${icon('sparkles')} 雾中手札 · 规则速览</span>
             <h2 id="rules-title">《雾里棋》怎么玩</h2>
-            <p class="rules-lead">在 6×6 的雾中棋盘上，只有你知道自己在哪里。试探、推断、出手——活到最后的人获胜。</p>
+            <p class="rules-lead">在 N×N（默认 6×6，可在主界面定制）的雾中棋盘上，只有你知道自己在哪里。试探、推断、出手——活到最后的人获胜。</p>
           </div>
           <button
             type="button"
@@ -2103,7 +2298,7 @@ export function renderRulesModal(): string {
             <div class="rules-flow-step">
               <span aria-hidden="true">壹</span>
               <b>秘密选位</b>
-              <p>6×6 棋盘任选一格，位置可以重叠。</p>
+              <p>主棋盘任选一格，位置可以重叠。</p>
             </div>
             <div class="rules-flow-arrow" aria-hidden="true">${icon('chevronRight')}</div>
             <div class="rules-flow-step">
@@ -2126,7 +2321,9 @@ export function renderRulesModal(): string {
             </div>
             <ul class="rules-list">
               <li><b>位置私密</b>：你只能看到自己的位置；选位与移动默认不公开。</li>
-              <li><b>日志公开</b>：搜区、查行列、手电、攻击目标与结果等按规则写入公开日志，所有人可见。</li>
+              <li><b>日志公开</b>：搜区、查行列、手电、攻击目标与结果等按规则写入公开日志，所有人可见；桌面端公开日志固定在棋盘左上侧。</li>
+              <li><b>攻击与阵亡提示</b>：发生攻击时，被攻击的格子在所有棋盘上显示「×」；若有玩家阵亡，直接公开显示该玩家的棋子位置；两者都只显示一轮。</li>
+              <li><b>雾散公开</b>：对局结束时先公开全部玩家（含已淘汰者）的最后位置，由赢家确认后进入结算；结算页可查看完整对局回放与裁判面板。</li>
               <li><b>机器裁判</b>：所有结算由机器自动完成；对局进行中不显示裁判面板，对局结束后可在结算页公开查看全部真实状态与裁判记录。</li>
               <li><b>隐秘</b>：拥有「隐秘」的玩家不能被搜区或查行列指定为目标，但不免疫手电；死斗中失效。</li>
             </ul>
@@ -2146,7 +2343,7 @@ export function renderRulesModal(): string {
               <span class="rules-num">03</span>
               <h3>15 种技能（每人开局选 1 个）</h3>
             </div>
-            <p class="rules-p">技能选择公开且允许重复；主动技能消耗一个回合，被动与触发技能在满足条件时自动生效。</p>
+            <p class="rules-p">技能选择公开且允许重复；主动技能消耗一个回合，被动与触发技能在满足条件时自动生效。<b>点击任意技能卡片</b>可进入技能详情页，查看使用案例与动态演示。</p>
             <ul class="rules-skills">${skillsHtml}</ul>
           </section>
 
@@ -2182,7 +2379,7 @@ export function renderRulesModal(): string {
               <h3>${icon('sparkles')} 雾中诀窍</h3>
             </div>
             <ul class="rules-list">
-              <li>连续「了」最多 2 次，之后必须换用其他行动。</li>
+              <li>连续「了」最多 2 次，之后必须换用其他行动；每位玩家一局最多进行 5 次搜区，用完后仍可用查行列。</li>
               <li>「走 2 步」只公开出发位置，落点仍然保密；「查行列」问行会公开自己的列，问列会公开自己的行。</li>
               <li>攻击自己所在空格会自杀——脚下没把握时别乱出手。</li>
               <li>AI 分为简单 / 普通 / 困难三档，均只掌握与人类相同的信息，不会偷看你的隐藏位置；单人模式下 AI 行动结束后会提示「AI 已全部行动完毕」。</li>
@@ -2327,6 +2524,7 @@ export function renderReplayModal(game: GameState, ui: UiState): string {
     !!snapshot.duel &&
     (snapshot.duel.stage === 'active' ||
       snapshot.players.some((player) => player.inDuel && !!player.duelPosition));
+  const replayMarks = replayMarksForSnapshot(snapshot, isDuelBoard);
 
   const playersHtml = snapshot.players
     .map((player, seatIndex) => {
@@ -2404,13 +2602,14 @@ export function renderReplayModal(game: GameState, ui: UiState): string {
             <div class="panel replay-board-panel">
               <div class="replay-board-head">
                 <div class="replay-board-chips">
-                  <span class="turn-chip${isDuelBoard ? ' turn-chip--duel' : ''}">${isDuelBoard ? '死斗 2×2' : '主棋盘 6×6'}</span>
+                  <span class="turn-chip${isDuelBoard ? ' turn-chip--duel' : ''}">${isDuelBoard ? '死斗 2×2' : `主棋盘 ${snapshot.boardSize}×${snapshot.boardSize}`}</span>
                   <span class="meta-chip">${escapeHtml(replayPhaseLabel(snapshot))}</span>
                   <span class="meta-chip">第 ${index + 1} / ${total} 步</span>
                 </div>
                 ${duelOrderHtml}
               </div>
-              ${renderReplayBoard(snapshot)}
+              ${renderReplayBoard(snapshot, replayMarks)}
+              ${boardMarksLegendHtml(replayMarks)}
             </div>
 
             <div class="panel replay-step-card replay-step-card--${step.kind}">

@@ -19,7 +19,6 @@
 import {
   BOARD_SIZE,
   Coord,
-  DUEL_SIZE,
   PlayerState,
   activePosition,
   allCoords,
@@ -69,7 +68,7 @@ export function validateLe(
   player: PlayerState,
   to: Coord,
   footStrengthTwo: boolean,
-  size: number = BOARD_SIZE,
+  size: number = boardSizeFor(player),
 ): string | null {
   const from = activePosition(player);
   if (!from) return '尚未选择初始位置，无法移动。';
@@ -105,7 +104,7 @@ export function validateLe(
 export function validateWalkTwo(
   player: PlayerState,
   to: Coord,
-  size: number = BOARD_SIZE,
+  size: number = boardSizeFor(player),
 ): string | null {
   const from = activePosition(player);
   if (!from) return '尚未选择初始位置，无法移动。';
@@ -142,7 +141,7 @@ export function validateSprint(player: PlayerState, to: Coord): string | null {
   const from = activePosition(player);
   if (!from) return '尚未选择初始位置，无法移动。';
   if (player.inDuel) return '死斗中所有技能不可用（包括被动技能）。';
-  if (!isInsideBoard(to, BOARD_SIZE)) return '目标格不在棋盘内。';
+  if (!isInsideBoard(to, boardSizeFor(player))) return '目标格不在棋盘内。';
   if (manhattan(from, to) > SPRINT_MAX_STEPS) {
     return '「疾跑」一回合最多移动 6 格（可拐弯、可不走满）。';
   }
@@ -159,7 +158,7 @@ export function getMoveDestinations(
 ): Coord[] {
   const from = activePosition(player);
   if (!from) return [];
-  const size = player.inDuel ? DUEL_SIZE : BOARD_SIZE;
+  const size = boardSizeFor(player);
 
   if (kind === 'le') {
     if (player.consecutiveLeCount >= 2) return [];

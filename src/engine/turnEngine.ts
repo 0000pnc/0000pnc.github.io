@@ -18,10 +18,14 @@
 
 import {
   AiDifficulty,
+  BOARD_SIZE,
   Coord,
   Direction,
   DIRECTIONS,
   GameAction,
+  MAX_BOARD_SIZE,
+  MIN_BOARD_SIZE,
+  SEARCH_AREA_LIMIT,
   GameState,
   LogEntry,
   LogKind,
@@ -31,8 +35,12 @@ import {
   ReplaySnapshot,
   ReplayStepKind,
   SkillId,
+  BoardMark,
+  BoardMarkScope,
   activePosition,
+  boardSizeFor,
   addPrivateLog,
+  coordKey,
   addPublicLog,
   chebyshev,
   formatCoord,
@@ -96,6 +104,8 @@ export type PlayerConfig = {
 
 export type GameConfig = {
   players: PlayerConfig[];
+  /** 主棋盘尺寸 N×N（4~10，默认 6）。死斗地图固定 2×2。 */
+  boardSize?: number;
 };
 
 export type EngineResult =
@@ -129,6 +139,15 @@ export function validateGameConfig(config: GameConfig): string | null {
   if (!config || !Array.isArray(config.players)) return '对局配置无效。';
   if (config.players.length < 2 || config.players.length > 6) {
     return '玩家人数必须为 2~6 人。';
+  }
+  if (config.boardSize !== undefined) {
+    if (
+      !Number.isInteger(config.boardSize) ||
+      config.boardSize < MIN_BOARD_SIZE ||
+      config.boardSize > MAX_BOARD_SIZE
+    ) {
+      return `棋盘大小必须为 ${MIN_BOARD_SIZE}~${MAX_BOARD_SIZE} 的整数。`;
+    }
   }
   const seenNames = new Set<string>();
   for (let i = 0; i < config.players.length; i += 1) {
@@ -177,17 +196,20 @@ export function createGame(config: GameConfig, rng: Rng = Math.random): GameStat
   const configError = validateGameConfig(config);
   if (configError) throw new Error(configError);
 
+  const boardSize = config.boardSize ?? BOARD_SIZE;
   const players: PlayerState[] = config.players.map((player, index) => ({
     id: `p${index + 1}`,
     name: player.name.trim(),
     isAi: player.controller === 'ai',
     aiDifficulty: player.controller === 'ai' ? (player.aiDifficulty ?? 'normal') : 'normal',
+    boardSize,
     position: null,
     hp: 1,
     alive: true,
     skillId: player.skillId,
     skillUsesLeft: initialSkillUses(player.skillId),
     consecutiveLeCount: 0,
+    searchUsesLeft: SEARCH_AREA_LIMIT,
     invincibleTurns: 0,
     footStrengthUsedLastTurn: false,
     extraTurns: 0,
@@ -204,6 +226,7 @@ export function createGame(config: GameConfig, rng: Rng = Math.random): GameStat
   for (const player of players) privateLogs[player.id] = [];
 
   const state: GameState = {
+    boardSize,
     players,
     turnOrder,
     currentPlayerIndex: 0,
@@ -218,6 +241,7 @@ export function createGame(config: GameConfig, rng: Rng = Math.random): GameStat
     privateLogs,
     nextLogId: 1,
     replay: [],
+    boardMarks: [],
   };
 
   const orderNames = turnOrder.map((id) => requirePlayer(state, id).name).join(' → ');
@@ -234,6 +258,7 @@ function captureReplaySnapshot(state: GameState): ReplaySnapshot {
   return {
     phase: state.phase,
     turnNumber: state.turnNumber,
+    boardSize: state.boardSize,
     turnOrder: [...state.turnOrder],
     currentPlayerIndex: state.currentPlayerIndex,
     players: state.players.map((player) => ({
@@ -258,6 +283,12 @@ function captureReplaySnapshot(state: GameState): ReplaySnapshot {
           stage: state.duel.stage,
         }
       : null,
+    boardMarks: state.boardMarks
+      .filter((mark) => state.turnNumber < mark.expiresAtTurn)
+      .map((mark) => ({
+        ...mark,
+        coord: { ...mark.coord },
+      })),
   };
 }
 
@@ -384,7 +415,7 @@ export function pickStartPosition(state: GameState, playerId: string, coord: Coo
     const player = getPlayer(state, playerId);
     return fail(player ? `还没轮到 ${player.name} 选位。` : '玩家不存在，无法选位。');
   }
-  if (!isInsideBoard(coord)) return fail('初始位置必须在棋盘内。');
+  if (!isInsideBoard(coord, state.boardSize)) return fail('初始位置必须在棋盘内。');
 
   picker.position = { ...coord };
   addPrivateLog(state, picker.id, 'system', `秘密选择初始位置：${formatCoord(coord)}。`);
@@ -595,6 +626,69 @@ function applyActionInternal(state: GameState, action: GameAction, rng: Rng): En
   }
 }
 
+// ---------------------------------------------------------------------------
+// 公开棋盘临时标记：攻击格「×」与阵亡玩家位置公开（均只显示一轮）
+// ---------------------------------------------------------------------------
+
+function aliveCountForScope(state: GameState, scope: BoardMarkScope): number {
+  const totalAlive = state.players.filter((player) => player.alive).length;
+  if (scope === 'duel') {
+    if (!state.duel) return totalAlive;
+    return state.duel.order.filter((id) => getPlayer(state, id)?.alive).length;
+  }
+  return state.players.filter((player) => player.alive && !player.inDuel).length;
+}
+
+/**
+ * 记录一次攻击：在目标格上显示「×」，完整显示一轮（当前存活人数 + 1 个回合序号，
+ * 包含攻击者自己的下一次行动；单人对 AI 时人类也能在下一回合看到提示）。
+ */
+function markAttackCells(state: GameState, actor: PlayerState, cells: Coord[]): void {
+  const scope: BoardMarkScope = actor.inDuel ? 'duel' : 'main';
+  const size = actor.inDuel ? 2 : state.boardSize;
+  const expiresAtTurn = state.turnNumber + Math.max(1, aliveCountForScope(state, scope)) + 1;
+  const seen = new Set<string>();
+  for (const coord of cells) {
+    if (!isInsideBoard(coord, size)) continue;
+    const key = coordKey(coord);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    state.boardMarks.push({
+      kind: 'attack',
+      scope,
+      coord: { ...coord },
+      expiresAtTurn,
+    });
+  }
+}
+
+type AliveSpotSnapshot = { playerId: string; coord: Coord; scope: BoardMarkScope };
+
+function captureAliveSpots(state: GameState): AliveSpotSnapshot[] {
+  const spots: AliveSpotSnapshot[] = [];
+  for (const player of state.players) {
+    if (!player.alive) continue;
+    if (player.inDuel) {
+      if (player.duelPosition) {
+        spots.push({ playerId: player.id, coord: { ...player.duelPosition }, scope: 'duel' });
+      }
+    } else if (player.position) {
+      spots.push({ playerId: player.id, coord: { ...player.position }, scope: 'main' });
+    }
+  }
+  return spots;
+}
+
+function pruneBoardMarks(state: GameState): void {
+  if (state.boardMarks.length === 0) return;
+  state.boardMarks = state.boardMarks.filter((mark) => state.turnNumber < mark.expiresAtTurn);
+}
+
+/** 当前仍在显示期内的公开临时标记（供界面与测试读取；标记只显示一轮）。 */
+export function getActiveBoardMarks(state: GameState): BoardMark[] {
+  return state.boardMarks.filter((mark) => state.turnNumber < mark.expiresAtTurn);
+}
+
 /**
  * 校验并执行一个行动；成功后把这一步（含完整真实操作说明与执行后的状态快照）追加到对局回放。
  * 非法行动不会修改 state、不会推进回合，也不会写入回放。
@@ -607,8 +701,25 @@ export function applyAction(state: GameState, action: GameAction, rng: Rng = Mat
   } catch {
     actorBefore = null;
   }
+  const turnAtStart = state.turnNumber;
+  const aliveBefore = captureAliveSpots(state);
   const logStartId = state.nextLogId;
   const result = applyActionInternal(state, action, rng);
+  if (result.ok) {
+    // 本次行动中阵亡的玩家：公开其倒下时的位置（显示一轮）。
+    for (const spot of aliveBefore) {
+      const player = getPlayer(state, spot.playerId);
+      if (!player || player.alive) continue;
+      state.boardMarks.push({
+        kind: 'death',
+        scope: spot.scope,
+        coord: { ...spot.coord },
+        playerId: spot.playerId,
+        expiresAtTurn: turnAtStart + Math.max(1, aliveCountForScope(state, spot.scope)) + 1,
+      });
+    }
+    pruneBoardMarks(state);
+  }
   if (result.ok && actorBefore) {
     const label = describeReplayAction(state, action);
     const publicLogs = state.publicLog
@@ -647,7 +758,7 @@ function handleLe(
   to: Coord,
   footStrengthTwo: boolean,
 ): EngineResult {
-  if (!isInsideBoard(to)) return fail('目标格不在棋盘内。');
+  if (!isInsideBoard(to, state.boardSize)) return fail('目标格不在棋盘内。');
   const error = validateLe(actor, to, footStrengthTwo);
   if (error) return fail(error);
 
@@ -707,6 +818,7 @@ function handleWalkTwo(state: GameState, actor: PlayerState, to: Coord): EngineR
         attackOutcomeLogKind(outcome),
         `${actor.name} 攻击 ${formatCoord(origin)}：${resultText}`,
       );
+      markAttackCells(state, actor, [origin]);
     }
   }
 
@@ -715,9 +827,14 @@ function handleWalkTwo(state: GameState, actor: PlayerState, to: Coord): EngineR
 }
 
 function handleSearchArea(state: GameState, actor: PlayerState, targetId: string): EngineResult {
+  // 规则更新：每位玩家一局最多进行 5 次搜区；非法目标不消耗次数。
+  if (actor.searchUsesLeft <= 0) {
+    return fail(`「搜区」每位玩家一局最多使用 ${SEARCH_AREA_LIMIT} 次，本局次数已用完。`);
+  }
   const resolved = resolveSupportTarget(state, actor, targetId);
   if (!resolved.ok) return fail(resolved.error);
 
+  actor.searchUsesLeft -= 1;
   resetLeStreak(actor);
   const targetPos = activePosition(resolved.target);
   addPublicLog(
@@ -728,7 +845,7 @@ function handleSearchArea(state: GameState, actor: PlayerState, targetId: string
       ? {
           type: 'reveal_quadrant',
           targetId: resolved.target.id,
-          quadrant: quadrantOf(targetPos, resolved.target.inDuel ? 2 : 6),
+          quadrant: quadrantOf(targetPos, resolved.target.inDuel ? 2 : state.boardSize),
         }
       : undefined,
   );
@@ -779,6 +896,7 @@ function handleNormalAttack(state: GameState, actor: PlayerState, target: Coord)
     `${actor.name} 攻击 ${formatCoord(target)}：${resultText}`,
     outcome.hit ? [] : attackEmptyEvents(actor, [target]),
   );
+  markAttackCells(state, actor, [target]);
 
   // 补刀：仅在普通攻击未命中任何其他玩家、攻击者存活且仍有次数时触发。
   // 触发时不消耗次数，也不占用额外回合；由玩家选择追加攻击或放弃。
@@ -835,6 +953,7 @@ function handleFinisherAttack(state: GameState, actor: PlayerState, target: Coor
     `${actor.name} 再次攻击 ${formatCoord(target)}：${resultText}`,
     outcome.hit ? [] : attackEmptyEvents(actor, [target]),
   );
+  markAttackCells(state, actor, [target]);
 
   // 不检查、也不再进入补刀状态：补刀不可连锁。
   concludeAction(state, false);
@@ -865,7 +984,7 @@ function handleFlashlight(
   const skillError = validateActiveSkill(state, actor, 'flashlight');
   if (skillError) return fail(skillError);
   if (lineType !== 'row' && lineType !== 'col') return fail('手电必须选择一行或一列。');
-  const lineError = validateLineIndex(index);
+  const lineError = validateLineIndex(index, state.boardSize);
   if (lineError) return fail(lineError);
 
   resetLeStreak(actor);
@@ -913,6 +1032,7 @@ function handleHeavyStrike(state: GameState, actor: PlayerState): EngineResult {
         : []),
     ],
   );
+  markAttackCells(state, actor, targets);
   addPrivateLog(
     state,
     actor.id,
@@ -944,6 +1064,7 @@ function handleGoldenBlade(state: GameState, actor: PlayerState, target: Coord):
     `${actor.name} 攻击 ${formatCoord(target)}：${resultText}`,
     outcome.hit ? [] : attackEmptyEvents(actor, [target]),
   );
+  markAttackCells(state, actor, [target]);
   // 裁判内部记录：技能名、目标、次数、结果均完整保留。
   addPrivateLog(
     state,
@@ -959,7 +1080,7 @@ function handleGoldenBlade(state: GameState, actor: PlayerState, target: Coord):
 function handleBow(state: GameState, actor: PlayerState, target: Coord): EngineResult {
   const skillError = validateActiveSkill(state, actor, 'bow');
   if (skillError) return fail(skillError);
-  const targetError = validateBowTarget(target);
+  const targetError = validateBowTarget(target, boardSizeFor(actor));
   if (targetError) return fail(targetError);
 
   resetLeStreak(actor);
@@ -973,6 +1094,7 @@ function handleBow(state: GameState, actor: PlayerState, target: Coord): EngineR
     `${actor.name} 使用「弓箭」攻击 ${formatCoord(target)}：${resultText}`,
     outcome.hit ? [] : attackEmptyEvents(actor, [target]),
   );
+  markAttackCells(state, actor, [target]);
   addPrivateLog(
     state,
     actor.id,
@@ -987,7 +1109,7 @@ function handleBow(state: GameState, actor: PlayerState, target: Coord): EngineR
 function handleCurse(state: GameState, actor: PlayerState, target: Coord): EngineResult {
   const skillError = validateActiveSkill(state, actor, 'curse');
   if (skillError) return fail(skillError);
-  const targetError = validateCurseTarget(target);
+  const targetError = validateCurseTarget(target, state.boardSize);
   if (targetError) return fail(targetError);
 
   resetLeStreak(actor);
@@ -1001,6 +1123,7 @@ function handleCurse(state: GameState, actor: PlayerState, target: Coord): Engin
     `${actor.name} 使用「诅咒」诅咒 ${formatCoord(target)}：${resultText}`,
     outcome.hit ? [] : attackEmptyEvents(actor, [target]),
   );
+  markAttackCells(state, actor, [target]);
   addPrivateLog(
     state,
     actor.id,
@@ -1095,6 +1218,7 @@ function handleSpikes(state: GameState, actor: PlayerState): EngineResult {
         : []),
     ],
   );
+  markAttackCells(state, actor, targets);
   addPrivateLog(
     state,
     actor.id,
@@ -1129,6 +1253,7 @@ function handleCrush(state: GameState, actor: PlayerState, direction: Direction)
       ? attackEmptyEvents(actor, targets)
       : [],
   );
+  markAttackCells(state, actor, targets);
   addPrivateLog(
     state,
     actor.id,
@@ -1349,6 +1474,7 @@ function handleDuelNormalAttack(state: GameState, actor: PlayerState, target: Co
     `${actor.name} 攻击 ${formatCoord(target)}：${resultText}`,
     outcome.hit ? [] : attackEmptyEvents(actor, [target]),
   );
+  markAttackCells(state, actor, [target]);
 
   // 死斗中补刀失效：未命中也不会进入补刀待结算。
   concludeDuelAction(state, false);

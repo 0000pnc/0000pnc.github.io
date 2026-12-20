@@ -1,6 +1,6 @@
 import type { AiDifficulty, Coord, Direction, LineType, PlayerController, SkillId } from '../engine/state';
 
-export type Screen = 'setup' | 'handoff' | 'pick' | 'ai' | 'turn' | 'result';
+export type Screen = 'setup' | 'handoff' | 'pick' | 'ai' | 'turn' | 'reveal' | 'result';
 
 export type SetupEntry = {
   name: string;
@@ -44,6 +44,8 @@ export type UiState = {
   screen: Screen;
   setup: {
     count: number;
+    /** 主棋盘尺寸 N×N（4~10，默认 6）；主界面输入框可定制。 */
+    boardSize: number;
     /** 所有 AI 座位共用的难度（简单 / 普通 / 困难）。 */
     difficulty: AiDifficulty;
     /** 固定保存 6 个席位，切换人数时不丢失已填写的名字与技能。 */
@@ -62,7 +64,7 @@ export type UiState = {
   supportTargetId: string | null;
   /** 查行列 / 手电询问的是行还是列。 */
   lineType: LineType;
-  /** 手电选择的行/列序号（0~5）。 */
+  /** 手电选择的行/列序号（0 起，最多到当前棋盘尺寸 - 1）。 */
   lineIndex: number | null;
   /** 大压选择的攻击方向。 */
   crushDirection: Direction | null;
@@ -72,6 +74,8 @@ export type UiState = {
   refereeOpen: boolean;
   /** 设置页「雾里棋」大标题右上方的规则介绍（雾中手札）是否打开。 */
   rulesOpen: boolean;
+  /** 规则手札中当前打开的技能详情页（null 表示技能列表/规则主页）。 */
+  rulesSkillId: SkillId | null;
   /** 主界面顶栏版本更新日志弹窗是否打开。 */
   changelogOpen: boolean;
   /** 对局结束后打开的完整对局回放弹窗。 */

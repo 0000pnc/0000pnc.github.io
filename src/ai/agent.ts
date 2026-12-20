@@ -14,7 +14,6 @@ import type { Observation, PositionBelief, PublicPlayerView } from './observatio
 
 type Rng = () => number;
 
-const MAIN_SIZE = 6;
 const DUEL_SIZE = 2;
 const DIRECTIONS: Direction[] = ['up', 'right', 'down', 'left'];
 
@@ -394,7 +393,7 @@ function candidatesForSprint(
 
   const candidates: ScoredAction[] = [];
   const base = self.consecutiveLeCount >= 2 ? 0.7 : 0.42;
-  for (const destination of allCells(MAIN_SIZE)) {
+  for (const destination of allCells(obs.boardSize)) {
     if (manhattan(pos, destination) > 6) continue;
     addCandidate(
       candidates,
@@ -459,7 +458,7 @@ function candidatesForInfo(obs: Observation, opponents: PublicPlayerView[]): Sco
     if (uncertaintyOf(obs, opponent) <= 0.001) continue; // 已确切知道位置，不再浪费行动
 
     const searchGain = informationGain(obs, opponent, 'search');
-    if (searchGain > 0.04) {
+    if (obs.self.searchUsesLeft > 0 && searchGain > 0.04) {
       const score = (1.2 + 3.4 * Math.pow(searchGain, 1.25)) * closeQuartersFactor;
       addCandidate(candidates, { type: 'searchArea', targetId: opponent.id }, score);
     }
@@ -1492,9 +1491,9 @@ function chooseEasyDuelAction(obs: Observation, rng: Rng): GameAction {
 // 决策入口
 // ---------------------------------------------------------------------------
 
-/** 主棋盘初始选位：没有对手位置信息，在全部 36 格中随机选择（由 rng 决定）。 */
-export function chooseStartPosition(_obs: Observation, rng: Rng = Math.random): Coord {
-  const cells = allCells(MAIN_SIZE);
+/** 主棋盘初始选位：没有对手位置信息，在当前 N×N 棋盘全部格子中随机选择（由 rng 决定）。 */
+export function chooseStartPosition(obs: Observation, rng: Rng = Math.random): Coord {
+  const cells = allCells(obs.boardSize);
   return cells[Math.floor(rand(rng) * cells.length)];
 }
 
@@ -1627,19 +1626,22 @@ export function emergencyActions(obs: Observation): GameAction[] {
     return fallback;
   }
   const pos = obs.self.activePosition;
+  const size = obs.boardSize;
   if (pos) {
     if (obs.self.consecutiveLeCount < 2) {
-      for (const destination of orthNeighbors(pos, MAIN_SIZE)) {
+      for (const destination of orthNeighbors(pos, size)) {
         fallback.push({ type: 'le', to: destination });
       }
     }
-    for (const destination of twoStepDestinations(pos, MAIN_SIZE)) {
+    for (const destination of twoStepDestinations(pos, size)) {
       fallback.push({ type: 'walkTwo', to: destination });
     }
   }
-  for (const opponent of aliveOpponents(obs)) {
-    if (isTargetable(obs, opponent)) {
-      fallback.push({ type: 'searchArea', targetId: opponent.id });
+  if (obs.self.searchUsesLeft > 0) {
+    for (const opponent of aliveOpponents(obs)) {
+      if (isTargetable(obs, opponent)) {
+        fallback.push({ type: 'searchArea', targetId: opponent.id });
+      }
     }
   }
   return fallback;

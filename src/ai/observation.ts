@@ -13,7 +13,6 @@
 
 import {
   AiDifficulty,
-  BOARD_SIZE,
   Coord,
   DUEL_SIZE,
   GameState,
@@ -66,6 +65,8 @@ export type SelfObservation = {
   mainPosition: Coord | null;
   duelPosition: Coord | null;
   skillUsesLeft: number | null;
+  /** 本局剩余「搜区」次数（公开可推导：初始 5，每次成功搜区公开记录一次）。 */
+  searchUsesLeft: number;
   consecutiveLeCount: number;
   invincibleTurns: number;
   footStrengthUsedLastTurn: boolean;
@@ -91,7 +92,8 @@ export type Observation = {
   selfId: string;
   phase: ViewPhase;
   turnNumber: number;
-  boardSize: 6 | 2;
+  /** 当前行动棋盘尺寸：主棋盘为对局自定义 N×N，死斗固定 2×2。 */
+  boardSize: number;
   self: SelfObservation;
   players: PublicPlayerView[];
   mainOrder: string[];
@@ -119,6 +121,8 @@ type Tracker = {
   context: 'main' | 'duel';
   main: Map<string, PositionBelief>;
   duel: Map<string, PositionBelief>;
+  /** 主棋盘尺寸（N×N）。 */
+  mainSize: number;
 };
 
 function unknownBelief(): PositionBelief {
@@ -130,7 +134,7 @@ function currentMap(tracker: Tracker): Map<string, PositionBelief> {
 }
 
 function currentContextSize(tracker: Tracker): number {
-  return tracker.context === 'duel' ? DUEL_SIZE : BOARD_SIZE;
+  return tracker.context === 'duel' ? DUEL_SIZE : tracker.mainSize;
 }
 
 function quadrantCells(quadrant: Quadrant, size: number): Coord[] {
@@ -268,7 +272,12 @@ function applyEvent(state: GameState, tracker: Tracker, event: PublicEvent): voi
 
 /** 重放全部公开事件，得到主棋盘/死斗两张地图上的位置认知。 */
 function replayPublicEvidence(state: GameState): Tracker {
-  const tracker: Tracker = { context: 'main', main: new Map(), duel: new Map() };
+  const tracker: Tracker = {
+    context: 'main',
+    main: new Map(),
+    duel: new Map(),
+    mainSize: state.boardSize,
+  };
   for (const entry of state.publicLog) {
     if (!entry.events) continue;
     for (const event of entry.events) applyEvent(state, tracker, event);
@@ -298,7 +307,7 @@ export function buildObservation(state: GameState, playerId: string): Observatio
   const self = requirePlayer(state, playerId);
   const phase = viewPhase(state);
   const inDuelContext = phase === 'duel' || phase === 'duelPicking';
-  const boardSize: 6 | 2 = inDuelContext ? DUEL_SIZE : BOARD_SIZE;
+  const boardSize: number = inDuelContext ? DUEL_SIZE : state.boardSize;
 
   const picker = getCurrentPicker(state);
   let active: PlayerState | null = null;
@@ -333,6 +342,7 @@ export function buildObservation(state: GameState, playerId: string): Observatio
     mainPosition: self.position ? { ...self.position } : null,
     duelPosition: self.duelPosition ? { ...self.duelPosition } : null,
     skillUsesLeft: self.skillUsesLeft,
+    searchUsesLeft: self.searchUsesLeft,
     consecutiveLeCount: self.consecutiveLeCount,
     invincibleTurns: self.invincibleTurns,
     footStrengthUsedLastTurn: self.footStrengthUsedLastTurn,
