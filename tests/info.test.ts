@@ -11,6 +11,12 @@ import {
   started,
 } from './helpers';
 import { getPlayersInLine, lineLabel } from '../src/engine/infoRules';
+import { Coord, coordsInCol, coordsInRow, formatCoord } from '../src/engine/state';
+import { buildObservation } from '../src/ai/observation';
+
+function keySet(coords: Coord[]): string[] {
+  return coords.map(formatCoord).sort();
+}
 
 describe('普通操作 3「搜区」', () => {
   it('让目标公开所在四分区，并清空连续「了」计数', () => {
@@ -83,7 +89,7 @@ describe('普通操作 3「搜区」', () => {
 });
 
 describe('普通操作 5「查行列」', () => {
-  it('询问行或列会公开目标的真实行/列；隐秘玩家不能被指定，但仍可正常行动', () => {
+  it('询问行/列会公开目标真实答案，并公开询问者自己的列/行；隐秘玩家不能被指定，但仍可正常行动', () => {
     const state = started([
       { skillId: 'bow', at: '1a' },
       { skillId: 'stealth', at: '5f' },
@@ -100,21 +106,35 @@ describe('普通操作 5「查行列」', () => {
     expect(attempt(state, { type: 'inspectLine', targetId: 'p1', lineType: 'row' }).ok).toBe(false);
     expect(current(state)).toBe('p1');
 
-    // 查 p3 所在行：p3 在 3d。
+    // 查 p3 所在行：p3 在 3d；询问者 p1 在 1a → 必须同时公开自己所在列 a 列。
     must(state, { type: 'inspectLine', targetId: 'p3', lineType: 'row' });
-    expect(lastPublic(state)).toBe('玩家1 对 玩家3 执行「查行列」，询问所在行：玩家3 位于第 3 行。');
+    expect(lastPublic(state)).toBe(
+      '玩家1 对 玩家3 执行「查行列」，询问所在行：玩家3 位于第 3 行；玩家1 公开自己所在列为 a 列。',
+    );
     expect(current(state)).toBe('p2');
+    // 公开事件同时留下 p2 的「行 3」认知与 p1 的「列 a」认知。
+    expect(buildObservation(state, 'p2').beliefs.p3).toMatchObject({ exact: false });
+    expect(keySet(buildObservation(state, 'p2').beliefs.p3.candidates!)).toEqual(
+      keySet(coordsInRow(3, 6)),
+    );
+    expect(keySet(buildObservation(state, 'p2').beliefs.p1.candidates!)).toEqual(
+      keySet(coordsInCol(0, 6)),
+    );
 
-    // 隐秘玩家 p2 可以正常查别人：p1 在 a 列。
+    // 隐秘玩家 p2 可以正常查别人：p1 在 a 列；询问者 p2 在 5f → 必须同时公开自己所在行第 5 行。
     must(state, { type: 'inspectLine', targetId: 'p1', lineType: 'col' });
-    expect(lastPublic(state)).toBe('玩家2 对 玩家1 执行「查行列」，询问所在列：玩家1 位于 a 列。');
+    expect(lastPublic(state)).toBe(
+      '玩家2 对 玩家1 执行「查行列」，询问所在列：玩家1 位于 a 列；玩家2 公开自己所在行为第 5 行。',
+    );
     expect(current(state)).toBe('p3');
 
     // p3 同样不能查隐秘玩家 p2。
     expect(attempt(state, { type: 'inspectLine', targetId: 'p2', lineType: 'col' }).ok).toBe(false);
-    // 查 p1 所在行：p1 在 1a。
+    // 查 p1 所在行：p1 在 1a；询问者 p3 在 3d → 必须同时公开自己所在列 d 列。
     must(state, { type: 'inspectLine', targetId: 'p1', lineType: 'row' });
-    expect(lastPublic(state)).toBe('玩家3 对 玩家1 执行「查行列」，询问所在行：玩家1 位于第 1 行。');
+    expect(lastPublic(state)).toBe(
+      '玩家3 对 玩家1 执行「查行列」，询问所在行：玩家1 位于第 1 行；玩家3 公开自己所在列为 d 列。',
+    );
     expect(current(state)).toBe('p1');
   });
 
@@ -131,7 +151,9 @@ describe('普通操作 5「查行列」', () => {
 
     must(state, { type: 'inspectLine', targetId: 'p2', lineType: 'col' });
     expect(p(state, 'p1').consecutiveLeCount).toBe(0);
-    expect(lastPublic(state)).toBe('玩家1 对 玩家2 执行「查行列」，询问所在列：玩家2 位于 f 列。');
+    expect(lastPublic(state)).toBe(
+      '玩家1 对 玩家2 执行「查行列」，询问所在列：玩家2 位于 f 列；玩家1 公开自己所在行为第 1 行。',
+    );
   });
 });
 

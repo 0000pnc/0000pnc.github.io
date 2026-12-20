@@ -4,6 +4,8 @@ import {
   GameState,
   SkillId,
   addPrivateLog,
+  coordsInCol,
+  coordsInRow,
   formatCoord,
   getCurrentPicker,
   getCurrentPlayer,
@@ -25,7 +27,7 @@ import {
   chooseStartPosition,
   emergencyActions,
 } from '../src/ai/agent';
-import { FIXED_RNG, c, must, p, started } from './helpers';
+import { FIXED_RNG, c, lastPublic, must, p, started } from './helpers';
 
 function mulberry32(seed: number): () => number {
   let state = seed >>> 0;
@@ -143,7 +145,7 @@ describe('AI 信息集：信息对称保证', () => {
     expect(buildObservation(state, 'p1').players.find((player) => player.isSelf)?.id).toBe('p1');
   });
 
-  it('搜区给出 3×3 分区范围；之后再隐藏移动则回到未知；疾跑后按 ≤6 格推导', () => {
+  it('搜区给出 3×3 分区范围；之后再隐藏移动则按移动规则扩散为并集；疾跑后按 ≤6 格推导', () => {
     const searchState = started([
       { name: 'AI甲', skillId: 'flashlight', at: '1a', controller: 'ai' },
       { name: '乙', skillId: 'bow', at: '4d' },
@@ -158,10 +160,17 @@ describe('AI 信息集：信息对称保证', () => {
     expect(quadrantKeys).toContain('6f');
     expect(quadrantKeys).not.toContain('3c');
 
-    // 乙走了 1 步：从 9 格范围出发，具体落点无法继续精确推导，变为完全未知。
+    // 乙走了 1 步：从「右下」3×3 范围出发，可能落点是这 9 格各走 1 步可达格的并集
+    // （第 3~6 行 × c~f 列，缺 (3,c)，共 15 格），仍保留部分认知而不是全部丢弃。
     must(searchState, { type: 'le', to: c('4c') });
     obs = buildObservation(searchState, 'p1');
-    expect(obs.beliefs.p2).toEqual({ candidates: null, exact: false });
+    expect(obs.beliefs.p2.exact).toBe(false);
+    expect(obs.beliefs.p2.candidates).toHaveLength(15);
+    expect(obs.beliefs.p2.candidates).toContainEqual({ row: 3, col: 3 });
+    expect(obs.beliefs.p2.candidates).toContainEqual({ row: 4, col: 2 });
+    expect(obs.beliefs.p2.candidates).toContainEqual({ row: 6, col: 5 });
+    expect(obs.beliefs.p2.candidates).not.toContainEqual({ row: 3, col: 2 });
+    expect(obs.beliefs.p2.candidates).not.toContainEqual({ row: 2, col: 2 });
 
     const sprintState = started([
       { name: 'AI甲', skillId: 'flashlight', at: '1b', controller: 'ai' },
@@ -185,6 +194,60 @@ describe('AI 信息集：信息对称保证', () => {
     }
     expect(keySet(obs.beliefs.p2.candidates!)).toEqual(keySet(expected));
     expect(keySet(obs.beliefs.p2.candidates!)).not.toContain('6f');
+  });
+
+  it('查行列公开询问者自己的列/行：问行→观察者得知询问者所在列；问列→得知询问者所在行', () => {
+    const specs = [
+      { name: '甲', skillId: 'bow' as const, at: '2c', controller: 'ai' as const }, // 询问者
+      { name: '乙', skillId: 'flashlight' as const, at: '4e' }, // 目标
+      { name: '丙', skillId: 'flashlight' as const, at: '6a' }, // 观察者/AI
+    ];
+
+    // 问目标所在行：公开目标第 4 行，同时公开询问者自己所在列 c 列。
+    const rowState = started(specs);
+    must(rowState, { type: 'inspectLine', targetId: 'p2', lineType: 'row' });
+    expect(lastPublic(rowState)).toBe(
+      '甲 对 乙 执行「查行列」，询问所在行：乙 位于第 4 行；甲 公开自己所在列为 c 列。',
+    );
+    const rowObs = buildObservation(rowState, 'p3');
+    expect(rowObs.beliefs.p2.exact).toBe(false);
+    expect(keySet(rowObs.beliefs.p2.candidates!)).toEqual(keySet(coordsInRow(4, 6)));
+    expect(rowObs.beliefs.p1.exact).toBe(false);
+    expect(keySet(rowObs.beliefs.p1.candidates!)).toEqual(keySet(coordsInCol(2, 6)));
+
+    // 问目标所在列：公开目标 e 列，同时公开询问者自己所在行第 2 行。
+    const colState = started(specs);
+    must(colState, { type: 'inspectLine', targetId: 'p2', lineType: 'col' });
+    expect(lastPublic(colState)).toBe(
+      '甲 对 乙 执行「查行列」，询问所在列：乙 位于 e 列；甲 公开自己所在行为第 2 行。',
+    );
+    const colObs = buildObservation(colState, 'p3');
+    expect(colObs.beliefs.p2.exact).toBe(false);
+    expect(keySet(colObs.beliefs.p2.candidates!)).toEqual(keySet(coordsInCol(4, 6)));
+    expect(colObs.beliefs.p1.exact).toBe(false);
+    expect(keySet(colObs.beliefs.p1.candidates!)).toEqual(keySet(coordsInRow(2, 6)));
+  });
+
+  it('公开攻击未命中会把这些格子从对手可能位置中排除，且不影响攻击者自己的位置', () => {
+    const state = started([
+      { name: 'AI甲', skillId: 'bow', at: '1a', controller: 'ai' },
+      { name: '乙', skillId: 'flashlight', at: '2b' },
+      { name: '丙', skillId: 'flashlight', at: '5e' },
+    ]);
+    must(state, { type: 'normalAttack', target: c('1b') }); // 未命中任何玩家
+    let obs = buildObservation(state, 'p1');
+    expect(obs.beliefs.p2.exact).toBe(false);
+    expect(obs.beliefs.p2.candidates).toHaveLength(35);
+    expect(obs.beliefs.p2.candidates).not.toContainEqual({ row: 1, col: 1 });
+    expect(obs.beliefs.p3.candidates).toHaveLength(35);
+    expect(obs.beliefs.p3.candidates).not.toContainEqual({ row: 1, col: 1 });
+    // 攻击者自己的位置仍为确切位置（攻击空格不会排除自己的位置）。
+    expect(obs.beliefs.p1).toEqual({ candidates: [{ row: 1, col: 0 }], exact: true });
+
+    // 乙使用「了」后，35 格的可能范围按 1 步扩散覆盖全盘，等同于完全未知。
+    must(state, { type: 'le', to: c('2c') });
+    obs = buildObservation(state, 'p1');
+    expect(obs.beliefs.p2).toEqual({ candidates: null, exact: false });
   });
 
   it('死斗开始时位置认知切换到 2×2 未知状态；2×2 搜区直接得到确切格；主棋盘认知保留', () => {
@@ -287,6 +350,47 @@ describe('AI 决策（仅基于观察）', () => {
       // 1a 与 2b 斜对角：走向 1b 或 2a（同时与 2b 相邻），而不是走到敌人所在格 2b。
       expect(['1b', '2a']).toContain(formatCoord(action.to));
     }
+  });
+
+  it('信息行动权衡：位置未知时优先搜区（不暴露自己）；已有分区线索后用查行列锁定目标', () => {
+    const state = started([
+      { name: 'AI甲', skillId: 'bow', at: '1a', controller: 'ai' },
+      { name: '乙', skillId: 'flashlight', at: '6f' },
+    ]);
+    const initial = buildObservation(state, 'p1');
+    // 全盘未知：搜区不暴露自己，查行列（问行公开自己列 / 问列公开自己行）有自我暴露成本，故优先搜区。
+    expect(chooseAction(initial, mulberry32(9))).toEqual({ type: 'searchArea', targetId: 'p2' });
+
+    must(state, { type: 'searchArea', targetId: 'p2' }); // AI甲搜区：乙在右下 3×3
+    must(state, { type: 'searchArea', targetId: 'p1' }); // 乙原地搜区，不改变位置
+    const afterQuadrant = buildObservation(state, 'p1');
+    expect(afterQuadrant.beliefs.p2.candidates).toHaveLength(9);
+    // 搜区已无增益；查行列可把 9 格缩小到一行/列，即使会公开自己的一条线也值得使用。
+    const action = chooseAction(afterQuadrant, mulberry32(9));
+    expect(action.type).toBe('inspectLine');
+    if (action.type === 'inspectLine') {
+      expect(action.targetId).toBe('p2');
+      expect(['row', 'col']).toContain(action.lineType);
+    }
+  });
+
+  it('对手查行列公开了自己的列后，AI 会用「问所在行」把对手缩小到唯一格', () => {
+    const state = started([
+      { name: 'AI甲', skillId: 'flashlight', at: '1a', controller: 'ai' },
+      { name: '乙', skillId: 'curse', at: '4d' },
+      { name: '丙', skillId: 'flashlight', at: '6f' },
+    ]);
+    must(state, { type: 'le', to: c('1b') }); // AI甲空过一回合，停在 1b
+    // 乙对丙问所在行：公开丙在第 6 行，同时按新规则公开乙自己所在列 d 列。
+    must(state, { type: 'inspectLine', targetId: 'p3', lineType: 'row' });
+    must(state, { type: 'le', to: c('6e') }); // 丙空过一回合
+
+    const obs = buildObservation(state, 'p1');
+    expect(obs.beliefs.p2.exact).toBe(false);
+    expect(keySet(obs.beliefs.p2.candidates!)).toEqual(keySet(coordsInCol(3, 6)));
+    // 搜区对同一列只剩 0.5 的信息增益，而「问所在行」可以直接把 6 个候选缩小到唯一格。
+    const action = chooseAction(obs, mulberry32(13));
+    expect(action).toEqual({ type: 'inspectLine', targetId: 'p2', lineType: 'row' });
   });
 
   it('选位函数仅依赖观察与 rng：坐标合法、可复现、不读取隐藏对手位置', () => {
@@ -402,6 +506,8 @@ describe('全 AI 自对弈（仅通过观察决策）', () => {
   const scenarios: Array<{ name: string; skills: SkillId[]; seeds: number[]; maxSteps?: number }> = [
     { name: '2 人：眩晕 vs 领域', skills: ['stun', 'domain'], seeds: [1, 2, 3, 4, 5] },
     { name: '2 人：补刀 vs 手电', skills: ['finisher', 'flashlight'], seeds: [51, 52] },
+    { name: '2 人：隐秘 vs 弓箭（含无法被搜区/查行列指定的对手）', skills: ['stealth', 'bow'], seeds: [1, 2, 3] },
+    { name: '2 人：弓箭 vs 隐秘', skills: ['bow', 'stealth'], seeds: [1, 2, 3] },
     { name: '3 人：金刀 / 回马枪 / 足力健', skills: ['goldenBlade', 'returnSpear', 'footStrength'], seeds: [11, 12, 13] },
     { name: '4 人：领域 / 诅咒 / 疾跑 / 尖刺', skills: ['domain', 'curse', 'sprint', 'spikes'], seeds: [21, 22, 23] },
     { name: '5 人：重击 / 隐秘 / 弓箭 / 无敌 / 大压', skills: ['heavyStrike', 'stealth', 'bow', 'invincible', 'crush'], seeds: [31, 32] },

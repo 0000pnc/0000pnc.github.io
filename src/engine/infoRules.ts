@@ -6,6 +6,8 @@
  * - 隐秘只免疫搜区与查行列，不免疫手电；
  * - 死斗中被动技能全部失效，因此隐秘在死斗中不生效；
  * - 手电公开所选行/列上全部存活玩家（主棋盘阶段）的真实位置，包括使用者自己；
+ * - 查行列（规则更新）：询问目标所在行时，询问者必须同时公开自己所在列；
+ *   询问目标所在列时，询问者必须同时公开自己所在行。主棋盘与死斗 2×2 均适用；
  * - 死斗 2×2 的四格分别对应左上（1a）、右上（1b）、左下（2a）、右下（2b）。
  */
 
@@ -15,6 +17,7 @@ import {
   GameState,
   LineType,
   PlayerState,
+  PublicEvent,
   activePosition,
   boardSizeFor,
   formatCoord,
@@ -79,6 +82,57 @@ export function describeLineAnswer(target: PlayerState, lineType: LineType): str
     return `${target.name} 位于第 ${pos.row} 行。`;
   }
   return `${target.name} 位于 ${COL_LETTERS[pos.col]} 列。`;
+}
+
+export type InspectLinePublicInfo = {
+  text: string;
+  event?: Extract<PublicEvent, { type: 'reveal_line' }>;
+};
+
+/**
+ * 生成一次「查行列」的公开日志与结构化公开事件。
+ * - 询问目标所在行：公开目标行 + 询问者自己所在列；
+ * - 询问目标所在列：公开目标列 + 询问者自己所在行。
+ * 事件同时更新目标与询问者的公开位置认知（AI 也会据此更新）。
+ */
+export function describeInspectLine(
+  actor: PlayerState,
+  target: PlayerState,
+  lineType: LineType,
+): InspectLinePublicInfo {
+  const asked = lineType === 'row' ? '所在行' : '所在列';
+  const targetAnswer = describeLineAnswer(target, lineType).replace(/。$/, '');
+  const targetPos = activePosition(target);
+  const actorPos = activePosition(actor);
+
+  let selfText = '';
+  let actorReveal: { playerId: string; lineType: LineType; index: number } | undefined;
+
+  if (actorPos) {
+    if (lineType === 'row') {
+      selfText = `${actor.name} 公开自己所在列为 ${COL_LETTERS[actorPos.col]} 列`;
+      actorReveal = { playerId: actor.id, lineType: 'col', index: actorPos.col };
+    } else {
+      selfText = `${actor.name} 公开自己所在行为第 ${actorPos.row} 行`;
+      actorReveal = { playerId: actor.id, lineType: 'row', index: actorPos.row - 1 };
+    }
+  }
+
+  const text = `${actor.name} 对 ${target.name} 执行「查行列」，询问${asked}：${targetAnswer}${
+    selfText ? `；${selfText}` : ''
+  }。`;
+
+  const event: Extract<PublicEvent, { type: 'reveal_line' }> | undefined = targetPos
+    ? {
+        type: 'reveal_line',
+        targetId: target.id,
+        lineType,
+        index: lineType === 'row' ? targetPos.row - 1 : targetPos.col,
+        ...(actorReveal ? { actorReveal } : {}),
+      }
+    : undefined;
+
+  return { text, event };
 }
 
 /** 行、列统一用 0~5 的序号；主棋盘行对应 1~6，列对应 a~f。 */

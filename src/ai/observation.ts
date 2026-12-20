@@ -174,6 +174,12 @@ function applyEvent(state: GameState, tracker: Tracker, event: PublicEvent): voi
       const cells = lineCells(event.lineType, event.index, size);
       const previous = map.get(event.targetId) ?? unknownBelief();
       map.set(event.targetId, intersectBelief(previous, cells));
+      // 规则更新：查行列的询问者也要公开自己对应的一条线（问行→自己所在列；问列→自己所在行）。
+      if (event.actorReveal) {
+        const actorCells = lineCells(event.actorReveal.lineType, event.actorReveal.index, size);
+        const previousActor = map.get(event.actorReveal.playerId) ?? unknownBelief();
+        map.set(event.actorReveal.playerId, intersectBelief(previousActor, actorCells));
+      }
       return;
     }
 
@@ -185,35 +191,55 @@ function applyEvent(state: GameState, tracker: Tracker, event: PublicEvent): voi
     }
 
     case 'move': {
-      // 了 / 疾跑：落点未知。若此前恰好知道其确切位置，可按移动规则缩小范围；否则变为未知。
+      // 了 / 疾跑：落点未知。按移动规则把此前的「可能位置集合」向外扩散：
+      // - 此前没有任何信息（null）→ 仍为未知；
+      // - 此前有确切位置或可能范围（搜区/查行列/走 2 步等）→ 取每个可能位置按移动规则
+      //   可到达格子的并集（足力健走 1 或 2 格，取两种可能性的并集；疾跑取 ≤6 格）。
       const previous = map.get(event.actorId) ?? unknownBelief();
       let candidates: Coord[] | null = null;
 
-      if (previous.exact && previous.candidates && previous.candidates.length === 1) {
-        const from = previous.candidates[0];
+      if (previous.candidates && previous.candidates.length > 0) {
+        const sources = previous.candidates;
         if (event.kind === 'sprint') {
-          candidates = allCoords(size).filter((coord) => manhattan(from, coord) <= 6);
+          candidates = unionOf(
+            sources.map((from) => allCoords(size).filter((coord) => manhattan(from, coord) <= 6)),
+          );
         } else if (tracker.context === 'main' && resolveSkillId(state, event.actorId) === 'footStrength') {
-          // 足力健的「了」可能是 1 格或 2 格；公开日志无法区分，取两种可能性的并集。
-          const seen = new Set<string>();
-          const union: Coord[] = [];
-          for (const coord of [...oneStepDestinations(from, size), ...twoStepDestinations(from, size)]) {
-            const key = coordKey(coord);
-            if (!seen.has(key)) {
-              seen.add(key);
-              union.push(coord);
-            }
-          }
-          candidates = union;
+          candidates = unionOf(
+            sources.map((from) => [
+              ...oneStepDestinations(from, size),
+              ...twoStepDestinations(from, size),
+            ]),
+          );
         } else {
-          candidates = oneStepDestinations(from, size);
+          candidates = unionOf(sources.map((from) => oneStepDestinations(from, size)));
         }
+        // 若可能范围已覆盖整个棋盘，就等同于完全未知。
+        if (candidates.length >= allCoords(size).length) candidates = null;
       }
 
       map.set(event.actorId, {
         candidates,
         exact: candidates !== null && candidates.length === 1,
       });
+      return;
+    }
+
+    case 'attack_empty': {
+      // 公开攻击未命中任何其他存活玩家：这些格子内没有攻击者以外的存活玩家。
+      // 只用于缩小其他玩家的可能位置；攻击者自己的位置不会因此被排除（可能攻击的是自己所在格）。
+      const cleared = new Set(event.cells.map(coordKey));
+      if (cleared.size === 0) return;
+      const ids = new Set<string>([...map.keys(), ...state.players.map((player) => player.id)]);
+      for (const playerId of ids) {
+        if (playerId === event.actorId) continue;
+        const previous = map.get(playerId) ?? unknownBelief();
+        const candidates = previous.candidates ?? allCoords(size);
+        const remaining = candidates.filter((coord) => !cleared.has(coordKey(coord)));
+        // 若该玩家此前被认定为在格内（理论上只会是已死亡或已不在场的玩家），保持旧认知不变。
+        if (remaining.length === 0) continue;
+        map.set(playerId, { candidates: remaining, exact: remaining.length === 1 });
+      }
       return;
     }
 
@@ -235,7 +261,8 @@ function applyEvent(state: GameState, tracker: Tracker, event: PublicEvent): voi
 function replayPublicEvidence(state: GameState): Tracker {
   const tracker: Tracker = { context: 'main', main: new Map(), duel: new Map() };
   for (const entry of state.publicLog) {
-    if (entry.event) applyEvent(state, tracker, entry.event);
+    if (!entry.events) continue;
+    for (const event of entry.events) applyEvent(state, tracker, event);
   }
   return tracker;
 }
@@ -341,6 +368,22 @@ export function buildObservation(state: GameState, playerId: string): Observatio
     beliefs,
     pendingFinisher: state.phase === 'normal' && state.pendingFinisher?.playerId === self.id,
   };
+}
+
+/** 合并多个格子列表并去重。 */
+function unionOf(lists: Coord[][]): Coord[] {
+  const seen = new Set<string>();
+  const union: Coord[] = [];
+  for (const list of lists) {
+    for (const coord of list) {
+      const key = coordKey(coord);
+      if (!seen.has(key)) {
+        seen.add(key);
+        union.push(coord);
+      }
+    }
+  }
+  return union;
 }
 
 // 本地几何辅助：避免在观察模块中引入含有隐藏状态查询的接口。

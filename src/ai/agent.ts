@@ -445,6 +445,8 @@ function candidatesForInfo(
 ): ScoredAction[] {
   const candidates: ScoredAction[] = [];
 
+  const bowThreat = opponents.some((other) => other.alive && other.skillId === 'bow');
+
   for (const opponent of opponents) {
     if (!isTargetable(obs, opponent)) continue;
     if (uncertaintyOf(obs, opponent) <= 0.001) continue; // 已确切知道位置，不再浪费行动
@@ -461,14 +463,24 @@ function candidatesForInfo(
     for (const lineType of ['row', 'col'] as const) {
       const gain = informationGain(obs, opponent, lineType);
       if (gain <= 0.04) continue;
-      const score = inDuel
+      const base = inDuel
         ? 1.0 + 2.9 * Math.pow(gain, 1.2)
         : 1.2 + 3.2 * Math.pow(gain, 1.25);
-      addCandidate(
-        candidates,
-        { type: 'inspectLine', targetId: opponent.id, lineType },
-        score,
+      // 规则更新后的自我暴露成本：问目标所在行会公开自己所在列，问列会公开自己所在行，搜区不暴露自己。
+      // 用乘法折扣（而不是固定减分）：信息量相当时优先搜区；残血或被弓箭手狙击时风险更高；
+      // 同时保证信息行动仍优先于盲目攻击与移动，让 AI 能持续缩小范围直至锁定目标。
+      const exposure = Math.min(
+        0.35,
+        (inDuel ? 0.2 : 0.15) + (obs.self.hp <= 0.5 ? 0.05 : 0) + (bowThreat ? 0.05 : 0),
       );
+      const score = base * (1 - exposure);
+      if (score > 0) {
+        addCandidate(
+          candidates,
+          { type: 'inspectLine', targetId: opponent.id, lineType },
+          score,
+        );
+      }
     }
   }
   return candidates;

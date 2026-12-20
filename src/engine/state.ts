@@ -51,7 +51,23 @@ export type PublicEvent =
   | { type: 'move'; actorId: string; kind: 'le' | 'sprint' }
   | { type: 'move_walkTwo'; actorId: string; origin: Coord }
   | { type: 'reveal_quadrant'; targetId: string; quadrant: Quadrant }
-  | { type: 'reveal_line'; targetId: string; lineType: LineType; index: number }
+  | {
+      type: 'reveal_line';
+      targetId: string;
+      lineType: LineType;
+      index: number;
+      /** 查行列的附加公开：询问行时公开询问者自己所在列；询问列时公开询问者自己所在行。 */
+      actorReveal?: { playerId: string; lineType: LineType; index: number };
+    }
+  | {
+      /**
+       * 攻击未命中任何其他存活玩家：公开日志即证明这些格子内没有攻击者以外的存活玩家。
+       * 观察者可据此把对应格子从对手的可能位置中排除（不会排除攻击者自己的位置）。
+       */
+      type: 'attack_empty';
+      actorId: string;
+      cells: Coord[];
+    }
   | { type: 'duel_start'; participants: string[] }
   | { type: 'duel_end'; survivorId: string | null };
 
@@ -87,8 +103,8 @@ export type LogEntry = {
   turn: number;
   kind: LogKind;
   text: string;
-  /** 仅公开日志携带：供机器/界面/AI 以结构化方式读取公开信息。 */
-  event?: PublicEvent;
+  /** 仅公开日志携带：供机器/界面/AI 以结构化方式读取公开信息；一条日志可同时携带多个公开事件。 */
+  events?: PublicEvent[];
 };
 
 export type PlayerState = {
@@ -404,27 +420,28 @@ function pushLog(
   state: GameState,
   kind: LogKind,
   text: string,
-  event?: PublicEvent,
+  events?: PublicEvent[],
 ): LogEntry {
   const entry: LogEntry = {
     id: state.nextLogId,
     turn: state.turnNumber,
     kind,
     text,
-    ...(event ? { event } : {}),
+    ...(events && events.length > 0 ? { events } : {}),
   };
   state.nextLogId += 1;
   return entry;
 }
 
-/** 向公开日志追加一条所有玩家可见的记录；可附带结构化公开事件。 */
+/** 向公开日志追加一条所有玩家可见的记录；可附带一个或多个结构化公开事件。 */
 export function addPublicLog(
   state: GameState,
   kind: LogKind,
   text: string,
-  event?: PublicEvent,
+  event?: PublicEvent | PublicEvent[],
 ): LogEntry {
-  const entry = pushLog(state, kind, text, event);
+  const events = event ? (Array.isArray(event) ? event : [event]) : undefined;
+  const entry = pushLog(state, kind, text, events);
   state.publicLog.push(entry);
   return entry;
 }

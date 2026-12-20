@@ -934,8 +934,8 @@ function buildTurnVisual(game: GameState, actor: PlayerState, ui: UiState): Turn
     }
     case 'inspectLine': {
       caption = inDuel
-        ? '查行列：在行动面板选择一名其他死斗参与者，并指定询问其所在行或列（2×2 中行 1~2、列 a~b）。'
-        : '查行列：在行动面板选择目标玩家，并指定询问所在行或所在列。';
+        ? '查行列：选择一名其他死斗参与者并询问其所在行或列（2×2 中行 1~2、列 a~b）；问行时同时公开自己所在列，问列时同时公开自己所在行。'
+        : '查行列：选择目标玩家并询问其所在行或列；问行时同时公开自己所在列，问列时同时公开自己所在行。';
       break;
     }
     case 'flashlight': {
@@ -1000,7 +1000,7 @@ function normalOpDescription(
     case 'searchArea':
       return inDuel ? '令一名死斗参与者公开所在 2×2 分区' : '令一名其他存活玩家公开所在分区';
     case 'inspectLine':
-      return inDuel ? '令一名死斗参与者公开所在行或列' : '令一名其他存活玩家公开所在行或列';
+      return '问目标行/列 · 同时公开自己的列/行';
     case 'normalAttack':
       return '攻击自己所在格或上下左右相邻格';
   }
@@ -1446,8 +1446,8 @@ function renderSelectionDetail(
       title = '查行列';
       glyph = 'inspectLine';
       desc = actor.inDuel
-        ? '选择一名其他死斗参与者，指定询问其所在行或所在列；2×2 地图中行号为 1~2、列号为 a~b。隐秘在死斗中失效。'
-        : '选择一名其他存活玩家，指定询问其所在行或所在列，机器裁判会公开真实答案。隐秘玩家不能被指定。';
+        ? '选择一名其他死斗参与者，指定询问其所在行或所在列；2×2 地图中行号为 1~2、列号为 a~b。规则更新：询问行时你必须同时公开自己所在列；询问列时你必须同时公开自己所在行。隐秘在死斗中失效。'
+        : '选择一名其他存活玩家，指定询问其所在行或所在列，机器裁判会公开真实答案。规则更新：询问行时你必须同时公开自己所在列；询问列时你必须同时公开自己所在行。隐秘玩家不能被指定。';
       const target = ui.supportTargetId ? getPlayer(game, ui.supportTargetId) : undefined;
       const validTarget =
         target &&
@@ -1456,7 +1456,13 @@ function renderSelectionDetail(
         target.inDuel === actor.inDuel &&
         !isConcealed(target);
       const lineWord = ui.lineType === 'row' ? '所在行' : '所在列';
+      const ownPos = activePosition(actor);
+      const selfRevealHint =
+        ui.lineType === 'row'
+          ? `询问所在行：公开日志会同时公开你所在列${ownPos ? `（${COL_LETTERS[ownPos.col]} 列）` : ''}。`
+          : `询问所在列：公开日志会同时公开你所在行${ownPos ? `（第 ${ownPos.row} 行）` : ''}。`;
       body = `
+        <div class="callout callout-info">${icon('eye')}<span>${escapeHtml(selfRevealHint)}</span></div>
         <div class="field-block"><span class="field-label">选择目标玩家</span>${renderTargetChips(game, actor, ui)}</div>
         <div class="field-block">
           <span class="field-label">询问内容</span>

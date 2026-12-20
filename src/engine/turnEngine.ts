@@ -26,6 +26,7 @@ import {
   LogKind,
   PlayerController,
   PlayerState,
+  PublicEvent,
   SkillId,
   activePosition,
   addPrivateLog,
@@ -64,7 +65,7 @@ import {
   validateNormalAttackTarget,
 } from './attackRules';
 import {
-  describeLineAnswer,
+  describeInspectLine,
   describeQuadrantReveal,
   describeRevealedPositions,
   getPlayersInLine,
@@ -570,27 +571,22 @@ function handleInspectLine(
   if (!resolved.ok) return fail(resolved.error);
 
   resetLeStreak(actor);
-  const asked = lineType === 'row' ? '所在行' : '所在列';
-  const targetPos = activePosition(resolved.target);
-  addPublicLog(
-    state,
-    'info',
-    `${actor.name} 对 ${resolved.target.name} 执行「查行列」，询问${asked}：${describeLineAnswer(
-      resolved.target,
-      lineType,
-    )}`,
-    targetPos
-      ? {
-          type: 'reveal_line',
-          targetId: resolved.target.id,
-          lineType,
-          index: lineType === 'row' ? targetPos.row - 1 : targetPos.col,
-        }
-      : undefined,
-  );
+  // 规则更新：问目标所在行时，必须同时公开自己所在列；问目标所在列时，必须同时公开自己所在行。
+  const publicInfo = describeInspectLine(actor, resolved.target, lineType);
+  addPublicLog(state, 'info', publicInfo.text, publicInfo.event);
 
   concludeAction(state, false);
   return ok(state);
+}
+
+/**
+ * 攻击未命中任何其他存活玩家时，公开日志本身即证明这些格子内没有其他存活玩家；
+ * 把它作为结构化公开事件附加到日志上（仅包含公开日志已表达的信息）。
+ */
+function attackEmptyEvents(actor: PlayerState, cells: Coord[]): PublicEvent[] {
+  return cells.length > 0
+    ? [{ type: 'attack_empty', actorId: actor.id, cells: cells.map((coord) => ({ ...coord })) }]
+    : [];
 }
 
 function handleNormalAttack(state: GameState, actor: PlayerState, target: Coord): EngineResult {
@@ -604,6 +600,7 @@ function handleNormalAttack(state: GameState, actor: PlayerState, target: Coord)
     state,
     attackOutcomeLogKind(outcome),
     `${actor.name} 攻击 ${formatCoord(target)}：${resultText}`,
+    outcome.hit ? [] : attackEmptyEvents(actor, [target]),
   );
 
   // 补刀：仅在普通攻击未命中任何其他玩家、攻击者存活且仍有次数时触发。
@@ -659,6 +656,7 @@ function handleFinisherAttack(state: GameState, actor: PlayerState, target: Coor
     state,
     attackOutcomeLogKind(outcome),
     `${actor.name} 再次攻击 ${formatCoord(target)}：${resultText}`,
+    outcome.hit ? [] : attackEmptyEvents(actor, [target]),
   );
 
   // 不检查、也不再进入补刀状态：补刀不可连锁。
@@ -731,7 +729,12 @@ function handleHeavyStrike(state: GameState, actor: PlayerState): EngineResult {
     state,
     areaLogKind(outcome.killedIds, outcome.blockedIds),
     `${actor.name} 使用「重击」，公开自己的位置：${formatCoord(pos)}；结果：${summary}`,
-    { type: 'reveal_positions', positions: [{ playerId: actor.id, coord: { ...pos } }] },
+    [
+      { type: 'reveal_positions', positions: [{ playerId: actor.id, coord: { ...pos } }] },
+      ...(outcome.killedIds.length === 0 && outcome.blockedIds.length === 0
+        ? attackEmptyEvents(actor, targets)
+        : []),
+    ],
   );
   addPrivateLog(
     state,
@@ -762,6 +765,7 @@ function handleGoldenBlade(state: GameState, actor: PlayerState, target: Coord):
     state,
     attackOutcomeLogKind(outcome),
     `${actor.name} 攻击 ${formatCoord(target)}：${resultText}`,
+    outcome.hit ? [] : attackEmptyEvents(actor, [target]),
   );
   // 裁判内部记录：技能名、目标、次数、结果均完整保留。
   addPrivateLog(
@@ -790,6 +794,7 @@ function handleBow(state: GameState, actor: PlayerState, target: Coord): EngineR
     state,
     attackOutcomeLogKind(outcome),
     `${actor.name} 使用「弓箭」攻击 ${formatCoord(target)}：${resultText}`,
+    outcome.hit ? [] : attackEmptyEvents(actor, [target]),
   );
   addPrivateLog(
     state,
@@ -817,6 +822,7 @@ function handleCurse(state: GameState, actor: PlayerState, target: Coord): Engin
     state,
     curseLogKind(outcome),
     `${actor.name} 使用「诅咒」诅咒 ${formatCoord(target)}：${resultText}`,
+    outcome.hit ? [] : attackEmptyEvents(actor, [target]),
   );
   addPrivateLog(
     state,
@@ -905,7 +911,12 @@ function handleSpikes(state: GameState, actor: PlayerState): EngineResult {
     state,
     areaLogKind(outcome.killedIds, outcome.blockedIds),
     `${actor.name} 使用「尖刺」，公开自己的位置：${formatCoord(pos)}；结果：${summary}`,
-    { type: 'reveal_positions', positions: [{ playerId: actor.id, coord: { ...pos } }] },
+    [
+      { type: 'reveal_positions', positions: [{ playerId: actor.id, coord: { ...pos } }] },
+      ...(outcome.killedIds.length === 0 && outcome.blockedIds.length === 0
+        ? attackEmptyEvents(actor, targets)
+        : []),
+    ],
   );
   addPrivateLog(
     state,
@@ -937,6 +948,9 @@ function handleCrush(state: GameState, actor: PlayerState, direction: Direction)
     state,
     areaLogKind(outcome.killedIds, outcome.blockedIds),
     `${actor.name} 使用「大压」，${targetText}：${summary}`,
+    outcome.killedIds.length === 0 && outcome.blockedIds.length === 0
+      ? attackEmptyEvents(actor, targets)
+      : [],
   );
   addPrivateLog(
     state,
@@ -1185,24 +1199,9 @@ function handleDuelInspectLine(
   if (!resolved.ok) return fail(resolved.error);
 
   resetLeStreak(actor);
-  const asked = lineType === 'row' ? '所在行' : '所在列';
-  const targetPos = activePosition(resolved.target);
-  addPublicLog(
-    state,
-    'info',
-    `${actor.name} 对 ${resolved.target.name} 执行「查行列」，询问${asked}：${describeLineAnswer(
-      resolved.target,
-      lineType,
-    )}`,
-    targetPos
-      ? {
-          type: 'reveal_line',
-          targetId: resolved.target.id,
-          lineType,
-          index: lineType === 'row' ? targetPos.row - 1 : targetPos.col,
-        }
-      : undefined,
-  );
+  // 死斗 2×2 中同样适用：问行公开自己所在列（a/b），问列公开自己所在行（1/2）。
+  const publicInfo = describeInspectLine(actor, resolved.target, lineType);
+  addPublicLog(state, 'info', publicInfo.text, publicInfo.event);
 
   concludeDuelAction(state, false);
   return ok(state);
@@ -1219,6 +1218,7 @@ function handleDuelNormalAttack(state: GameState, actor: PlayerState, target: Co
     state,
     attackOutcomeLogKind(outcome),
     `${actor.name} 攻击 ${formatCoord(target)}：${resultText}`,
+    outcome.hit ? [] : attackEmptyEvents(actor, [target]),
   );
 
   // 死斗中补刀失效：未命中也不会进入补刀待结算。

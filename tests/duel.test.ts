@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { getCurrentPicker, getCurrentPlayer } from '../src/engine/state';
+import { Coord, formatCoord, getCurrentPicker, getCurrentPlayer } from '../src/engine/state';
 import { pickStartPosition } from '../src/engine/turnEngine';
+import { buildObservation } from '../src/ai/observation';
 import {
   FIXED_RNG,
   allPrivateText,
@@ -15,6 +16,10 @@ import {
   pos,
   started,
 } from './helpers';
+
+function keySet(coords: Coord[]): string[] {
+  return coords.map(formatCoord).sort();
+}
 
 /** 按死斗选位顺序让每位参与者秘密选择给定站位。 */
 function pickDuelPositions(state: ReturnType<typeof started>, picks: Record<string, string>): void {
@@ -253,15 +258,25 @@ describe('死斗内的战斗与信息规则', () => {
     expect(lastPublic(state)).toBe('玩家2 对 玩家3 执行「搜区」：玩家3 位于「左下」分区。');
     expect(current(state)).toBe('p3');
 
-    // p3 虽拥有隐秘，仍可正常查行列；2×2 中 p2 在 1b → 第 1 行。
+    // p3 虽拥有隐秘，仍可正常查行列；2×2 中 p2 在 1b → 第 1 行；p3 在 2a → 同时公开自己所在列 a 列。
     must(state, { type: 'inspectLine', targetId: 'p2', lineType: 'row' });
-    expect(lastPublic(state)).toBe('玩家3 对 玩家2 执行「查行列」，询问所在行：玩家2 位于第 1 行。');
+    expect(lastPublic(state)).toBe(
+      '玩家3 对 玩家2 执行「查行列」，询问所在行：玩家2 位于第 1 行；玩家3 公开自己所在列为 a 列。',
+    );
     expect(current(state)).toBe('p1');
 
-    // p1 查行列 p3 的列：2a → a 列。
+    // p1 查行列 p3 的列：2a → a 列；p1 在 1a → 同时公开自己所在行第 1 行。
     must(state, { type: 'inspectLine', targetId: 'p3', lineType: 'col' });
-    expect(lastPublic(state)).toBe('玩家1 对 玩家3 执行「查行列」，询问所在列：玩家3 位于 a 列。');
+    expect(lastPublic(state)).toBe(
+      '玩家1 对 玩家3 执行「查行列」，询问所在列：玩家3 位于 a 列；玩家1 公开自己所在行为第 1 行。',
+    );
     expect(current(state)).toBe('p2');
+    // 死斗 2×2 的公开事件同样让观察者按新规则更新：p2 现在知道 p1 在第 1 行。
+    const observer = buildObservation(state, 'p2');
+    expect(keySet(observer.beliefs.p1.candidates!)).toEqual(keySet([c('1a'), c('1b')]));
+    expect(observer.beliefs.p1.exact).toBe(false);
+    // p3 的位置此前已被 p2 搜区精确定位在 2a；查列 a 与之一致，仍为确切位置。
+    expect(observer.beliefs.p3).toEqual({ candidates: [{ row: 2, col: 0 }], exact: true });
 
     // p2 走 2 步：2×2 内折返回 1b；公开出发位置 1b，不公开落点（同为 1b）。
     must(state, { type: 'walkTwo', to: c('1b') });
