@@ -40,6 +40,8 @@ export type Phase = 'picking' | 'normal' | 'duel' | 'gameOver';
 export type DuelStage = 'picking' | 'active';
 export type GameResult = 'winner' | 'draw' | null;
 export type PlayerController = 'human' | 'ai';
+/** AI 玩家的决策难度（只影响 AI 的启发式策略，不影响任何规则，也不改变 AI 的信息集）。 */
+export type AiDifficulty = 'easy' | 'normal' | 'hard';
 
 /**
  * 公开日志附带的结构化公开事件。
@@ -112,6 +114,8 @@ export type PlayerState = {
   name: string;
   /** 是否由本地 AI 控制（公开配置，不影响规则）。 */
   isAi: boolean;
+  /** AI 决策难度（公开配置，不影响规则；人类玩家固定为 normal）。 */
+  aiDifficulty: AiDifficulty;
   /** 主棋盘位置；选位完成前为 null。死斗期间仍保留主棋盘原位置。 */
   position: Coord | null;
   /** 0~1 之间，可为 1、0.5、0；≤0 即死亡。 */

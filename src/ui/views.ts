@@ -1,6 +1,7 @@
 /** 页面视图：全部为纯函数（状态 → HTML 字符串），由 app.ts 统一挂载与事件委托。 */
 
 import {
+  AiDifficulty,
   COL_LETTERS,
   Coord,
   DIRECTIONS,
@@ -39,6 +40,7 @@ import {
   getSkillDef,
 } from '../engine/skillRules';
 import type { UiState } from './types';
+import { CHANGELOG, CURRENT_VERSION, RULES_VERSION } from './changelog';
 import { escapeHtml, cx } from './dom';
 import { icon, SKILL_ICONS, type IconName } from './icons';
 import { colorVars, tokenMarkup } from './theme';
@@ -167,7 +169,21 @@ export function renderTopbar(game: GameState | null, ui: UiState): string {
   let right = '';
 
   if (ui.screen === 'setup') {
-    right = `<span class="version-pill">规则 v1.0 · 完整技能</span>`;
+    right = `
+      <button
+        type="button"
+        class="version-pill version-pill--action"
+        data-action="open-changelog"
+        data-focus-key="open-changelog"
+        aria-label="查看版本更新日志"
+        aria-haspopup="dialog"
+        title="版本更新日志（当前 ${CURRENT_VERSION}）"
+      >
+        ${icon('history')}
+        <span>${CURRENT_VERSION} · 更新日志</span>
+        <i class="version-pill-dot" aria-hidden="true"></i>
+      </button>
+    `;
   } else if (game && (ui.screen === 'turn' || ui.screen === 'result')) {
     const status =
       ui.screen === 'result'
@@ -263,8 +279,26 @@ function renderHeroVisual(): string {
   `;
 }
 
+const AI_DIFFICULTY_META: Record<AiDifficulty, { label: string; desc: string }> = {
+  easy: {
+    label: '简单',
+    desc: '新手雾行者：出手较随性，偶尔会错过良机，适合第一次入雾的玩家。',
+  },
+  normal: {
+    label: '普通',
+    desc: '雾中棋客：会按公开线索搜区、查行列，常规局面下能稳定判断攻防。',
+  },
+  hard: {
+    label: '困难',
+    desc: '雾中棋手：会评估对手威胁与击杀收益、规避危险落位，更精细地使用技能与信息。',
+  },
+};
+
+const AI_DIFFICULTY_ORDER: readonly AiDifficulty[] = ['easy', 'normal', 'hard'];
+
 export function renderSetupView(ui: UiState): string {
   const { count, entries } = ui.setup;
+  const difficulty = ui.setup.difficulty;
   const availableSkills = SKILL_ORDER.filter(
     (skillId) => count === 2 || skillId !== 'stun',
   );
@@ -398,6 +432,28 @@ export function renderSetupView(ui: UiState): string {
             </div>
           </div>
 
+          <div class="field-block ai-difficulty-block">
+            <div class="field-label-row">
+              <span class="field-label" id="ai-difficulty-label">AI 难度</span>
+              <small class="field-hint">仅对 AI 座位生效</small>
+            </div>
+            <div class="segmented ai-difficulty-seg" role="group" aria-labelledby="ai-difficulty-label">
+              ${AI_DIFFICULTY_ORDER.map(
+                (level) => `
+                  <button
+                    type="button"
+                    class="${cx('seg-btn', 'ai-diff-btn', difficulty === level && 'is-active')}"
+                    data-action="set-ai-difficulty"
+                    data-difficulty="${level}"
+                    data-focus-key="ai-difficulty-${level}"
+                    aria-pressed="${difficulty === level}"
+                  >${AI_DIFFICULTY_META[level].label}</button>
+                `,
+              ).join('')}
+            </div>
+            <p class="ai-difficulty-desc">${AI_DIFFICULTY_META[difficulty].desc}</p>
+          </div>
+
           <div class="setup-players">${playerRows}</div>
 
           ${errorHtml(ui.error)}
@@ -409,7 +465,7 @@ export function renderSetupView(ui: UiState): string {
             </p>
             <p class="setup-note setup-note--ai">
               ${icon('users')}
-              <span>AI 玩家与人类信息对称：只读取公开日志、自己的位置与状态，不查看对手隐藏位置或裁判私记；轮到 AI 时会自动行动。</span>
+              <span>AI 分为简单 / 普通 / 困难三档，均与人类信息对称：只读取公开日志、自己的位置与状态，不查看对手隐藏位置或裁判私记；轮到 AI 时会自动行动。</span>
             </p>
             <button type="button" class="btn btn-primary btn-lg btn-block" data-action="start-game" data-focus-key="start-game">
               ${icon('play')} 开始对局
@@ -2089,7 +2145,7 @@ export function renderRulesModal(): string {
               <li>连续「了」最多 2 次，之后必须换用其他行动。</li>
               <li>「走 2 步」只公开出发位置，落点仍然保密；「查行列」问行会公开自己的列，问列会公开自己的行。</li>
               <li>攻击自己所在空格会自杀——脚下没把握时别乱出手。</li>
-              <li>AI 玩家只掌握与人类相同的信息，不会偷看你的隐藏位置；单人模式下 AI 行动结束后会提示「AI 已全部行动完毕」。</li>
+              <li>AI 分为简单 / 普通 / 困难三档，均只掌握与人类相同的信息，不会偷看你的隐藏位置；单人模式下 AI 行动结束后会提示「AI 已全部行动完毕」。</li>
             </ul>
           </section>
         </div>
@@ -2102,6 +2158,80 @@ export function renderRulesModal(): string {
             data-action="close-rules"
             data-focus-key="rules-close-primary"
           >知道了，雾起开局 ${icon('arrowRight')}</button>
+        </footer>
+      </div>
+    </div>
+  `;
+}
+
+// ---------------------------------------------------------------------------
+// 版本更新日志（主界面顶栏小图标）
+// ---------------------------------------------------------------------------
+
+export function renderChangelogModal(): string {
+  const entriesHtml = CHANGELOG.map((entry, index) => {
+    const isCurrent = index === 0;
+    const changesHtml = entry.changes
+      .map(
+        (change) => `
+          <li class="release-change">
+            <span class="change-tag change-tag--${change.category}" data-category="${change.category}">${change.category}</span>
+            <p>${escapeHtml(change.text)}</p>
+          </li>`,
+      )
+      .join('');
+    return `
+      <article class="release${isCurrent ? ' release--current' : ''}" data-version="${escapeHtml(entry.version)}">
+        <div class="release-rail" aria-hidden="true">
+          <span class="release-dot"></span>
+          <span class="release-line"></span>
+        </div>
+        <div class="release-card">
+          <header class="release-head">
+            <div class="release-meta">
+              <span class="release-version">${escapeHtml(entry.version)}</span>
+              <span class="release-badge">${escapeHtml(entry.tag)}</span>
+              <span class="release-date">${icon('history')} ${escapeHtml(entry.date)}</span>
+            </div>
+            <h3 class="release-title">${escapeHtml(entry.title)}</h3>
+            <p class="release-summary">${escapeHtml(entry.summary)}</p>
+          </header>
+          <ul class="release-changes">${changesHtml}</ul>
+        </div>
+      </article>`;
+  }).join('');
+
+  return `
+    <div class="modal-backdrop changelog-backdrop" data-action="changelog-backdrop">
+      <div class="modal changelog-modal" role="dialog" aria-modal="true" aria-labelledby="changelog-title">
+        <header class="changelog-head">
+          <div class="changelog-head-main">
+            <span class="eyebrow">${icon('history')} 版本手札 · 更新记录</span>
+            <h2 id="changelog-title">《雾里棋》版本更新日志</h2>
+            <p class="changelog-lead">每一次雾起与改动都记录在这里。当前版本 <b>${CURRENT_VERSION}</b>（规则版本 ${RULES_VERSION}）。</p>
+          </div>
+          <button
+            type="button"
+            class="icon-btn changelog-close"
+            data-action="close-changelog"
+            data-focus-key="changelog-close"
+            aria-label="关闭版本更新日志"
+            title="关闭（Esc）"
+          >${icon('close')}</button>
+        </header>
+
+        <div class="changelog-body">
+          <ol class="release-list">${entriesHtml}</ol>
+        </div>
+
+        <footer class="changelog-foot">
+          <span class="changelog-foot-note">${icon('lock')} 历史记录只追加、不删除 · 新版本将显示在最上方</span>
+          <button
+            type="button"
+            class="btn btn-primary"
+            data-action="close-changelog"
+            data-focus-key="changelog-close-primary"
+          >收下更新 ${icon('check')}</button>
         </footer>
       </div>
     </div>

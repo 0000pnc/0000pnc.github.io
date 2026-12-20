@@ -1,4 +1,4 @@
-import type { Coord, Direction, LineType, PlayerController, SkillId } from '../engine/state';
+import type { AiDifficulty, Coord, Direction, LineType, PlayerController, SkillId } from '../engine/state';
 
 export type Screen = 'setup' | 'handoff' | 'pick' | 'ai' | 'turn' | 'result';
 
@@ -44,6 +44,8 @@ export type UiState = {
   screen: Screen;
   setup: {
     count: number;
+    /** 所有 AI 座位共用的难度（简单 / 普通 / 困难）。 */
+    difficulty: AiDifficulty;
     /** 固定保存 6 个席位，切换人数时不丢失已填写的名字与技能。 */
     entries: SetupEntry[];
   };
@@ -70,4 +72,6 @@ export type UiState = {
   refereeOpen: boolean;
   /** 设置页「雾里棋」大标题右上方的规则介绍（雾中手札）是否打开。 */
   rulesOpen: boolean;
+  /** 主界面顶栏版本更新日志弹窗是否打开。 */
+  changelogOpen: boolean;
 };

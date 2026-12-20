@@ -1,6 +1,7 @@
 /** 浏览器端控制器：持有对局与界面状态，负责事件委托、隐私交接与重绘。 */
 
 import {
+  AiDifficulty,
   Direction,
   GameAction,
   GameState,
@@ -33,6 +34,7 @@ import { initialOf } from './theme';
 import {
   isSinglePlayerGame,
   renderAiView,
+  renderChangelogModal,
   renderHandoffView,
   renderNotice,
   renderPickView,
@@ -54,6 +56,7 @@ const DEFAULT_SKILLS: SkillId[] = [
   'sprint',
 ];
 const DEFAULT_CONTROLLERS: PlayerController[] = ['human', 'ai', 'human', 'human', 'human', 'human'];
+const DEFAULT_AI_DIFFICULTY: AiDifficulty = 'normal';
 
 /** AI 自动选位/行动的展示延迟（毫秒），让玩家能看清公开日志的推进。 */
 const AI_PICK_DELAY_MS = 520;
@@ -83,6 +86,7 @@ function createInitialUiState(): UiState {
     screen: 'setup',
     setup: {
       count: DEFAULT_COUNT,
+      difficulty: DEFAULT_AI_DIFFICULTY,
       entries: createDefaultEntries(),
     },
     handoff: null,
@@ -99,6 +103,7 @@ function createInitialUiState(): UiState {
     error: null,
     refereeOpen: false,
     rulesOpen: false,
+    changelogOpen: false,
   };
 }
 
@@ -191,6 +196,7 @@ function gotoHumanStep(playerId: string, purpose: HandoffPurpose, fromAi: boolea
 function startNewGame(config: GameConfig): void {
   clearAiPending();
   ui.rulesOpen = false;
+  ui.changelogOpen = false;
   lastConfig = {
     players: config.players.map((player) => ({ ...player })),
   };
@@ -440,6 +446,14 @@ function focusRulesTrigger(): void {
   root.querySelector<HTMLElement>('[data-focus-key="open-rules"]')?.focus();
 }
 
+function focusChangelogClose(): void {
+  root.querySelector<HTMLElement>('[data-focus-key="changelog-close"]')?.focus();
+}
+
+function focusChangelogTrigger(): void {
+  root.querySelector<HTMLElement>('[data-focus-key="open-changelog"]')?.focus();
+}
+
 function clearSetupErrorDom(): void {
   if (!ui.error) return;
   ui.error = null;
@@ -472,6 +486,16 @@ function handleClick(event: MouseEvent): void {
     return;
   }
 
+  // 点击遮罩空白处关闭版本更新日志；点击日志内容不关闭。
+  if (action === 'changelog-backdrop') {
+    if (targetEl === actionEl) {
+      ui.changelogOpen = false;
+      render();
+      focusChangelogTrigger();
+    }
+    return;
+  }
+
   switch (action) {
     case 'set-count': {
       if (game) return;
@@ -489,6 +513,16 @@ function handleClick(event: MouseEvent): void {
       return;
     }
 
+    case 'set-ai-difficulty': {
+      if (game) return;
+      const level = actionEl.dataset.difficulty;
+      if (level !== 'easy' && level !== 'normal' && level !== 'hard') return;
+      ui.setup.difficulty = level;
+      ui.error = null;
+      render();
+      return;
+    }
+
     case 'start-game': {
       if (game) return;
       const config: GameConfig = {
@@ -496,6 +530,7 @@ function handleClick(event: MouseEvent): void {
           name: entry.name.trim(),
           skillId: entry.skillId,
           controller: entry.controller,
+          aiDifficulty: entry.controller === 'ai' ? ui.setup.difficulty : undefined,
         })),
       };
       const configError = validateGameConfig(config);
@@ -714,6 +749,23 @@ function handleClick(event: MouseEvent): void {
       return;
     }
 
+    case 'open-changelog': {
+      if (game || ui.changelogOpen) return;
+      ui.error = null;
+      ui.changelogOpen = true;
+      render();
+      focusChangelogClose();
+      return;
+    }
+
+    case 'close-changelog': {
+      if (!ui.changelogOpen) return;
+      ui.changelogOpen = false;
+      render();
+      focusChangelogTrigger();
+      return;
+    }
+
     case 'open-referee': {
       if (!game) return;
       ui.refereeOpen = true;
@@ -740,6 +792,7 @@ function handleClick(event: MouseEvent): void {
       lastConfig = null;
       ui.refereeOpen = false;
       ui.rulesOpen = false;
+      ui.changelogOpen = false;
       ui.handoff = null;
       ui.pickCoord = null;
       ui.screen = 'setup';
@@ -803,20 +856,23 @@ function handleChange(event: Event): void {
 }
 
 function handleKeydown(event: KeyboardEvent): void {
-  if (!ui.refereeOpen && !ui.rulesOpen) return;
+  if (!ui.refereeOpen && !ui.rulesOpen && !ui.changelogOpen) return;
 
   if (event.key === 'Escape') {
-    const wasRules = ui.rulesOpen && !ui.refereeOpen;
+    const wasRules = ui.rulesOpen && !ui.refereeOpen && !ui.changelogOpen;
+    const wasChangelog = ui.changelogOpen && !ui.refereeOpen && !ui.rulesOpen;
     ui.refereeOpen = false;
     ui.rulesOpen = false;
+    ui.changelogOpen = false;
     render();
     if (wasRules) focusRulesTrigger();
+    else if (wasChangelog) focusChangelogTrigger();
     return;
   }
 
   // 简单的焦点陷阱：Tab 键只在当前打开的弹窗内循环。
   if (event.key === 'Tab') {
-    const modal = root.querySelector<HTMLElement>('.referee-modal, .rules-modal');
+    const modal = root.querySelector<HTMLElement>('.referee-modal, .rules-modal, .changelog-modal');
     if (!modal) return;
     const focusables = Array.from(
       modal.querySelectorAll<HTMLElement>(
@@ -890,6 +946,7 @@ function renderAppShell(): string {
 
   const modal = game && ui.refereeOpen ? renderRefereeModal(game, ui) : '';
   const rulesModal = ui.rulesOpen ? renderRulesModal() : '';
+  const changelogModal = ui.changelogOpen ? renderChangelogModal() : '';
   const notice =
     ui.screen === 'pick' || ui.screen === 'turn' ? renderNotice(ui) : '';
   return `
@@ -899,6 +956,7 @@ function renderAppShell(): string {
     </div>
     ${notice}
     ${rulesModal}
+    ${changelogModal}
     ${modal}
   `;
 }

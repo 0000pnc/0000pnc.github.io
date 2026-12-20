@@ -99,6 +99,7 @@ const ICON_PATHS = {
   crown: `<path d="m2 7 5 4 5-7 5 7 5-4-2 12H4L2 7Z"/><path d="M4 19h16"/>`,
   check: `<path d="m5 12 4 4L19 6"/>`,
   info: `<circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><circle cx="12" cy="8" r=".8" fill="currentColor" stroke="none"/>`,
+  history: `<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3.2 2"/>`,
   alert: `<path d="M10.3 3.7 2.4 17a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.7a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4"/><circle cx="12" cy="17" r=".8" fill="currentColor" stroke="none"/>`,
   arrowRight: `<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>`,
   users: `

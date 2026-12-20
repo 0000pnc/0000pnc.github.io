@@ -12,6 +12,7 @@
  */
 
 import {
+  AiDifficulty,
   BOARD_SIZE,
   Coord,
   DUEL_SIZE,
@@ -72,6 +73,8 @@ export type SelfObservation = {
   stunSkipTurns: number;
   inDuel: boolean;
   isAi: boolean;
+  /** AI 难度（来自公开配置；不影响规则或信息集）。 */
+  aiDifficulty: AiDifficulty;
 };
 
 export type DuelObservation = {
@@ -98,6 +101,12 @@ export type Observation = {
   duel: DuelObservation | null;
   /** 当前棋盘（主棋盘或死斗）上各玩家的位置认知；对手未知时为 candidates:null。 */
   beliefs: Record<string, PositionBelief>;
+  /**
+   * 仅凭公开事件重放得到的「其他人眼中的自己」的位置范围（不包含自己的真实位置覆盖）。
+   * 由于所有玩家看到的公开事件相同，这就是对手通过公开信息能推导出的关于自己位置的全部信息；
+   * 用于评估公开暴露程度（例如查行列会公开自己的一行/列，重击/尖刺会公开确切位置）。
+   */
+  selfExposure: PositionBelief;
   /** 自己是否处于「补刀」待结算状态。 */
   pendingFinisher: boolean;
 };
@@ -299,6 +308,7 @@ export function buildObservation(state: GameState, playerId: string): Observatio
 
   const tracker = replayPublicEvidence(state);
   const activeMap = tracker.context === 'duel' ? tracker.duel : tracker.main;
+  const selfExposure = cloneBelief(activeMap.get(self.id) ?? unknownBelief());
 
   const beliefs: Record<string, PositionBelief> = {};
   for (const player of state.players) {
@@ -330,6 +340,7 @@ export function buildObservation(state: GameState, playerId: string): Observatio
     stunSkipTurns: self.stunSkipTurns,
     inDuel: self.inDuel,
     isAi: self.isAi,
+    aiDifficulty: self.aiDifficulty,
   };
 
   const players: PublicPlayerView[] = state.players.map((player) => ({
@@ -366,6 +377,7 @@ export function buildObservation(state: GameState, playerId: string): Observatio
         }
       : null,
     beliefs,
+    selfExposure,
     pendingFinisher: state.phase === 'normal' && state.pendingFinisher?.playerId === self.id,
   };
 }

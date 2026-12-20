@@ -17,6 +17,7 @@
  */
 
 import {
+  AiDifficulty,
   Coord,
   Direction,
   DIRECTIONS,
@@ -87,6 +88,8 @@ export type PlayerConfig = {
   skillId: SkillId;
   /** 控制方式：人类热座玩家或本地 AI（默认 human）。 */
   controller?: PlayerController;
+  /** AI 难度（默认 normal；只影响 AI 决策，不影响规则）。 */
+  aiDifficulty?: AiDifficulty;
 };
 
 export type GameConfig = {
@@ -152,6 +155,14 @@ export function validateGameConfig(config: GameConfig): string | null {
     ) {
       return `玩家 ${i + 1} 的控制方式无效。`;
     }
+    if (
+      player.aiDifficulty !== undefined &&
+      player.aiDifficulty !== 'easy' &&
+      player.aiDifficulty !== 'normal' &&
+      player.aiDifficulty !== 'hard'
+    ) {
+      return `玩家 ${i + 1} 的 AI 难度无效。`;
+    }
   }
   return null;
 }
@@ -168,6 +179,7 @@ export function createGame(config: GameConfig, rng: Rng = Math.random): GameStat
     id: `p${index + 1}`,
     name: player.name.trim(),
     isAi: player.controller === 'ai',
+    aiDifficulty: player.controller === 'ai' ? (player.aiDifficulty ?? 'normal') : 'normal',
     position: null,
     hp: 1,
     alive: true,
