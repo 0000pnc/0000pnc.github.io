@@ -102,6 +102,68 @@ function cellQuadrantHtml(coord: Coord, size: number): string {
   return `<span class="duel-quadrant" aria-hidden="true">${quadrantOf(coord, size)}</span>`;
 }
 
+/**
+ * 生成给“对手观察者”看的公开版战斗效果：
+ * 人机/热座中其他玩家的行动只允许呈现公开日志已经公开的信息。
+ * - 隐藏移动（了/走 2 步/疾跑）、秘密学习、无敌/眩晕/领域等不公开行动者坐标的效果一律不显示；
+ * - 普通攻击/金刀/弓箭/补刀等只保留公开的攻击目标格，去掉会泄露攻击者真实位置的起点连线；
+ * - 金刀/补刀在公开日志中不出现技能名，改用普通攻击的目标格效果；
+ * - 呐喊广播坐标、手电光束、重击/尖刺公开自身位置、大压公开攻击格属于公开信息，可保留对应部分。
+ */
+export function sanitizeBattleFxForPublic(fx: BattleFx | null | undefined): BattleFx | null {
+  if (!fx) return null;
+  switch (fx.actionType) {
+    case 'shout':
+      return { ...fx, skillId: null, cells: fx.cells.map((cell) => ({ ...cell })) };
+    case 'flashlight':
+      return { ...fx, skillId: null, from: null, to: null, target: null, cells: [] };
+    case 'heavyStrike':
+    case 'spikes':
+      return {
+        ...fx,
+        skillId: null,
+        cells: fx.cells.map((cell) => ({ ...cell })),
+        killedIds: [...fx.killedIds],
+      };
+    case 'crush':
+      // 只公开被攻击的格子，不公开使用者位置。
+      return {
+        ...fx,
+        skillId: null,
+        from: null,
+        to: null,
+        target: null,
+        cells: fx.cells.map((cell) => ({ ...cell })),
+        killedIds: [...fx.killedIds],
+      };
+    case 'normalAttack':
+    case 'goldenBlade':
+    case 'finisherAttack':
+    case 'bow':
+    case 'curse': {
+      // 金刀/补刀在公开日志里不显示技能名，按普通攻击的目标格效果展示，避免泄露秘密技能。
+      const publicType =
+        fx.actionType === 'goldenBlade' || fx.actionType === 'finisherAttack'
+          ? 'normalAttack'
+          : fx.actionType;
+      return {
+        ...fx,
+        actionType: publicType,
+        skillId: null,
+        from: null,
+        to: null,
+        target: fx.target ? { ...fx.target } : null,
+        cells: fx.cells.map((cell) => ({ ...cell })),
+        killedIds: [...fx.killedIds],
+      };
+    }
+    default:
+      // le / walkTwo / sprint / learnSkill / skipLearnSkill / invincible / stun / domain / 信息行动：
+      // 都会通过起点/终点/站位暴露未公开的坐标，对手视角不显示动态效果。
+      return null;
+  }
+}
+
 /** 战斗动态效果覆盖层：基于行动前后公开可见的位置与目标格，只播放一次。 */
 export function renderBattleFxLayer(fx: BattleFx | null | undefined, size: number): string {
   if (!fx) return '';

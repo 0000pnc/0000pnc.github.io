@@ -66,6 +66,7 @@ describe('AI 信息集：信息对称保证', () => {
     // 无敌、足力健标记、额外/跳过回合，并追加裁判私密日志。公开日志仍完全相同。
     const b2 = p(b, 'p2');
     b2.skillUsesLeft = 0;
+    if (b2.skills[0]) b2.skills[0].usesLeft = 0;
     b2.consecutiveLeCount = 2;
     b2.invincibleTurns = 3;
     b2.footStrengthUsedLastTurn = true;
@@ -94,15 +95,19 @@ describe('AI 信息集：信息对称保证', () => {
     expect(Object.keys(publicP2).sort()).toEqual(
       [
         'alive',
+        'hasUnknownSkills',
         'hp',
         'id',
         'inDuel',
         'isAi',
         'isSelf',
         'name',
+        'normalAttacksPerformed',
+        'publicSkills',
         'shoutStreak',
         'skillId',
         'victoryPoints',
+        'victoryPointsToWin',
       ].sort(),
     );
 

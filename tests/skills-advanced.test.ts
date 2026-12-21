@@ -11,6 +11,7 @@ import {
   attempt,
   c,
   current,
+  finishKillRewardTurn,
   flashPass,
   lastPublic,
   must,
@@ -56,8 +57,7 @@ describe('技能「重击」', () => {
     // v2.0 击杀奖励：即使一次击杀多名玩家也只发放一次奖励；完成秘密学习/放弃与额外行动后才轮到 p2。
     expect(current(state)).toBe('p1');
     expect(state.pendingKillReward).toEqual({ playerId: 'p1' });
-    must(state, { type: 'skipLearnSkill' });
-    must(state, { type: 'shout' });
+    finishKillRewardTurn(state);
     expect(current(state)).toBe('p2'); // p2 与 p1 同格且存活，故轮到 p2
   });
 
@@ -152,8 +152,7 @@ describe('技能「尖刺」', () => {
     // 击杀奖励只发放一次；完成额外行动后轮到 p4。
     expect(current(state)).toBe('p1');
     expect(state.pendingKillReward).toEqual({ playerId: 'p1' });
-    must(state, { type: 'skipLearnSkill' });
-    must(state, { type: 'shout' });
+    finishKillRewardTurn(state);
     expect(current(state)).toBe('p4');
   });
 
@@ -536,8 +535,7 @@ describe('被动技能「回马枪」', () => {
     // 回马枪击杀同样只触发一次击杀奖励；额外行动结束后轮到 p4。
     expect(current(state)).toBe('p1');
     expect(state.pendingKillReward).toEqual({ playerId: 'p1' });
-    must(state, { type: 'skipLearnSkill' });
-    must(state, { type: 'shout' });
+    finishKillRewardTurn(state);
     expect(current(state)).toBe('p4');
   });
 
@@ -668,36 +666,54 @@ describe('技能「眩晕」', () => {
     expect(current(state)).toBe('p1');
   });
 
-  it('可以连续使用两次：额外回合与跳过回合叠加；第三次非法', () => {
+  it('眩晕回合数刷新而非叠加：“晕晕动动动”不合法，“晕动晕动动”可等效三连动；第三次非法', () => {
     const state = started([
       { skillId: 'stun', at: '1a' },
       { skillId: 'flashlight', at: '6f' },
     ]);
 
-    must(state, { type: 'stun' }); // 第 1 次：剩 1 次，额外 1，跳过 2
+    must(state, { type: 'stun' }); // 第 1 次：剩 1 次，额外 1（已消耗当前回合），跳过 2
     expect(p(state, 'p1').skillUsesLeft).toBe(1);
     expect(p(state, 'p2').stunSkipTurns).toBe(2);
 
-    must(state, { type: 'stun' }); // 额外回合中使用第 2 次：剩 0 次
+    must(state, { type: 'stun' }); // 立即再次眩晕：刷新而不是延长
     expect(p(state, 'p1').skillUsesLeft).toBe(0);
-    expect(p(state, 'p1').extraTurns).toBe(2);
-    expect(p(state, 'p2').stunSkipTurns).toBe(4);
+    expect(p(state, 'p1').extraTurns).toBe(1); // 刷新为 2 后当前回合结束扣 1
+    expect(p(state, 'p2').stunSkipTurns).toBe(2); // 仍为 2，不是 4
     expect(current(state)).toBe('p1');
 
     const third = attempt(state, { type: 'stun' });
     expect(third.ok).toBe(false);
     if (!third.ok) expect(third.error).toContain('次数已用完');
     expect(current(state)).toBe('p1');
-    expect(p(state, 'p2').stunSkipTurns).toBe(4);
+    expect(p(state, 'p2').stunSkipTurns).toBe(2);
 
-    // 连续 3 个额外回合后，才轮到对方并连续跳过 4 个回合。
-    must(state, { type: 'inspectLine', targetId: 'p2', lineType: 'col' });
-    expect(current(state)).toBe('p1');
+    // “晕晕”之后最多只能接 2 个行动（晕晕动动）；第 3 个行动已经轮到对方。
     must(state, { type: 'inspectLine', targetId: 'p2', lineType: 'col' });
     expect(current(state)).toBe('p1');
     must(state, { type: 'inspectLine', targetId: 'p2', lineType: 'col' });
     expect(current(state)).toBe('p2');
     expect(p(state, 'p2').stunSkipTurns).toBe(0);
-    expect(state.publicLog.filter((log) => log.text.includes('回合被跳过'))).toHaveLength(4);
+    expect(state.publicLog.filter((log) => log.text.includes('回合被跳过'))).toHaveLength(2);
+
+    // 等效三连动只能“晕动晕动动”：中间穿插行动让第一次眩晕先消耗额外回合，再刷新。
+    const combo = started([
+      { skillId: 'stun', at: '1a' },
+      { skillId: 'flashlight', at: '6f' },
+    ]);
+    must(combo, { type: 'stun' }); // 晕
+    must(combo, { type: 'le', to: c('1b') }); // 动：用掉第 1 个额外回合
+    expect(current(combo)).toBe('p1');
+    expect(p(combo, 'p1').extraTurns).toBe(0);
+
+    must(combo, { type: 'stun' }); // 晕（刷新为 2）
+    expect(p(combo, 'p1').extraTurns).toBe(1);
+    expect(p(combo, 'p2').stunSkipTurns).toBe(2);
+    must(combo, { type: 'inspectLine', targetId: 'p2', lineType: 'col' }); // 动
+    expect(current(combo)).toBe('p1');
+    must(combo, { type: 'inspectLine', targetId: 'p2', lineType: 'col' }); // 动（第 3 个非眩晕行动）
+    expect(current(combo)).toBe('p2');
+    expect(p(combo, 'p2').stunSkipTurns).toBe(0);
+    expect(combo.publicLog.filter((log) => log.text.includes('回合被跳过'))).toHaveLength(2);
   });
 });

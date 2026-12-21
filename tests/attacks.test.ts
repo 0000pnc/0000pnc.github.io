@@ -6,6 +6,7 @@ import {
   attempt,
   c,
   current,
+  finishKillRewardTurn,
   flashPass,
   lastPublic,
   must,
@@ -90,8 +91,7 @@ describe('普通攻击', () => {
     expect(entry.text).not.toContain('玩家1 死亡');
     expect(entry.text).not.toContain('自己所在格');
 
-    must(state, { type: 'skipLearnSkill' });
-    must(state, { type: 'shout' });
+    finishKillRewardTurn(state);
     // 跳过已死亡的 p2，轮到 p3。
     expect(current(state)).toBe('p3');
     expect(state.turnNumber).toBe(3);
@@ -140,8 +140,7 @@ describe('普通攻击', () => {
     // 击杀 p3 触发奖励：p1 先秘密学习/放弃并额外行动一次，之后轮到 p2。
     expect(current(state)).toBe('p1');
     expect(state.pendingKillReward).toEqual({ playerId: 'p1' });
-    must(state, { type: 'skipLearnSkill' });
-    must(state, { type: 'shout' });
+    finishKillRewardTurn(state);
     expect(current(state)).toBe('p2');
   });
 
@@ -317,8 +316,7 @@ describe('技能「弓箭」', () => {
     // 击杀奖励后 p1 额外行动一次，然后轮到 p3。
     expect(current(state)).toBe('p1');
     expect(state.pendingKillReward).toEqual({ playerId: 'p1' });
-    must(state, { type: 'skipLearnSkill' });
-    must(state, { type: 'shout' });
+    finishKillRewardTurn(state);
     expect(current(state)).toBe('p3');
   });
 
@@ -412,8 +410,7 @@ describe('触发技能「补刀」', () => {
     expect(state.pendingKillReward).toEqual({ playerId: 'p1' });
     expect(state.turnNumber).toBe(2);
     expect(state.phase).toBe('normal');
-    must(state, { type: 'skipLearnSkill' });
-    must(state, { type: 'shout' });
+    finishKillRewardTurn(state);
     expect(current(state)).toBe('p3');
     expect(state.turnNumber).toBe(3);
   });

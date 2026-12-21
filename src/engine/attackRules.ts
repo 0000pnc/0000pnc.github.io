@@ -36,6 +36,7 @@ import {
   orthogonalNeighbors,
   stepCoord,
 } from './state';
+import { getPlayerSkillUses, playerHasSkill } from './skillRules';
 
 export type AttackOutcome = {
   target: Coord;
@@ -500,10 +501,11 @@ export function checkFinisherEligibility(
   if (actor.inDuel) {
     return { eligible: false, reason: '死斗中技能（包括被动与触发技能）不可用。' };
   }
-  if (actor.skillId !== 'finisher') {
+  if (!playerHasSkill(actor, 'finisher')) {
     return { eligible: false, reason: '未拥有「补刀」。' };
   }
-  if (actor.skillUsesLeft !== null && actor.skillUsesLeft <= 0) {
+  const finisherUses = getPlayerSkillUses(actor, 'finisher');
+  if (finisherUses === undefined || (finisherUses !== null && finisherUses <= 0)) {
     return { eligible: false, reason: '「补刀」次数已用完。' };
   }
   if (!actor.alive) {

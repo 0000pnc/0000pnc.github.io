@@ -27,6 +27,7 @@ import {
   getPlayer,
   quadrantOf,
 } from './state';
+import { playerHasSkill } from './skillRules';
 
 export type SupportTargetResult =
   | { ok: true; target: PlayerState }
@@ -34,7 +35,7 @@ export type SupportTargetResult =
 
 /** 隐秘是常驻被动；只有存活且未处于死斗（死斗中被动无效）时生效。 */
 export function isConcealed(player: PlayerState): boolean {
-  return player.alive && player.skillId === 'stealth' && !player.inDuel;
+  return player.alive && playerHasSkill(player, 'stealth') && !player.inDuel;
 }
 
 /**

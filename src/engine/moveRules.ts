@@ -9,7 +9,8 @@
  *   因此可以穿过其他玩家、停在同格（初始位置也可以重叠）。
  * - 「走 2 步」（普通操作 2）允许每一步改变方向（拐弯），但禁止第二步折返回出发点
  *   （终点不能等于出发格）。走 2 步的公开信息是【出发位置】，落点不公开。
- * - 足力健的「了」走 2 格是「了」的变体，不属于普通操作「走 2 步」；仍允许两步折返回出发点。
+ * - 足力健的「了」走 2 格是「了」的变体，不属于普通操作「走 2 步」；
+ *   v2.0 起同样禁止第二步折返回出发点（终点不能等于出发格）。
  * - 死斗 2×2 中技能与被动全部失效：不能触发足力健，移动只使用 2×2 边界。
  * - 疾跑：终点与出发点曼哈顿距离 ≤ 6 即可（可拐弯、可不走满、可穿过/重叠）；
  *   原地也可通过「走出再折返」实现；出发位置与落点均不公开。
@@ -29,6 +30,7 @@ import {
   manhattan,
   orthogonalNeighbors,
 } from './state';
+import { playerHasSkill } from './skillRules';
 
 export const SPRINT_MAX_STEPS = 6;
 
@@ -91,14 +93,17 @@ export function validateLe(
     if (player.inDuel) {
       return '死斗中被动技能无效，不能触发「足力健」。';
     }
-    if (player.skillId !== 'footStrength') {
+    if (!playerHasSkill(player, 'footStrength')) {
       return '只有拥有「足力健」的玩家才能用「了」走 2 格。';
     }
     if (player.footStrengthUsedLastTurn) {
       return '「足力健」不能连续两个自己的回合都触发走 2 格。';
     }
+    if (coordsEqual(to, from)) {
+      return '足力健的「了」走 2 格也不能停在出发格，必须移动到其他格子。';
+    }
     if (!isTwoStepReachable(from, to, size)) {
-      return '足力健的「了」只能走到恰好 2 步可达的格子（可拐弯）。';
+      return '足力健的「了」只能走到恰好 2 步可达的格子（可拐弯，不能回到出发格）。';
     }
     return null;
   }
@@ -132,7 +137,7 @@ export function canUseFootStrengthTwo(player: PlayerState): boolean {
   return (
     player.alive &&
     !player.inDuel &&
-    player.skillId === 'footStrength' &&
+    playerHasSkill(player, 'footStrength') &&
     player.consecutiveLeCount < 2 &&
     !player.footStrengthUsedLastTurn
   );
@@ -182,7 +187,7 @@ export function getMoveDestinations(
   if (kind === 'sprint') {
     return player.inDuel ? [] : getSprintDestinations(player);
   }
-  // 足力健走 2 格
+  // 足力健走 2 格（v2.0 起同样不能回到出发格）
   if (!canUseFootStrengthTwo(player)) return [];
-  return getTwoStepDestinations(from, size);
+  return getWalkTwoDestinations(from, size);
 }

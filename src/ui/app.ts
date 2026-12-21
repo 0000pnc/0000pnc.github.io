@@ -13,6 +13,7 @@ import {
   MIN_BOARD_SIZE,
   PlayerController,
   PlayerState,
+  SHOUT_NORMAL_ATTACKS_REQUIRED,
   SkillId,
   activePosition,
   allCoords,
@@ -35,7 +36,14 @@ import {
   type GameConfig,
 } from '../engine/turnEngine';
 import { canUseFootStrengthTwo } from '../engine/moveRules';
-import { isActiveSkill, isSkillId, SKILLS, SKILL_ORDER } from '../engine/skillRules';
+import {
+  getPlayerSkillUses,
+  isActiveSkill,
+  isSkillId,
+  playerHasSkill,
+  SKILLS,
+  SKILL_ORDER,
+} from '../engine/skillRules';
 import { buildObservation } from '../ai/observation';
 import {
   chooseAction,
@@ -45,7 +53,7 @@ import {
 } from '../ai/agent';
 import type { BattleFx, HandoffPurpose, Selection, SetupEntry, UiState } from './types';
 import { initialOf } from './theme';
-import { renderBattleFxLayer } from './board';
+import { renderBattleFxLayer, sanitizeBattleFxForPublic } from './board';
 import {
   isSinglePlayerGame,
   renderAiView,
@@ -568,7 +576,11 @@ function executeAiStep(): void {
       }
     }
     if (result && result.ok && appliedAction) {
-      ui.battleFx = buildBattleFx(appliedAction, actorSnapshot, game, aliveBefore);
+      // AI 的行动效果会展示在随后的人类回合棋盘上：必须过滤为仅含公开信息的效果，
+      // 不能把 AI 的真实起点/落点/行进路线画在人类棋盘上。
+      ui.battleFx = sanitizeBattleFxForPublic(
+        buildBattleFx(appliedAction, actorSnapshot, game, aliveBefore),
+      );
     }
   }
 
@@ -673,6 +685,9 @@ function playBattleFxThenContinue(fx: BattleFx, stayOnSameTurn = false): void {
 
 function submitAction(action: GameAction): void {
   if (!game) return;
+  // 立即清除单人提示条及其定时器：避免提示条在战斗动态效果播放的延迟期间到期，
+  // 触发一次使用“行动后新状态”的 render() 而提前显示下一位玩家（可能是 AI）的私密视图。
+  clearNotice();
   const actorBefore = clonePlayerForFx(getCurrentPlayer(game));
   const aliveBefore = aliveIdsOf(game);
   const result = applyAction(game, action);
@@ -949,16 +964,20 @@ function handleClick(event: MouseEvent): void {
         ui.selection = { type: op };
       } else if (op === 'shout') {
         if (inDuel) return; // 死斗中不能呐喊。
+        if (actor.normalAttacksPerformed < SHOUT_NORMAL_ATTACKS_REQUIRED) return;
         ui.selection = { type: 'shout' };
       } else if (op === 'walkTwo' || op === 'normalAttack') {
         ui.selection = { type: op };
       } else if (op === 'skill') {
         if (inDuel) return; // 死斗中技能按钮不渲染，这里再做一次防护。
-        const usesLeft = actor.skillUsesLeft;
-        const available = usesLeft === null || usesLeft > 0;
-        if (!isActiveSkill(actor.skillId) || !available) return;
-        if (SKILLS[actor.skillId].requiresTwoPlayers && game.players.length !== 2) return;
-        ui.selection = { type: actor.skillId } as Selection;
+        const skillId = actionEl.dataset.skillId;
+        if (!skillId || !isSkillId(skillId)) return;
+        if (!playerHasSkill(actor, skillId)) return;
+        const usesLeft = getPlayerSkillUses(actor, skillId);
+        const available = usesLeft === null || (usesLeft !== undefined && usesLeft > 0);
+        if (!isActiveSkill(skillId) || !available) return;
+        if (SKILLS[skillId].requiresTwoPlayers && game.players.length !== 2) return;
+        ui.selection = { type: skillId } as Selection;
       } else {
         return;
       }

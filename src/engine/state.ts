@@ -13,8 +13,12 @@ export const MAX_BOARD_SIZE = 10;
 export const DUEL_SIZE = 2;
 /** 每位玩家一局最多可以进行的「搜区」次数。 */
 export const SEARCH_AREA_LIMIT = 5;
-/** 胜利点数达到该值即直接获胜（连续「呐喊」从第 2 次起每次获得 1 点）。 */
+/** 普通玩家胜利点数达到该值即直接获胜（连续「呐喊」从第 2 次起每次获得 1 点）。 */
 export const VICTORY_POINTS_TO_WIN = 3;
+/** 拥有「眩晕」的玩家需要达到该胜利点数才能直接获胜。 */
+export const STUN_VICTORY_POINTS_TO_WIN = 4;
+/** 必须至少进行过这么多次普通攻击才能「呐喊」（补刀不额外计数）。 */
+export const SHOUT_NORMAL_ATTACKS_REQUIRED = 2;
 
 /** 定制棋盘大小必须为 4~10 之间的偶数（4、6、8、10）。 */
 export function isValidBoardSize(size: number): boolean {
@@ -145,6 +149,12 @@ export type LogEntry = {
   events?: PublicEvent[];
 };
 
+/** 玩家已学会的一个技能及其剩余可用次数（null 表示无限制）。同一技能通过击杀奖励可叠加次数。 */
+export type PlayerSkill = {
+  skillId: SkillId;
+  usesLeft: number | null;
+};
+
 export type PlayerState = {
   id: string;
   name: string;
@@ -159,21 +169,30 @@ export type PlayerState = {
   /** 0~1 之间，可为 1、0.5、0；≤0 即死亡。 */
   hp: number;
   alive: boolean;
-  /** 当前实际拥有的技能（自己与裁判可见；对手只看到 publicSkillId）。 */
-  skillId: SkillId;
   /**
-   * 公开可被其他玩家知晓的技能。开局等于所选技能；若通过击杀奖励秘密学习新技能，
-   * 这里变为 null（其他人不知道具体技能），直到该玩家公开使用某个具名技能。
+   * 开局选择的技能（兼容字段 / 主技能）。v2.0 起技能不再替换：击杀奖励会新增技能或叠加
+   * 同一技能的剩余次数，全部拥有的技能保存在 skills 中。
    */
-  publicSkillId: SkillId | null;
-  /** null 表示无限制。 */
+  skillId: SkillId;
+  /** 开局技能当前的剩余次数（与 skills 中主技能同步，供兼容读取）。 */
   skillUsesLeft: number | null;
+  /** 全部已拥有技能及各自剩余次数；顺序为初始技能在前，之后按学习顺序追加。 */
+  skills: PlayerSkill[];
+  /**
+   * 公开可被其他玩家知晓的技能集合。开局包含初始技能；通过击杀奖励秘密学习的新技能
+   * 不会立刻加入，直到该玩家公开使用该具名技能（或它本来就是公开已知技能）。
+   */
+  publicSkills: SkillId[];
+  /** 尚未被公开揭示的秘密学习次数（≥0；用于对手观察中的“存在未知技能/未知强化”提示）。 */
+  secretLearnCount: number;
   /** 连续使用普通操作 1「了」的自己的回合数（0~2）。 */
   consecutiveLeCount: number;
   /** 连续使用普通操作「呐喊」的自己的行动次数（任何其他行动都会清零）。 */
   shoutStreak: number;
-  /** 胜利点数（0~3；达到 3 立即获胜）。 */
+  /** 胜利点数（普通玩家达到 3、拥有眩晕的玩家达到 4 立即获胜）。 */
   victoryPoints: number;
+  /** 已进行过的普通攻击次数（含死斗普通攻击；补刀不额外计数，用于「呐喊」前置条件）。 */
+  normalAttacksPerformed: number;
   /** 是否已经拥有/学习过被动技能（击杀奖励中被动技能不能重复学习）。 */
   passiveLearned: boolean;
   /** 本局剩余的普通操作「搜区」次数（初始 5，每位玩家一局最多 5 次）。 */
@@ -228,7 +247,10 @@ export type BoardMark = {
 export type ReplayPlayerSnapshot = {
   id: string;
   name: string;
+  /** 开局/主技能（兼容字段）。 */
   skillId: SkillId;
+  /** 全部已拥有技能与剩余次数（对局结束后公开）。 */
+  skills: PlayerSkill[];
   alive: boolean;
   hp: number;
   position: Coord | null;
@@ -238,6 +260,7 @@ export type ReplayPlayerSnapshot = {
   consecutiveLeCount: number;
   shoutStreak: number;
   victoryPoints: number;
+  normalAttacksPerformed: number;
   invincibleTurns: number;
 };
 

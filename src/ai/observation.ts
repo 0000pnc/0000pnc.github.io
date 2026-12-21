@@ -17,6 +17,7 @@ import {
   DUEL_SIZE,
   GameState,
   LineType,
+  PlayerSkill,
   PlayerState,
   PublicEvent,
   Quadrant,
@@ -32,6 +33,7 @@ import {
   quadrantOf,
   requirePlayer,
 } from '../engine/state';
+import { requiredVictoryPointsFor } from '../engine/skillRules';
 
 export type ViewPhase = 'picking' | 'main' | 'duelPicking' | 'duel' | 'gameOver';
 
@@ -46,16 +48,24 @@ export type PublicPlayerView = {
   id: string;
   name: string;
   /**
-   * 公开已知的技能；null 表示对手通过击杀奖励秘密学习了新技能，
-   * 具体技能未知（AI 不得读取隐藏的真实技能）。
+   * 主技能 / 首个公开已知技能（兼容字段）；
+   * v2.0 起技能不再替换，公开已知的全部技能见 publicSkills。
    */
   skillId: SkillId | null;
+  /** 公开已知拥有的技能列表（初始技能 + 公开使用过的具名技能）。 */
+  publicSkills: SkillId[];
+  /** 是否存在尚未公开的秘密学习/强化（对手不知道具体技能与次数）。 */
+  hasUnknownSkills: boolean;
   alive: boolean;
   /** 公开可推导：初始 1，公开日志中的每次扣半/死亡都可被所有玩家记录。 */
   hp: number;
   /** 公开的胜利点数与连续呐喊次数（由公开日志中的呐喊与得分记录推导）。 */
   victoryPoints: number;
   shoutStreak: number;
+  /** 该玩家直接获胜所需的胜利点数（普通 3；拥有眩晕 4）。 */
+  victoryPointsToWin: number;
+  /** 已进行过的普通攻击次数（公开日志可推导；补刀不额外计数）。 */
+  normalAttacksPerformed: number;
   isSelf: boolean;
   isAi: boolean;
   inDuel: boolean;
@@ -64,19 +74,27 @@ export type PublicPlayerView = {
 export type SelfObservation = {
   id: string;
   name: string;
+  /** 开局主技能（兼容字段）。 */
   skillId: SkillId;
-  /** 其他人眼中公开已知的技能；秘密学习新技能后为 null。 */
-  publicSkillId: SkillId | null;
+  /** 全部已拥有技能及剩余次数（自己可见的真实技能库存）。 */
+  skills: PlayerSkill[];
+  /** 其他玩家公开已知的技能列表。 */
+  publicSkills: SkillId[];
   alive: boolean;
   hp: number;
   victoryPoints: number;
+  /** 自己直接获胜所需胜利点数（普通 3；拥有眩晕 4）。 */
+  victoryPointsToWin: number;
   shoutStreak: number;
+  /** 已进行过的普通攻击次数（补刀不额外计数，用于判断能否呐喊）。 */
+  normalAttacksPerformed: number;
   /** 是否已拥有/学习过被动技能（决定击杀奖励能否再学习被动）。 */
   passiveLearned: boolean;
   /** 当前实际所在格（主棋盘位置或死斗 2×2 位置）。 */
   activePosition: Coord | null;
   mainPosition: Coord | null;
   duelPosition: Coord | null;
+  /** 主技能剩余次数（兼容字段；具体各技能次数见 skills）。 */
   skillUsesLeft: number | null;
   /** 本局剩余「搜区」次数（公开可推导：初始 5，每次成功搜区公开记录一次）。 */
   searchUsesLeft: number;
@@ -175,9 +193,9 @@ function intersectBelief(previous: PositionBelief, cells: Coord[]): PositionBeli
   return { candidates: cells, exact: cells.length === 1 };
 }
 
-/** 只读取公开已知技能（秘密学习后的真实技能对观察者不可见）。 */
-function resolvePublicSkillId(state: GameState, playerId: string): SkillId | null {
-  return state.players.find((player) => player.id === playerId)?.publicSkillId ?? null;
+/** 只读取公开已知技能列表（秘密学习后的真实技能对观察者不可见）。 */
+function resolvePublicSkills(state: GameState, playerId: string): SkillId[] {
+  return state.players.find((player) => player.id === playerId)?.publicSkills ?? [];
 }
 
 function applyEvent(state: GameState, tracker: Tracker, event: PublicEvent): void {
@@ -244,11 +262,12 @@ function applyEvent(state: GameState, tracker: Tracker, event: PublicEvent): voi
           candidates = unionOf(
             sources.map((from) => allCoords(size).filter((coord) => manhattan(from, coord) <= 6)),
           );
-        } else if (tracker.context === 'main' && resolvePublicSkillId(state, event.actorId) === 'footStrength') {
+        } else if (tracker.context === 'main' && resolvePublicSkills(state, event.actorId).includes('footStrength')) {
+          // 足力健的「了」可走 1 格或 2 格（v2.0 起 2 格同样不能回到出发格）。
           candidates = unionOf(
             sources.map((from) => [
               ...oneStepDestinations(from, size),
-              ...twoStepDestinations(from, size),
+              ...walkTwoDestinations(from, size),
             ]),
           );
         } else {
@@ -363,11 +382,14 @@ export function buildObservation(state: GameState, playerId: string): Observatio
     id: self.id,
     name: self.name,
     skillId: self.skillId,
-    publicSkillId: self.publicSkillId,
+    skills: self.skills.map((entry) => ({ ...entry })),
+    publicSkills: [...self.publicSkills],
     alive: self.alive,
     hp: self.hp,
     victoryPoints: self.victoryPoints,
+    victoryPointsToWin: requiredVictoryPointsFor(self),
     shoutStreak: self.shoutStreak,
+    normalAttacksPerformed: self.normalAttacksPerformed,
     passiveLearned: self.passiveLearned,
     activePosition: selfActive ? { ...selfActive } : null,
     mainPosition: self.position ? { ...self.position } : null,
@@ -384,18 +406,26 @@ export function buildObservation(state: GameState, playerId: string): Observatio
     aiDifficulty: self.aiDifficulty,
   };
 
-  const players: PublicPlayerView[] = state.players.map((player) => ({
-    id: player.id,
-    name: player.name,
-    skillId: player.id === self.id ? player.skillId : player.publicSkillId,
-    alive: player.alive,
-    hp: player.hp,
-    victoryPoints: player.victoryPoints,
-    shoutStreak: player.shoutStreak,
-    isSelf: player.id === self.id,
-    isAi: player.isAi,
-    inDuel: player.inDuel,
-  }));
+  const players: PublicPlayerView[] = state.players.map((player) => {
+    const isSelf = player.id === self.id;
+    const publicSkills = isSelf ? player.skills.map((entry) => entry.skillId) : [...player.publicSkills];
+    return {
+      id: player.id,
+      name: player.name,
+      skillId: publicSkills[0] ?? null,
+      publicSkills,
+      hasUnknownSkills: !isSelf && player.secretLearnCount > 0,
+      alive: player.alive,
+      hp: player.hp,
+      victoryPoints: player.victoryPoints,
+      shoutStreak: player.shoutStreak,
+      victoryPointsToWin: requiredVictoryPointsFor(player),
+      normalAttacksPerformed: player.normalAttacksPerformed,
+      isSelf,
+      isAi: player.isAi,
+      inDuel: player.inDuel,
+    };
+  });
 
   return {
     selfId: self.id,

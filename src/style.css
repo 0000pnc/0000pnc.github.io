@@ -9208,3 +9208,34 @@ body::after {
     transition: none;
   }
 }
+
+/* ---------- v2.0 修订：多技能库存展示 ---------- */
+.skill-banner-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+  max-height: 168px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.skill-banner-list .skill-banner {
+  margin-bottom: 0;
+  flex: 0 0 auto;
+}
+.action-column {
+  min-width: 0;
+}
+@media (min-width: 1261px) {
+  .action-column {
+    max-height: calc(100vh - 104px);
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+  .action-column .action-panel {
+    min-height: 0;
+  }
+  .reward-panel {
+    max-height: none;
+  }
+}

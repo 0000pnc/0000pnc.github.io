@@ -9,7 +9,15 @@
  * 死斗中所有技能（含被动与触发技能）不可用，已生效的无敌仍可挡伤害。
  */
 
-import { GameState, PlayerState, SkillId, addPrivateLog } from './state';
+import {
+  GameState,
+  PlayerState,
+  PlayerSkill,
+  STUN_VICTORY_POINTS_TO_WIN,
+  SkillId,
+  VICTORY_POINTS_TO_WIN,
+  addPrivateLog,
+} from './state';
 
 export type SkillKind = 'active' | 'passive' | 'trigger';
 
@@ -203,12 +211,84 @@ export function isPassiveSkill(skillId: SkillId): boolean {
   return SKILLS[skillId].kind === 'passive';
 }
 
+// ---------------------------------------------------------------------------
+// v2.0 多技能与次数叠加（技能库存）
+// ---------------------------------------------------------------------------
+
+/** 玩家是否拥有指定技能（不论剩余次数是否为 0）。 */
+export function playerHasSkill(player: PlayerState, skillId: SkillId): boolean {
+  return player.skills.some((entry) => entry.skillId === skillId);
+}
+
+/** 指定技能的剩余次数；undefined 表示未拥有，null 表示无限制。 */
+export function getPlayerSkillUses(player: PlayerState, skillId: SkillId): number | null | undefined {
+  const entry = player.skills.find((item) => item.skillId === skillId);
+  return entry ? entry.usesLeft : undefined;
+}
+
+/** 把开局/主技能的剩余次数同步到兼容字段 skillUsesLeft。 */
+export function syncPrimarySkillUses(player: PlayerState): void {
+  const primary = player.skills.find((entry) => entry.skillId === player.skillId);
+  if (primary) player.skillUsesLeft = primary.usesLeft;
+}
+
+/**
+ * 向技能库存增加技能次数（击杀奖励学习）：
+ * - 尚未拥有：新增该技能，次数为初始次数（无限制技能为 null）；
+ * - 已拥有且两方都有限：次数累加（例如金刀 5 + 6 = 11）；
+ * - 任一方为无限制：保持无限制。
+ */
+export function addPlayerSkillUses(
+  player: PlayerState,
+  skillId: SkillId,
+  addedUses: number | null,
+): PlayerSkill {
+  const existing = player.skills.find((entry) => entry.skillId === skillId);
+  if (existing) {
+    if (existing.usesLeft === null || addedUses === null) {
+      existing.usesLeft = null;
+    } else {
+      existing.usesLeft += addedUses;
+    }
+    syncPrimarySkillUses(player);
+    return existing;
+  }
+  const entry: PlayerSkill = { skillId, usesLeft: addedUses };
+  player.skills.push(entry);
+  syncPrimarySkillUses(player);
+  return entry;
+}
+
+/** 扣除指定技能一次次数（不写日志）；返回扣除后的次数。无限制技能保持 null。 */
+export function deductPlayerSkillUse(player: PlayerState, skillId: SkillId): number | null {
+  const entry = player.skills.find((item) => item.skillId === skillId);
+  if (!entry) return null;
+  if (entry.usesLeft !== null) {
+    entry.usesLeft = Math.max(0, entry.usesLeft - 1);
+  }
+  syncPrimarySkillUses(player);
+  return entry.usesLeft;
+}
+
+/** 是否拥有任意被动技能（用于“被动技能不能重复学习”）。 */
+export function hasPassiveSkill(player: PlayerState): boolean {
+  return player.skills.some((entry) => isPassiveSkill(entry.skillId));
+}
+
+/**
+ * 玩家直接获胜所需的胜利点数：
+ * - 普通玩家 3 点；
+ * - 拥有「眩晕」的玩家需要 4 点。
+ */
+export function requiredVictoryPointsFor(player: PlayerState): number {
+  return playerHasSkill(player, 'stun') ? STUN_VICTORY_POINTS_TO_WIN : VICTORY_POINTS_TO_WIN;
+}
+
 /**
  * 校验击杀奖励中秘密学习技能的合法性（不检查是否处于待领取状态）。
  * - 只支持游戏内已有的技能；
  * - 「眩晕」仍仅双人模式可用；
- * - 被动技能不能重复学习：每名玩家整局最多拥有/学习一个被动技能
- *   （开局已选被动、或此前通过击杀奖励学过被动，都会阻止继续学习任何被动）。
+ * - 主动/触发技能可重复学习以叠加次数；被动技能每名玩家整局最多拥有/学习一个。
  */
 export function validateLearnedSkill(
   state: GameState,
@@ -219,7 +299,7 @@ export function validateLearnedSkill(
   if (SKILLS[skillId].requiresTwoPlayers && state.players.length !== 2) {
     return `「${skillName(skillId)}」仅在双人模式可用，不能学习。`;
   }
-  if (isPassiveSkill(skillId) && player.passiveLearned) {
+  if (isPassiveSkill(skillId) && (player.passiveLearned || hasPassiveSkill(player))) {
     return '被动技能不能重复学习：每名玩家整局最多拥有一个被动技能。';
   }
   return null;
@@ -227,11 +307,15 @@ export function validateLearnedSkill(
 
 /** 剩余次数展示（界面用）。 */
 export function formatUsesLeft(player: PlayerState): string {
-  return player.skillUsesLeft === null ? '∞' : `${player.skillUsesLeft} 次`;
+  return formatSkillUses(player.skillUsesLeft);
+}
+
+export function formatSkillUses(usesLeft: number | null): string {
+  return usesLeft === null ? '∞' : `${usesLeft} 次`;
 }
 
 /**
- * 校验玩家能否使用自己的主动技能（不包含目标合法性）。
+ * 校验玩家能否使用自己拥有的某个主动技能（不包含目标合法性）。
  * 被动/触发技能不能作为主动技能使用；死斗中所有技能不可用。
  */
 export function validateActiveSkill(
@@ -244,8 +328,9 @@ export function validateActiveSkill(
     return '死斗中所有技能不可用（包括被动与触发技能），只能使用「了」「走 2 步」或普通攻击。';
   }
   if (state.phase !== 'normal') return '当前阶段不能使用技能。';
-  if (player.skillId !== skillId) {
-    return `你的技能是「${skillName(player.skillId)}」，不能使用「${skillName(skillId)}」。`;
+  const uses = getPlayerSkillUses(player, skillId);
+  if (uses === undefined) {
+    return `你没有「${skillName(skillId)}」技能，不能使用。`;
   }
   if (!isActiveSkill(skillId)) {
     return `「${skillName(skillId)}」不是主动技能，不能单独作为技能操作使用。`;
@@ -253,25 +338,32 @@ export function validateActiveSkill(
   if (SKILLS[skillId].requiresTwoPlayers && state.players.length !== 2) {
     return `「${skillName(skillId)}」仅在双人模式可用。`;
   }
-  if (player.skillUsesLeft !== null && player.skillUsesLeft <= 0) {
+  if (uses !== null && uses <= 0) {
     return `「${skillName(skillId)}」的使用次数已用完。`;
   }
   return null;
 }
 
 /**
- * 扣除一次技能次数；无限制技能不扣。
+ * 扣除指定主动技能一次次数；无限制技能不扣。
  * 调用前必须通过 validateActiveSkill。
  */
-export function consumeSkillUse(state: GameState, player: PlayerState): number | null {
-  if (player.skillUsesLeft !== null) {
-    player.skillUsesLeft = Math.max(0, player.skillUsesLeft - 1);
+export function consumeSkillUse(
+  state: GameState,
+  player: PlayerState,
+  skillId: SkillId,
+): number | null {
+  const uses = getPlayerSkillUses(player, skillId);
+  if (uses === undefined) return null;
+  if (uses !== null) {
+    const remaining = deductPlayerSkillUse(player, skillId);
     addPrivateLog(
       state,
       player.id,
       'skill',
-      `裁判记录：扣除「${skillName(player.skillId)}」1 次，剩余 ${player.skillUsesLeft} 次。`,
+      `裁判记录：扣除「${skillName(skillId)}」1 次，剩余 ${remaining} 次。`,
     );
+    return remaining;
   }
-  return player.skillUsesLeft;
+  return null;
 }

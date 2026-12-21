@@ -6,11 +6,15 @@ import {
   GameState,
   PlayerState,
   SkillId,
+  activePosition,
+  allCoords,
   formatCoord,
   getCurrentPlayer,
+  orthogonalNeighbors,
   parseCoord,
   requirePlayer,
 } from '../src/engine/state';
+import { getWalkTwoDestinations } from '../src/engine/moveRules';
 import {
   EngineResult,
   Rng,
@@ -71,6 +75,30 @@ export function skipReward(state: GameState): GameState {
 /** 领取击杀奖励并秘密学习指定技能。 */
 export function learnReward(state: GameState, skillId: SkillId): GameState {
   return must(state, { type: 'learnSkill', skillId });
+}
+
+/**
+ * 结束击杀奖励带来的额外行动：先放弃学习，再用一个合法且通常无副作用的移动
+ * （优先「了」，连续「了」已满时改用「走 2 步」空过）。用于只关心击杀奖励后回合归属的测试。
+ */
+export function finishKillRewardTurn(state: GameState): GameState {
+  if (state.pendingKillReward) skipReward(state);
+  const actor = getCurrentPlayer(state);
+  if (!actor.alive) return state;
+  const from = activePosition(actor);
+  if (!from) return state;
+  const size = actor.inDuel ? 2 : state.boardSize;
+  const actions: GameAction[] = [];
+  if (actor.consecutiveLeCount < 2) {
+    for (const to of orthogonalNeighbors(from, size)) actions.push({ type: 'le', to });
+  }
+  for (const to of getWalkTwoDestinations(from, size)) actions.push({ type: 'walkTwo', to });
+  // 兜底：其他玩家已死或无法移动时，用任意合法普通攻击空过（极少见）。
+  for (const to of allCoords(size)) actions.push({ type: 'normalAttack', target: to });
+  for (const action of actions) {
+    if (applyAction(state, action).ok) return state;
+  }
+  return state;
 }
 
 export function attempt(state: GameState, action: GameAction, rng?: Rng): EngineResult {
