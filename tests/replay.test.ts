@@ -14,7 +14,7 @@ import {
 } from '../src/engine/turnEngine';
 import { buildObservation } from '../src/ai/observation';
 import { chooseAction, chooseDuelStartPosition, chooseStartPosition } from '../src/ai/agent';
-import { FIXED_RNG, attempt, c, must, started } from './helpers';
+import { FIXED_RNG, attempt, c, current, must, started } from './helpers';
 
 function mulberry32(seed: number): () => number {
   let state = seed >>> 0;
@@ -160,6 +160,12 @@ describe('对局回放记录（引擎）', () => {
     expect(killStep.snapshot.players.find((player) => player.id === 'p1')?.duelPosition).toEqual(
       c('1a'),
     );
+
+    // 击杀奖励：p1 先秘密学习/放弃并额外行动一次（攻击空格 1b 未命中），随后才轮到 p3。
+    expect(state.pendingKillReward).toEqual({ playerId: 'p1' });
+    must(state, { type: 'skipLearnSkill' });
+    must(state, { type: 'normalAttack', target: c('1b') });
+    expect(current(state)).toBe('p3');
 
     must(state, { type: 'normalAttack', target: c('1a') });
     const endStep = state.replay[state.replay.length - 1];

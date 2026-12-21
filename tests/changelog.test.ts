@@ -27,17 +27,21 @@ function compareVersion(a: string, b: string): number {
 const CATEGORIES: ChangeCategory[] = ['规则', '体验', 'AI', '美术', '工程'];
 
 describe('版本更新日志', () => {
-  it('当前版本为 v1.5，位于日志最上方，并保留 v1.4 ~ v1.0 历史记录', () => {
-    expect(CURRENT_VERSION).toBe('v1.5');
+  it('当前版本为 v2.0，位于日志最上方，并保留 v1.5 ~ v1.0 历史记录', () => {
+    expect(CURRENT_VERSION).toBe('v2.0');
     expect(RULES_VERSION).toBe('v1.0');
-    expect(CHANGELOG.length).toBeGreaterThanOrEqual(6);
-    expect(CHANGELOG[0].version).toBe('v1.5');
+    expect(CHANGELOG.length).toBeGreaterThanOrEqual(7);
+    expect(CHANGELOG[0].version).toBe('v2.0');
     expect(CHANGELOG[0].tag).toBe('当前版本');
     expect(latestChangelog()).toBe(CHANGELOG[0]);
 
+    const v15 = CHANGELOG.find((entry) => entry.version === 'v1.5');
+    expect(v15).toBeDefined();
+    expect(v15?.tag).toBe('上一版本');
+
     const v14 = CHANGELOG.find((entry) => entry.version === 'v1.4');
     expect(v14).toBeDefined();
-    expect(v14?.tag).toBe('上一版本');
+    expect(v14?.tag).toBe('历史版本');
 
     const v13 = CHANGELOG.find((entry) => entry.version === 'v1.3');
     expect(v13).toBeDefined();
@@ -74,15 +78,47 @@ describe('版本更新日志', () => {
     }
   });
 
-  it('v1.5 记录偶数棋盘大小规则，v1.4 / v1.3 / v1.2 / v1.1 / v1.0 保留各自历史记录', () => {
-    const text = latestChangelog()
+  it('v2.0 记录呐喊/击杀奖励/战斗动态与闪黑修复，v1.5 ~ v1.0 保留各自历史记录', () => {
+    const v2Text = latestChangelog()
       .changes.map((change) => change.text)
       .join('\n');
+    expect(v2Text).toContain('走 2 步');
+    expect(v2Text).toContain('禁止走到出发格');
+    expect(v2Text).toContain('呐喊');
+    expect(v2Text).toContain('胜利点数');
+    expect(v2Text).toContain('第 2 次');
+    expect(v2Text).toContain('3 点');
+    expect(v2Text).toContain('击杀奖励');
+    expect(v2Text).toContain('秘密学习');
+    expect(v2Text).toContain('再行动一次');
+    expect(v2Text).toContain('只发放一次');
+    expect(v2Text).toContain('被动技能');
+    expect(v2Text).toContain('三档 AI');
+    expect(v2Text).toContain('未知技能');
+    expect(v2Text).toContain('战斗动态效果');
+    expect(v2Text).toContain('手电光束');
+    expect(v2Text).toContain('闪一下黑屏');
+    expect(v2Text).toContain('fadeIn');
+    expect(v2Text).toContain('14 个测试文件 / 167 个用例');
+    // v2.0 是规则与 AI 玩法更新，不重复写入 v1.5 的偶数棋盘 / 深度搜索细节。
+    expect(v2Text).not.toContain('采样世界前瞻');
+    expect(v2Text).not.toContain('定制棋盘大小必须是偶数');
+    expect(v2Text).not.toContain('152 个用例');
+
+    const v15Text = CHANGELOG.find((entry) => entry.version === 'v1.5')!
+      .changes.map((change) => change.text)
+      .join('\n');
+    const text = v15Text;
     expect(text).toContain('定制棋盘大小必须是偶数');
     expect(text).toContain('4、6、8、10');
     expect(text).toContain('5、7、9');
     expect(text).toContain('validateGameConfig');
-    expect(text).toContain('150 个用例');
+    expect(text).toContain('困难 AI 深度搜索');
+    expect(text).toContain('采样世界前瞻');
+    expect(text).toContain('3 回合视界');
+    expect(text).toContain('金刀');
+    expect(text).toContain('参数重评');
+    expect(text).toContain('152 个用例');
     // 浅层搜索 / 动态视觉属于 v1.4，不应重复归入 v1.5。
     expect(text).not.toContain('浅层搜索');
     expect(text).not.toContain('动态视觉');

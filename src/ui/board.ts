@@ -19,6 +19,7 @@ import {
 } from '../engine/state';
 import { cx } from './dom';
 import { colorVars, tokenMarkup } from './theme';
+import type { BattleFx } from './types';
 
 export type HighlightTone = 'move' | 'attack' | 'info' | 'curse';
 
@@ -66,6 +67,7 @@ function boardShell(
   extraClass = '',
   style = '',
   label = '6×6 棋盘',
+  fxHtml = '',
 ): string {
   const letters = COL_LETTERS.slice(0, size);
   const rows = Array.from({ length: size }, (_, index) => index + 1);
@@ -84,6 +86,7 @@ function boardShell(
         </div>
         <div class="board-grid${size === DUEL_SIZE ? ' board-grid--duel' : ''}" role="group" aria-label="${label}">
           ${gridHtml}
+          ${fxHtml}
         </div>
       </div>
     </div>
@@ -99,6 +102,107 @@ function cellQuadrantHtml(coord: Coord, size: number): string {
   return `<span class="duel-quadrant" aria-hidden="true">${quadrantOf(coord, size)}</span>`;
 }
 
+/** 战斗动态效果覆盖层：基于行动前后公开可见的位置与目标格，只播放一次。 */
+export function renderBattleFxLayer(fx: BattleFx | null | undefined, size: number): string {
+  if (!fx) return '';
+  const isDuelBoard = size === DUEL_SIZE;
+  if (fx.boardSize !== size || fx.inDuel !== isDuelBoard) return '';
+  const pctX = (coord: Coord): number => ((coord.col + 0.5) / size) * 100;
+  const pctY = (coord: Coord): number => ((coord.row - 0.5) / size) * 100;
+  const styleAt = (coord: Coord): string => `left:${pctX(coord)}%;top:${pctY(coord)}%;`;
+  const parts: string[] = [];
+
+  // 所有被攻击/影响的格子：脉冲光环。
+  for (const cell of fx.cells) {
+    parts.push(`<span class="fx-cell-pulse" style="${styleAt(cell)}"></span>`);
+  }
+
+  // 手电光束：横/竖贯穿所选行或列。
+  if (fx.actionType === 'flashlight' && fx.lineIndex !== undefined && fx.lineType) {
+    if (fx.lineType === 'row') {
+      const top = ((fx.lineIndex + 0.5) / size) * 100;
+      parts.push(`<span class="fx-beam fx-beam--row" style="top:${top}%;"></span>`);
+    } else {
+      const left = ((fx.lineIndex + 0.5) / size) * 100;
+      parts.push(`<span class="fx-beam fx-beam--col" style="left:${left}%;"></span>`);
+    }
+  }
+
+  // 位移轨迹（了 / 走 2 步 / 疾跑）。
+  if ((fx.actionType === 'le' || fx.actionType === 'walkTwo' || fx.actionType === 'sprint') && fx.from && fx.to) {
+    parts.push(
+      `<svg class="fx-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+        <line class="fx-trail fx-trail--${fx.actionType}" x1="${pctX(fx.from)}" y1="${pctY(fx.from)}" x2="${pctX(fx.to)}" y2="${pctY(fx.to)}" />
+      </svg>`,
+    );
+  }
+
+  // 定向打击连线（普通攻击 / 补刀 / 金刀 / 弓箭 / 诅咒 / 大压 / 回马枪）。
+  const lineTarget: Coord | null = fx.target ?? (fx.cells.length === 1 ? fx.cells[0] : null);
+  if (
+    fx.from &&
+    lineTarget &&
+    (fx.actionType === 'normalAttack' ||
+      fx.actionType === 'finisherAttack' ||
+      fx.actionType === 'goldenBlade' ||
+      fx.actionType === 'bow' ||
+      fx.actionType === 'curse' ||
+      fx.actionType === 'crush' ||
+      fx.actionType === 'walkTwo')
+  ) {
+    parts.push(
+      `<svg class="fx-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+        <line class="fx-strike fx-strike--${fx.actionType}" x1="${pctX(fx.from)}" y1="${pctY(fx.from)}" x2="${pctX(lineTarget)}" y2="${pctY(lineTarget)}" />
+      </svg>`,
+    );
+  }
+
+  // 以行动者为中心的光环 / 呐喊 / 护盾 / 学习奖励。
+  if (fx.from) {
+    if (fx.actionType === 'shout') {
+      parts.push(
+        `<span class="fx-shout" style="${styleAt(fx.from)}"><i></i><i></i><i></i></span>`,
+        `<span class="fx-floating-label fx-floating-label--shout" style="${styleAt(fx.from)}">呐喊！</span>`,
+      );
+    }
+    if (fx.actionType === 'invincible') {
+      parts.push(`<span class="fx-shield" style="${styleAt(fx.from)}"></span>`);
+    }
+    if (fx.actionType === 'stun') {
+      parts.push(
+        `<span class="fx-stun-ring" style="${styleAt(fx.from)}"></span>`,
+        `<span class="fx-floating-label fx-floating-label--stun" style="${styleAt(fx.from)}">眩晕！</span>`,
+      );
+    }
+    if (fx.actionType === 'domain') {
+      parts.push(`<span class="fx-domain-ripple" style="${styleAt(fx.from)}"></span>`);
+    }
+    if (fx.actionType === 'learnSkill' || fx.actionType === 'skipLearnSkill') {
+      parts.push(
+        `<span class="fx-learn" style="${styleAt(fx.from)}"><i></i><i></i><i></i></span>`,
+        `<span class="fx-floating-label fx-floating-label--learn" style="${styleAt(fx.from)}">${
+          fx.actionType === 'learnSkill' ? '秘密学习新技能' : '保留技能'
+        }</span>`,
+      );
+    }
+    if (fx.actionType === 'curse' && fx.target) {
+      parts.push(`<span class="fx-curse-mark" style="${styleAt(fx.target)}">咒</span>`);
+    }
+    if (
+      (fx.actionType === 'heavyStrike' || fx.actionType === 'spikes') &&
+      !isDuelBoard
+    ) {
+      parts.push(`<span class="fx-impact" style="${styleAt(fx.from)}"></span>`);
+    }
+  }
+
+  if (fx.killedIds.length > 0) {
+    parts.push(`<span class="fx-kill-flash"></span>`);
+  }
+
+  return `<div class="board-fx-layer" data-fx="${fx.actionType}" aria-hidden="true">${parts.join('')}</div>`;
+}
+
 // ---------------------------------------------------------------------------
 // 秘密选位棋盘（主棋盘 6×6 或死斗 2×2）
 // ---------------------------------------------------------------------------
@@ -108,6 +212,7 @@ export function renderPickBoard(
   picker: { name: string; seatIndex: number },
   size: number = BOARD_SIZE,
   marks?: BoardPublicMarks,
+  fx?: BattleFx | null,
 ): string {
   const cells: string[] = [];
   const isDuel = size === DUEL_SIZE;
@@ -150,6 +255,7 @@ export function renderPickBoard(
     'board-frame--pick',
     colorVars(picker.seatIndex),
     `${isDuel ? '选择死斗站位的 2×2 地图' : `选择初始位置的 ${size}×${size} 棋盘`}`,
+    renderBattleFxLayer(fx, size),
   );
 }
 
@@ -164,6 +270,7 @@ export function renderTurnBoard(
   previewKeys?: Set<string>,
   size: number = BOARD_SIZE,
   marks?: BoardPublicMarks,
+  fx?: BattleFx | null,
 ): string {
   const ownPos = activePosition(actor);
   if (!ownPos) return '';
@@ -252,6 +359,7 @@ export function renderTurnBoard(
     size === DUEL_SIZE
       ? '2×2 死斗棋盘，仅显示你的位置与合法目标格'
       : `${size}×${size} 雾中棋盘，仅显示你的位置与合法目标格`,
+    renderBattleFxLayer(fx, size),
   );
 }
 

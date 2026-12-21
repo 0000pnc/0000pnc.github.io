@@ -45,10 +45,17 @@ export type PositionBelief = {
 export type PublicPlayerView = {
   id: string;
   name: string;
-  skillId: SkillId;
+  /**
+   * 公开已知的技能；null 表示对手通过击杀奖励秘密学习了新技能，
+   * 具体技能未知（AI 不得读取隐藏的真实技能）。
+   */
+  skillId: SkillId | null;
   alive: boolean;
   /** 公开可推导：初始 1，公开日志中的每次扣半/死亡都可被所有玩家记录。 */
   hp: number;
+  /** 公开的胜利点数与连续呐喊次数（由公开日志中的呐喊与得分记录推导）。 */
+  victoryPoints: number;
+  shoutStreak: number;
   isSelf: boolean;
   isAi: boolean;
   inDuel: boolean;
@@ -58,8 +65,14 @@ export type SelfObservation = {
   id: string;
   name: string;
   skillId: SkillId;
+  /** 其他人眼中公开已知的技能；秘密学习新技能后为 null。 */
+  publicSkillId: SkillId | null;
   alive: boolean;
   hp: number;
+  victoryPoints: number;
+  shoutStreak: number;
+  /** 是否已拥有/学习过被动技能（决定击杀奖励能否再学习被动）。 */
+  passiveLearned: boolean;
   /** 当前实际所在格（主棋盘位置或死斗 2×2 位置）。 */
   activePosition: Coord | null;
   mainPosition: Coord | null;
@@ -111,6 +124,8 @@ export type Observation = {
   selfExposure: PositionBelief;
   /** 自己是否处于「补刀」待结算状态。 */
   pendingFinisher: boolean;
+  /** 自己是否处于击杀奖励待领取状态（需先秘密学习技能或放弃，然后继续行动）。 */
+  pendingKillReward: boolean;
 };
 
 // ---------------------------------------------------------------------------
@@ -160,8 +175,9 @@ function intersectBelief(previous: PositionBelief, cells: Coord[]): PositionBeli
   return { candidates: cells, exact: cells.length === 1 };
 }
 
-function resolveSkillId(state: GameState, playerId: string): SkillId | null {
-  return state.players.find((player) => player.id === playerId)?.skillId ?? null;
+/** 只读取公开已知技能（秘密学习后的真实技能对观察者不可见）。 */
+function resolvePublicSkillId(state: GameState, playerId: string): SkillId | null {
+  return state.players.find((player) => player.id === playerId)?.publicSkillId ?? null;
 }
 
 function applyEvent(state: GameState, tracker: Tracker, event: PublicEvent): void {
@@ -197,9 +213,20 @@ function applyEvent(state: GameState, tracker: Tracker, event: PublicEvent): voi
     }
 
     case 'move_walkTwo': {
-      // 出发位置公开；落点未知，但一定是恰好 2 步可达的格子（可拐弯/折返）。
-      const candidates = twoStepDestinations(event.origin, size);
+      // 出发位置公开；落点未知，但一定是恰好 2 步可达且不回到出发格的格子（可拐弯）。
+      const candidates = walkTwoDestinations(event.origin, size);
       map.set(event.actorId, { candidates, exact: candidates.length === 1 });
+      return;
+    }
+
+    case 'shout': {
+      // 呐喊公开广播自己的真实坐标。
+      map.set(event.actorId, { candidates: [{ ...event.coord }], exact: true });
+      return;
+    }
+
+    case 'skill_learned': {
+      // 公开只知道「学习了新技能」，不知道具体技能，也不影响位置认知。
       return;
     }
 
@@ -217,7 +244,7 @@ function applyEvent(state: GameState, tracker: Tracker, event: PublicEvent): voi
           candidates = unionOf(
             sources.map((from) => allCoords(size).filter((coord) => manhattan(from, coord) <= 6)),
           );
-        } else if (tracker.context === 'main' && resolveSkillId(state, event.actorId) === 'footStrength') {
+        } else if (tracker.context === 'main' && resolvePublicSkillId(state, event.actorId) === 'footStrength') {
           candidates = unionOf(
             sources.map((from) => [
               ...oneStepDestinations(from, size),
@@ -336,8 +363,12 @@ export function buildObservation(state: GameState, playerId: string): Observatio
     id: self.id,
     name: self.name,
     skillId: self.skillId,
+    publicSkillId: self.publicSkillId,
     alive: self.alive,
     hp: self.hp,
+    victoryPoints: self.victoryPoints,
+    shoutStreak: self.shoutStreak,
+    passiveLearned: self.passiveLearned,
     activePosition: selfActive ? { ...selfActive } : null,
     mainPosition: self.position ? { ...self.position } : null,
     duelPosition: self.duelPosition ? { ...self.duelPosition } : null,
@@ -356,9 +387,11 @@ export function buildObservation(state: GameState, playerId: string): Observatio
   const players: PublicPlayerView[] = state.players.map((player) => ({
     id: player.id,
     name: player.name,
-    skillId: player.skillId,
+    skillId: player.id === self.id ? player.skillId : player.publicSkillId,
     alive: player.alive,
     hp: player.hp,
+    victoryPoints: player.victoryPoints,
+    shoutStreak: player.shoutStreak,
     isSelf: player.id === self.id,
     isAi: player.isAi,
     inDuel: player.inDuel,
@@ -389,6 +422,10 @@ export function buildObservation(state: GameState, playerId: string): Observatio
     beliefs,
     selfExposure,
     pendingFinisher: state.phase === 'normal' && state.pendingFinisher?.playerId === self.id,
+    pendingKillReward:
+      (state.phase === 'normal' || state.phase === 'duel') &&
+      state.pendingKillReward?.playerId === self.id &&
+      active?.id === self.id,
   };
 }
 
@@ -427,6 +464,15 @@ function twoStepDestinations(from: Coord, size: number): Coord[] {
     }
   }
   return [...found.values()];
+}
+
+/** 普通操作「走 2 步」的合法落点：不能回到出发格（足力健的「了」仍可用 twoStepDestinations）。 */
+function walkTwoDestinations(from: Coord, size: number): Coord[] {
+  return twoStepDestinations(from, size).filter((destination) => !sameCoord(destination, from));
+}
+
+function sameCoord(a: Coord, b: Coord): boolean {
+  return a.row === b.row && a.col === b.col;
 }
 
 function inside(coord: Coord, size: number): boolean {

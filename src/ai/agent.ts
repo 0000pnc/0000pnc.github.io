@@ -10,6 +10,8 @@
  */
 
 import type { AiDifficulty, Coord, Direction, GameAction, LineType, SkillId } from '../engine/state';
+import { VICTORY_POINTS_TO_WIN } from '../engine/state';
+import { isPassiveSkill, SKILL_ORDER, SKILLS } from '../engine/skillRules';
 import type { Observation, PositionBelief, PublicPlayerView } from './observation';
 
 type Rng = () => number;
@@ -83,6 +85,11 @@ function twoStepDestinations(from: Coord, size: number): Coord[] {
     }
   }
   return [...found.values()];
+}
+
+/** 普通操作「走 2 步」的合法落点：恰好两步且不能回到出发格（足力健的「了」仍可用 twoStepDestinations）。 */
+function walkTwoDestinations(from: Coord, size: number): Coord[] {
+  return twoStepDestinations(from, size).filter((destination) => !sameCoord(destination, from));
 }
 
 function stepAlong(coord: Coord, direction: Direction, distance: number): Coord {
@@ -201,16 +208,16 @@ function quadrantKey(coord: Coord, size: number): string {
  * 只根据 AI 当前掌握的可能位置集合计算；完全未知时按棋盘全部格子均匀分布估计。
  * kind='search' 表示询问分区；'row'/'col' 表示询问行/列（无需指定哪一行/列，公开的是目标实际所在行/列）。
  */
-function informationGain(
+function informationStats(
   obs: Observation,
   opponent: PublicPlayerView,
   kind: 'search' | 'row' | 'col',
-): number {
+): { gain: number; remaining: number } {
   const belief = beliefOf(obs, opponent.id);
-  if (belief.exact) return 0;
+  if (belief.exact) return { gain: 0, remaining: 1 };
   const current = belief.candidates ?? allCells(obs.boardSize);
   const total = current.length;
-  if (total <= 1) return 0;
+  if (total <= 1) return { gain: 0, remaining: total };
 
   const groups = new Map<string, number>();
   for (const coord of current) {
@@ -227,15 +234,245 @@ function informationGain(
   for (const count of groups.values()) {
     expectedRemaining += (count * count) / total;
   }
-  return Math.max(0, 1 - expectedRemaining / total);
+  return {
+    gain: Math.max(0, 1 - expectedRemaining / total),
+    remaining: expectedRemaining,
+  };
+}
+
+/** 信息行动后剩余候选数越少越好（同样信息比例下，优先能直接锁定唯一格的询问）。 */
+function informationCertaintyBonus(remaining: number): number {
+  if (remaining <= 1.05) return 0.4;
+  if (remaining <= 2.05) return 0.16;
+  return 0;
 }
 
 function isTargetable(obs: Observation, opponent: PublicPlayerView): boolean {
   if (!opponent.alive || opponent.id === obs.selfId) return false;
   if (opponent.inDuel !== isDuelPhase(obs)) return false;
-  // 隐秘只在主棋盘生效；死斗中被动失效。
-  if (!isDuelPhase(obs) && opponent.skillId === 'stealth') return false;
+  // 隐秘只在主棋盘生效；死斗中被动失效。技能未知（秘密学习）时无法排除其拥有隐秘，
+  // 为避免把行动浪费在会被裁判拒绝的目标上，保守地不将其作为搜区/查行列目标。
+  if (!isDuelPhase(obs) && (opponent.skillId === 'stealth' || opponent.skillId === null)) return false;
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// v2.0：呐喊（胜利点数）与击杀奖励（秘密学习技能）
+// ---------------------------------------------------------------------------
+
+/** 对手是否（可能）拥有攻击性技能；技能未知时按有攻击性保守处理。 */
+function isAggressiveSkill(skillId: SkillId | null): boolean {
+  if (!skillId) return true;
+  return !(
+    skillId === 'flashlight' ||
+    skillId === 'footStrength' ||
+    skillId === 'invincible' ||
+    skillId === 'stealth'
+  );
+}
+
+/** 对对手位置的平均认知距离（未知时按棋盘均匀分布的平均距离估算）。 */
+function believedDistance(obs: Observation, opponent: PublicPlayerView, from: Coord): number {
+  const belief = beliefOf(obs, opponent.id);
+  const cells = belief.candidates && belief.candidates.length > 0 ? belief.candidates : allCells(obs.boardSize);
+  if (cells.length === 0) return 0;
+  let total = 0;
+  for (const cell of cells) total += manhattan(from, cell);
+  return total / cells.length;
+}
+
+/** 对手所有可能位置中离 from 最近的距离（用于保守判断相邻威胁）。 */
+function nearestPossibleDistance(obs: Observation, opponent: PublicPlayerView, from: Coord): number {
+  const belief = beliefOf(obs, opponent.id);
+  const cells = belief.candidates && belief.candidates.length > 0 ? belief.candidates : allCells(obs.boardSize);
+  let best = Infinity;
+  for (const cell of cells) best = Math.min(best, manhattan(from, cell));
+  return Number.isFinite(best) ? best : 0;
+}
+
+/**
+ * 呐喊是否“值得纳入候选”：
+ * - 再喊一次就能达到 3 点直接获胜：永远值得（立即胜利，不给对手反应机会）；
+ * - 否则只建议在“没有攻击性技能存活、对手普遍被认为距离 ≥4”时开始/继续攒分，
+ *   避免在有弓箭/诅咒/大压/领域等威胁时公开自己坐标而暴毙。
+ */
+function shoutSafety(obs: Observation, opponents: PublicPlayerView[]): {
+  winNow: boolean;
+  gainsPoint: boolean;
+  safe: boolean;
+  aggressiveCount: number;
+  believedDistance: number;
+} {
+  const self = obs.self;
+  const pos = self.activePosition;
+  const gainsPoint = self.shoutStreak >= 1;
+  const nextPoints = Math.min(
+    VICTORY_POINTS_TO_WIN,
+    self.victoryPoints + (gainsPoint ? 1 : 0),
+  );
+  const winNow = nextPoints >= VICTORY_POINTS_TO_WIN;
+  if (!pos) {
+    return { winNow, gainsPoint, safe: false, aggressiveCount: opponents.length, believedDistance: 0 };
+  }
+  let aggressiveCount = 0;
+  let minBelieved = Infinity;
+  let nearest = Infinity;
+  for (const opponent of opponents) {
+    if (!opponent.alive) continue;
+    if (isAggressiveSkill(opponent.skillId)) aggressiveCount += 1;
+    minBelieved = Math.min(minBelieved, believedDistance(obs, opponent, pos));
+    nearest = Math.min(nearest, nearestPossibleDistance(obs, opponent, pos));
+  }
+  const adjacentPresence = expectedOpponentsIn(obs, [pos, ...orthNeighbors(pos, obs.boardSize)], opponents);
+  const safe =
+    opponents.length === 0 ||
+    (aggressiveCount === 0 &&
+      (minBelieved >= 4 || !Number.isFinite(minBelieved)) &&
+      nearest >= 2 &&
+      adjacentPresence <= 0.17);
+  return {
+    winNow,
+    gainsPoint,
+    safe,
+    aggressiveCount,
+    believedDistance: Number.isFinite(minBelieved) ? minBelieved : 0,
+  };
+}
+
+function shoutCandidate(obs: Observation, opponents: PublicPlayerView[]): ScoredAction | null {
+  if (obs.phase !== 'main') return null;
+  const info = shoutSafety(obs, opponents);
+  if (!info.winNow && !info.safe) return null;
+  const self = obs.self;
+  let score: number;
+  if (info.winNow) {
+    score = 80;
+  } else if (info.gainsPoint) {
+    score = 3.6 + self.victoryPoints * 1.6;
+  } else {
+    score = 1.8 + self.victoryPoints * 0.8 + Math.min(1.2, Math.max(0, info.believedDistance - 4) * 0.2);
+  }
+  return { action: { type: 'shout' }, score };
+}
+
+/** 某个技能作为击杀奖励的粗略价值（只依赖 Observation）。 */
+function killRewardSkillScore(obs: Observation, opponents: PublicPlayerView[], skillId: SkillId): number {
+  const self = obs.self;
+  const pos = self.activePosition;
+  const size = obs.boardSize;
+  const knownThreat = opponents.some((opponent) => opponent.alive && (opponent.skillId === 'bow' || opponent.skillId === 'curse' || opponent.skillId === 'heavyStrike'));
+  let score = 1.2;
+  switch (skillId) {
+    case 'bow':
+      score = opponents.length > 0 ? 4.6 + (opponents.some((o) => beliefOf(obs, o.id).exact) ? 1.5 : 0) : 0.2;
+      break;
+    case 'heavyStrike': {
+      const cells: Coord[] = [];
+      if (pos) {
+        for (let dr = -1; dr <= 1; dr += 1) {
+          for (let dc = -1; dc <= 1; dc += 1) {
+            if (dr === 0 && dc === 0) continue;
+            const coord = { row: pos.row + dr, col: pos.col + dc };
+            if (inside(coord, size)) cells.push(coord);
+          }
+        }
+      }
+      score = pos ? 2.6 + expectedOpponentsIn(obs, cells, opponents) * 2.2 : 0.2;
+      break;
+    }
+    case 'goldenBlade':
+      score = pos ? 2.8 + expectedOpponentsIn(obs, diagonalNeighbors(pos, size), opponents) * 2.0 : 0.2;
+      break;
+    case 'spikes': {
+      const cells: Coord[] = [];
+      if (pos) {
+        for (const direction of DIRECTIONS) {
+          for (const distance of [1, 2]) {
+            const coord = stepAlong(pos, direction, distance);
+            if (inside(coord, size)) cells.push(coord);
+          }
+        }
+      }
+      score = pos ? 2.5 + expectedOpponentsIn(obs, cells, opponents) * 2.0 : 0.2;
+      break;
+    }
+    case 'crush': {
+      let best = 0;
+      if (pos) {
+        for (const direction of DIRECTIONS) {
+          const cells: Coord[] = [];
+          for (let distance = 1; distance <= 3; distance += 1) {
+            const coord = stepAlong(pos, direction, distance);
+            if (inside(coord, size)) cells.push(coord);
+          }
+          best = Math.max(best, expectedOpponentsIn(obs, cells, opponents));
+        }
+      }
+      score = 2.8 + best * 2.0;
+      break;
+    }
+    case 'curse':
+      score = 2.8 + (opponents.some((o) => o.alive && o.hp <= 0.5) ? 2.0 : 0);
+      break;
+    case 'sprint':
+      score = 2.6 + (self.hp <= 0.5 ? 1.0 : 0);
+      break;
+    case 'stun':
+      score = obs.players.length === 2 && opponents.length > 0 ? 6.0 : 0;
+      break;
+    case 'finisher':
+      score = 2.4;
+      break;
+    case 'invincible':
+      score = 2.2 + (self.hp <= 0.5 ? 2.4 : 0) + (knownThreat ? 1.2 : 0);
+      break;
+    case 'domain':
+      score = pos ? 2.4 + expectedOpponentsIn(obs, domainZoneCells(pos, size), opponents) * 2.4 : 0.2;
+      break;
+    case 'flashlight':
+      score = 2.2 + opponents.filter((o) => uncertaintyOf(obs, o) > 0.05).length * 0.7;
+      break;
+    case 'footStrength':
+      score = 3.1;
+      break;
+    case 'returnSpear':
+      score = 2.9;
+      break;
+    case 'stealth':
+      score = 2.7;
+      break;
+  }
+  // 当前技能若仍有可用次数/是常驻被动，保留它也有价值；已用完的一次性技能则更应换新。
+  if (skillId === self.skillId) {
+    if (self.skillUsesLeft === null) score += 0.5;
+    else if (self.skillUsesLeft > 0) score += 0.3;
+  }
+  return score;
+}
+
+function chooseKillRewardSkill(obs: Observation, rng: Rng, difficulty: AiDifficulty): GameAction {
+  if (obs.pendingKillReward !== true) return { type: 'skipLearnSkill' };
+  const opponents = aliveOpponents(obs);
+  const candidates: Array<{ action: GameAction; score: number }> = [];
+  for (const skillId of SKILL_ORDER) {
+    if (SKILLS[skillId].requiresTwoPlayers && obs.players.length !== 2) continue;
+    if (isPassiveSkill(skillId) && obs.self.passiveLearned) continue;
+    let score = killRewardSkillScore(obs, opponents, skillId);
+    // 若当前技能还没用完且是主动技能，学习它只是重置到满次数；避免无意义替换掉高价值被动。
+    if (skillId === obs.self.skillId && isPassiveSkill(skillId)) score -= 0.2;
+    candidates.push({ action: { type: 'learnSkill', skillId }, score });
+  }
+  if (candidates.length === 0) return { type: 'skipLearnSkill' };
+  if (difficulty === 'easy') {
+    // 简单 AI 不会精细挑技能：只在较优的几个里随机，但会用奖励避免变成白板。
+    const sorted = [...candidates].sort((a, b) => b.score - a.score);
+    const pool = sorted.slice(0, Math.min(4, sorted.length));
+    return pool[Math.floor(rand(rng) * pool.length)].action;
+  }
+  if (difficulty === 'hard') {
+    return pickWithNoise(candidates, rng, 0.2);
+  }
+  return pickWithNoise(candidates, rng, 0.08);
 }
 
 function centrality(coord: Coord, size: number): number {
@@ -369,7 +606,7 @@ function candidatesForWalkTwo(
   const ownCellPresence = expectedOpponentsIn(obs, [pos], opponents);
   const ownCellExact = exactOpponentsIn(obs, [pos], opponents);
 
-  for (const destination of twoStepDestinations(pos, obs.boardSize)) {
+  for (const destination of walkTwoDestinations(pos, obs.boardSize)) {
     let score = movementScore(obs, destination, 0.62, opponents);
     // 走 2 步会公开出发点；略低于「了」的隐蔽性。
     if (isReturnSpear) {
@@ -457,16 +694,20 @@ function candidatesForInfo(obs: Observation, opponents: PublicPlayerView[]): Sco
     if (!isTargetable(obs, opponent)) continue;
     if (uncertaintyOf(obs, opponent) <= 0.001) continue; // 已确切知道位置，不再浪费行动
 
-    const searchGain = informationGain(obs, opponent, 'search');
-    if (obs.self.searchUsesLeft > 0 && searchGain > 0.04) {
-      const score = (1.2 + 3.4 * Math.pow(searchGain, 1.25)) * closeQuartersFactor;
+    const searchStats = informationStats(obs, opponent, 'search');
+    if (obs.self.searchUsesLeft > 0 && searchStats.gain > 0.04) {
+      const score =
+        (1.2 + 3.4 * Math.pow(searchStats.gain, 1.25) + informationCertaintyBonus(searchStats.remaining)) *
+        closeQuartersFactor;
       addCandidate(candidates, { type: 'searchArea', targetId: opponent.id }, score);
     }
 
     for (const lineType of ['row', 'col'] as const) {
-      const gain = informationGain(obs, opponent, lineType);
+      const stats = informationStats(obs, opponent, lineType);
+      const gain = stats.gain;
       if (gain <= 0.04) continue;
-      const base = 1.2 + 3.2 * Math.pow(gain, 1.25);
+      const base =
+        1.2 + 3.2 * Math.pow(gain, 1.25) + informationCertaintyBonus(stats.remaining);
       // 规则更新后的自我暴露成本：问目标所在行会公开自己所在列，问列会公开自己所在行，搜区不暴露自己。
       // 用乘法折扣（而不是固定减分）：信息量相当时优先搜区；残血或被弓箭手狙击时风险更高；
       // 同时保证信息行动仍优先于盲目攻击与移动，让 AI 能持续缩小范围直至锁定目标。
@@ -791,6 +1032,8 @@ function opponentKillThreat(
     default:
       break;
   }
+  // 秘密学习后的未知技能：无法判断形状，按“可能是远程/范围技能”的保守基线计入威胁。
+  if (!opponent.skillId) skillThreat = Math.max(skillThreat, obs.self.hp <= 0.5 ? 0.18 : 0.08);
   return clamp01(1 - (1 - direct) * (1 - skillThreat));
 }
 
@@ -910,7 +1153,10 @@ function exposureAfterAction(obs: Observation, action: GameAction, ourPosAfter: 
           }
         } else {
           for (const coord of orthNeighbors(from, size)) next.add(coordKey(coord));
-          if (obs.self.skillId === 'footStrength' && obs.phase === 'main') {
+          if (
+            (obs.self.publicSkillId ?? obs.self.skillId) === 'footStrength' &&
+            obs.phase === 'main'
+          ) {
             for (const coord of twoStepDestinations(from, size)) next.add(coordKey(coord));
           }
         }
@@ -921,9 +1167,12 @@ function exposureAfterAction(obs: Observation, action: GameAction, ourPosAfter: 
     case 'walkTwo': {
       const origin = obs.self.activePosition;
       if (!origin) return 1 / boardCells;
-      const cells = twoStepDestinations(origin, size);
+      const cells = walkTwoDestinations(origin, size);
       return cells.some((c) => sameCoord(c, ourPosAfter)) ? 1 / cells.length : 0;
     }
+    case 'shout':
+      // 呐喊直接向所有人广播自己的确切坐标。
+      return 1;
     case 'inspectLine': {
       // 问目标所在行会公开自己所在列，问所在列会公开自己所在行。
       const revealedLineType: LineType = action.lineType === 'row' ? 'col' : 'row';
@@ -939,26 +1188,100 @@ function exposureAfterAction(obs: Observation, action: GameAction, ourPosAfter: 
     case 'spikes':
       // 规则要求公开使用者的确切位置
       return 1;
+    case 'flashlight': {
+      // 手电公开所选行/列上的所有存活玩家（包括自己）：若自己在该行/列上则位置完全公开。
+      const lineIndex = action.lineType === 'row' ? ourPosAfter.row - 1 : ourPosAfter.col;
+      return action.index === lineIndex ? 1 : probFromSet(currentSet, ourPosAfter);
+    }
     default:
       return probFromSet(currentSet, ourPosAfter);
   }
 }
 
 const HARD_ACTION_COST: Partial<Record<GameAction['type'], number>> = {
-  sprint: 0.5,
-  goldenBlade: 0.3,
-  bow: 0.75,
-  heavyStrike: 0.85,
-  spikes: 0.85,
-  crush: 0.75,
-  curse: 0.45,
-  invincible: 0.75,
+  sprint: 0.35,
+  goldenBlade: 0.15,
+  bow: 0.4,
+  heavyStrike: 0.55,
+  spikes: 0.55,
+  crush: 0.45,
+  curse: 0.2,
+  invincible: 0.55,
   domain: 0,
   flashlight: 0,
   searchArea: 0,
   inspectLine: 0,
   stun: 0,
 };
+
+function isAttackActionType(type: GameAction['type']): boolean {
+  return (
+    type === 'normalAttack' ||
+    type === 'finisherAttack' ||
+    type === 'goldenBlade' ||
+    type === 'bow' ||
+    type === 'heavyStrike' ||
+    type === 'spikes' ||
+    type === 'crush' ||
+    type === 'curse'
+  );
+}
+
+/** 攻击即使未命中也会通过公开日志排除空格，为后续行动提供探测价值。 */
+function probeInfoValue(ctx: HardContext, action: GameAction, effects: HardActionEffects): number {
+  if (!isAttackActionType(action.type)) return 0;
+  const { obs, opponents, pos, size } = ctx;
+  let cellsCleared = 0;
+  switch (action.type) {
+    case 'normalAttack':
+    case 'finisherAttack':
+    case 'goldenBlade':
+    case 'bow':
+    case 'curse':
+      cellsCleared = 1;
+      break;
+    case 'heavyStrike': {
+      for (let dr = -1; dr <= 1; dr += 1) {
+        for (let dc = -1; dc <= 1; dc += 1) {
+          if (dr === 0 && dc === 0) continue;
+          if (inside({ row: pos.row + dr, col: pos.col + dc }, size)) cellsCleared += 1;
+        }
+      }
+      break;
+    }
+    case 'spikes': {
+      for (const direction of DIRECTIONS) {
+        for (const distance of [1, 2]) {
+          if (inside(stepAlong(pos, direction, distance), size)) cellsCleared += 1;
+        }
+      }
+      break;
+    }
+    case 'crush': {
+      for (let distance = 1; distance <= 3; distance += 1) {
+        if (inside(stepAlong(pos, action.direction, distance), size)) cellsCleared += 1;
+      }
+      break;
+    }
+    default:
+      break;
+  }
+  if (cellsCleared === 0) return 0;
+  const anyHit =
+    1 -
+    opponents.reduce(
+      (prod, _opponent, index) =>
+        prod * (1 - clamp01((effects.killed[index] ?? 0) + (effects.damaged[index] ?? 0))),
+      1,
+    );
+  const missProb = clamp01(1 - anyHit);
+  const uncertainty = opponents.reduce(
+    (sum, opponent) => sum + (opponent.alive ? uncertaintyOf(obs, opponent) : 0),
+    0,
+  );
+  const boardCells = size * size;
+  return missProb * (cellsCleared / boardCells) * (1.4 + uncertainty * 1.6);
+}
 
 function hardScoreAction(
   ctx: HardContext,
@@ -985,7 +1308,7 @@ function hardScoreAction(
       expectedKills += killProb;
     }
     const damageProb = clamp01(effects.damaged[i] ?? 0);
-    if (damageProb > 0) score += damageProb * 1.5;
+    if (damageProb > 0) score += damageProb * 2.8;
   }
 
   // 2. 自己的即时风险（攻击自己所在空格自杀 / 诅咒自己格扣血）
@@ -994,7 +1317,8 @@ function hardScoreAction(
   if (invincibleAfter) {
     // 无敌期间不死也不扣血
   } else {
-    if (selfDeathProb > 0) score -= selfDeathProb * 15;
+    // 参数重新评估：自杀是不可逆的巨大损失，明显重于普通击杀收益（尤其死斗 2×2 猜格时）。
+    if (selfDeathProb > 0) score -= selfDeathProb * 36;
     if (selfDamageProb > 0) {
       score -= selfDamageProb * (self.hp <= 0.5 ? 14 : 2.6);
     }
@@ -1008,7 +1332,7 @@ function hardScoreAction(
     const threatIfLocated = killThreatIfLocated(obs, opponents, ourPosAfter, inDuel, effects.killed);
     const riskFactor = Math.min(1, exposure + 0.28);
     const patience = Math.max(0.15, 1 - Math.max(0, obs.turnNumber - 36) * 0.012);
-    score -= riskFactor * threatIfLocated * 4.2 * patience;
+    score -= riskFactor * threatIfLocated * 2.8 * patience;
   }
 
   // 4. 下回合可攻击到的期望对手数（同格或上下左右相邻）
@@ -1021,16 +1345,21 @@ function hardScoreAction(
   }
   score += reach * 2.1;
 
-  // 5. 向已知/推测对手靠近 + 轻微中心偏好
+  // 5. 向已知/推测对手靠近 + 轻微中心偏好；
+  //    落到对手可能所在格会送给对手「攻击自己格」的机会，且移动本身不造成伤害，必须明显扣分。
   let approach = 0;
   for (const opponent of opponents) {
     const belief = beliefOf(obs, opponent.id);
     if (!belief.candidates || belief.candidates.length === 0) continue;
     let total = 0;
     for (const candidate of belief.candidates) total += manhattan(ourPosAfter, candidate);
-    approach -= 0.3 * (total / belief.candidates.length);
+    approach -= 0.5 * (total / belief.candidates.length);
   }
   score += approach + 0.16 * centrality(ourPosAfter, size);
+  if (inDuel && (action.type === 'le' || action.type === 'walkTwo')) {
+    const overlapProb = clamp01(expectedOpponentsIn(obs, [ourPosAfter], opponents));
+    score -= overlapProb * 3.0;
+  }
 
   // 6. 信息行动的价值（沿用普通难度的信息量公式）
   score += effects.infoValue;
@@ -1051,6 +1380,10 @@ function hardScoreAction(
   if (action.type === 'sprint') {
     score -= 0.1;
     if (self.consecutiveLeCount >= 1) score += 0.1;
+  }
+  // 参数重新评估：长局逐步加强进攻与探测，避免久攻不下或无限避战。
+  if (isAttackActionType(action.type)) {
+    score += Math.min(3.6, Math.max(0, obs.turnNumber - 24) * 0.055);
   }
 
   return score;
@@ -1142,6 +1475,29 @@ function sampleBeliefCells(
  * 若攻击者位于 from、目标位于 target，下一步直接击杀目标的概率估计。
  * 含位置/技能形状判断；技能剩余次数未知时按保守系数折算（只依赖公开技能与可能位置）。
  */
+function publicSkillAvail(skillId: SkillId | null, turnNumber: number): number {
+  // 未知技能：不知道是什么、也不知道剩余次数，按中等可用性保守折算。
+  if (!skillId) return 0.45;
+  switch (skillId) {
+    case 'goldenBlade':
+      return 0.96;
+    case 'curse':
+      return 0.95;
+    case 'stun':
+    case 'sprint':
+    case 'crush':
+    case 'finisher':
+      return clamp01(0.86 - Math.max(0, turnNumber - 12) * 0.006);
+    case 'bow':
+    case 'heavyStrike':
+    case 'spikes':
+    case 'invincible':
+      return clamp01(0.74 - Math.max(0, turnNumber - 8) * 0.009);
+    default:
+      return 1;
+  }
+}
+
 function immediateKillChance(
   obs: Observation,
   skillId: SkillId | null,
@@ -1149,13 +1505,19 @@ function immediateKillChance(
   target: Coord,
   inDuel: boolean,
   targetHp: number,
+  skillAvail = 1,
+  treatUnknownAsThreat = true,
 ): number {
   const size = obs.boardSize;
   // 普通攻击覆盖自己所在格与上下左右相邻格。
   if (sameCoord(from, target) || orthNeighbors(target, size).some((cell) => sameCoord(cell, from))) {
     return 1;
   }
-  if (inDuel || !skillId) return 0;
+  if (inDuel || skillAvail <= 0) return 0;
+  if (!skillId) {
+    if (!treatUnknownAsThreat) return 0;
+    return clamp01((targetHp <= 0.5 ? 0.22 : 0.1) * skillAvail);
+  }
   let chance = 0;
   switch (skillId) {
     case 'goldenBlade':
@@ -1189,38 +1551,240 @@ function immediateKillChance(
     default:
       break;
   }
-  return clamp01(chance);
+  return clamp01(chance * skillAvail);
+}
+
+function minManhattanToCells(from: Coord, cells: Coord[]): number {
+  let best = Infinity;
+  for (const cell of cells) best = Math.min(best, manhattan(from, cell));
+  return best;
+}
+
+function minMoveTurns(distance: number, sprintAvail: number): number {
+  if (distance <= 0) return 0;
+  if (sprintAvail >= 0.35) {
+    if (distance <= 6) return 1;
+    return 1 + Math.ceil((distance - 6) / 2);
+  }
+  return Math.ceil(distance / 2);
+}
+
+function skillAttackOrigins(
+  skillId: SkillId,
+  target: Coord,
+  size: number,
+): { cells: Coord[]; factor: number } | null {
+  switch (skillId) {
+    case 'goldenBlade':
+      return { cells: diagonalNeighbors(target, size), factor: 0.9 };
+    case 'heavyStrike': {
+      const cells: Coord[] = [];
+      for (let dr = -1; dr <= 1; dr += 1) {
+        for (let dc = -1; dc <= 1; dc += 1) {
+          if (dr === 0 && dc === 0) continue;
+          const coord = { row: target.row + dr, col: target.col + dc };
+          if (inside(coord, size)) cells.push(coord);
+        }
+      }
+      return { cells, factor: 0.85 };
+    }
+    case 'spikes': {
+      const cells: Coord[] = [];
+      for (const direction of DIRECTIONS) {
+        for (const distance of [1, 2]) {
+          const coord = stepAlong(target, direction, distance);
+          if (inside(coord, size)) cells.push(coord);
+        }
+      }
+      return { cells, factor: 0.9 };
+    }
+    case 'crush': {
+      const cells: Coord[] = [];
+      for (const direction of DIRECTIONS) {
+        for (let distance = 1; distance <= 3; distance += 1) {
+          const coord = stepAlong(target, direction, distance);
+          if (inside(coord, size)) cells.push(coord);
+        }
+      }
+      return { cells, factor: 0.85 };
+    }
+    default:
+      return null;
+  }
 }
 
 /**
- * 简单浅层搜索（深度 2~3）：
- * 1. 先按当前启发式评估自己的候选行动；
- * 2. 对每个候选，采样每个存活对手的可能位置，搜索其下一回合对我们最佳的直接击杀机会；
- * 3. 同时估计我们下一回合对该对手的反击机会（先手收益）；
- * 4. 把对手反击风险按「对手定位到我们的概率」加权扣除，作为最终评分。
+ * 更深视界的击杀搜索：返回从 from 出发、在 horizon 个行动回合内击杀位于 target 目标的概率估计。
+ * 综合考虑普通攻击、对手/自己持有的公开技能形状、移动速度（走 2 步 / 足力健 / 疾跑）与技能可用性。
  */
+function killChanceWithinTurns(
+  obs: Observation,
+  skillId: SkillId | null,
+  skillAvail: number,
+  from: Coord,
+  target: Coord,
+  targetHp: number,
+  inDuel: boolean,
+  horizon: number,
+): number {
+  const size = obs.boardSize;
+  const sprintAvail = skillId === 'sprint' ? skillAvail : 0;
+  let bestChance = 0;
+  const consider = (turns: number, chance: number): void => {
+    if (turns <= horizon && chance > bestChance) bestChance = chance;
+  };
+
+  // 普通攻击路径：进入目标所在格或上下左右相邻格。
+  const normalOrigins = [target, ...orthNeighbors(target, size)];
+  const normalDist = minManhattanToCells(from, normalOrigins);
+  if (normalDist === 0) {
+    consider(1, 1);
+  } else {
+    const moveTurns = minMoveTurns(normalDist, sprintAvail);
+    const sprintFactor = sprintAvail >= 0.35 ? clamp01(0.6 + 0.4 * sprintAvail) : 1;
+    consider(1 + moveTurns, sprintFactor);
+  }
+
+  if (!inDuel && skillId && skillAvail > 0) {
+    if (skillId === 'bow') {
+      consider(1, 0.35 * skillAvail);
+    } else if (skillId === 'curse') {
+      if (targetHp <= 0.5) consider(1, 0.45 * skillAvail);
+    } else if (skillId === 'returnSpear') {
+      if (sameCoord(from, target)) consider(1, 0.8 * skillAvail);
+    } else {
+      const shape = skillAttackOrigins(skillId, target, size);
+      if (shape) {
+        const dist = minManhattanToCells(from, shape.cells);
+        if (dist === 0) {
+          consider(1, shape.factor * skillAvail);
+        } else {
+          const moveTurns = minMoveTurns(dist, sprintAvail);
+          const sprintFactor = sprintAvail >= 0.35 ? clamp01(0.6 + 0.4 * sprintAvail) : 1;
+          consider(1 + moveTurns, shape.factor * skillAvail * sprintFactor);
+        }
+      }
+    }
+  }
+  return clamp01(bestChance);
+}
+
+function domainZoneCells(target: Coord, size: number): Coord[] {
+  const cells: Coord[] = [];
+  for (let dr = -1; dr <= 1; dr += 1) {
+    for (let dc = -1; dc <= 1; dc += 1) {
+      const coord = { row: target.row + dr, col: target.col + dc };
+      if (inside(coord, size)) cells.push(coord);
+    }
+  }
+  return cells;
+}
+
+function searchActionKey(action: GameAction): string {
+  switch (action.type) {
+    case 'le':
+      return `le:${action.to.row},${action.to.col}:${action.footStrengthTwo ? 1 : 0}`;
+    case 'walkTwo':
+    case 'sprint':
+      return `${action.type}:${action.to.row},${action.to.col}`;
+    case 'normalAttack':
+    case 'goldenBlade':
+    case 'bow':
+    case 'curse':
+    case 'finisherAttack':
+      return `${action.type}:${action.target.row},${action.target.col}`;
+    case 'crush':
+      return `crush:${action.direction}`;
+    case 'searchArea':
+    case 'inspectLine':
+      return `${action.type}:${action.targetId}:${action.type === 'inspectLine' ? action.lineType : ''}`;
+    case 'flashlight':
+      return `flashlight:${action.lineType}:${action.index}`;
+    default:
+      return action.type;
+  }
+}
+
+function normalAttackCanHit(from: Coord, target: Coord, size: number): boolean {
+  return sameCoord(from, target) || orthNeighbors(target, size).some((cell) => sameCoord(cell, from));
+}
+
+function actionConsumesOurSkill(obs: Observation, action: GameAction): boolean {
+  if (obs.self.skillUsesLeft === null) return false;
+  const map: Partial<Record<GameAction['type'], SkillId>> = {
+    goldenBlade: 'goldenBlade',
+    bow: 'bow',
+    curse: 'curse',
+    sprint: 'sprint',
+    heavyStrike: 'heavyStrike',
+    spikes: 'spikes',
+    crush: 'crush',
+    stun: 'stun',
+    invincible: 'invincible',
+    domain: 'domain',
+    finisherAttack: 'finisher',
+  };
+  const needed = map[action.type];
+  return needed === obs.self.skillId;
+}
+
+/**
+ * 浅层前瞻搜索：对每个候选行动采样对手可能位置，估算对手下一回合的直接击杀反击
+ * 与我方下一回合的反击机会，并按公开暴露度加权扣除风险。
+ */
+const LOOKAHEAD_RISK_TWO = 0.25;
+const LOOKAHEAD_RISK_THREE = 0.06;
+const LOOKAHEAD_OPP_TWO = 0.12;
+const LOOKAHEAD_OPP_THREE = 0.04;
+
 function simpleSearchAdjustment(ctx: HardContext, action: GameAction): number {
   if (action.type === 'domain' || action.type === 'stun') return 0;
   const { obs, opponents, inDuel } = ctx;
   const ourPos = actionResultPosition(ctx, action);
   const invincibleAfter = ctx.invincibleActive || action.type === 'invincible';
   const killed = actionKilledProbabilities(ctx, action);
+  let selfDeathRisk = 0;
+  if (
+    !invincibleAfter &&
+    (action.type === 'normalAttack' ||
+      action.type === 'finisherAttack' ||
+      action.type === 'goldenBlade' ||
+      action.type === 'bow') &&
+    sameCoord(action.target, ctx.pos)
+  ) {
+    const hitProb = clamp01(killed.reduce((sum, prob) => sum + prob, 0));
+    selfDeathRisk = 1 - hitProb;
+  }
   const exposure = exposureAfterAction(obs, action, ourPos);
   const riskFactor = Math.min(1, exposure + 0.28);
   const ourSkill: SkillId | null =
-    canUseOwnedSkill(obs, obs.self.skillId) ? obs.self.skillId : null;
+    !inDuel && canUseOwnedSkill(obs, obs.self.skillId) ? obs.self.skillId : null;
+  const ourSkillAvail =
+    ourSkill && actionConsumesOurSkill(obs, action) && obs.self.skillUsesLeft === 1 ? 0 : 1;
+  const ourSkillForFuture = ourSkillAvail > 0 ? ourSkill : null;
   const maxSamples = 8;
 
   let survive = 1;
+  let surviveTwo = 1;
+  let surviveThree = 1;
   let followUp = 0;
+  let followTwo = 0;
+  let followThree = 0;
   for (let i = 0; i < opponents.length; i += 1) {
     const opponent = opponents[i];
     const aliveProb = 1 - clamp01(killed[i] ?? 0);
     if (aliveProb <= 0.02) continue;
     const samples = sampleBeliefCells(obs, opponent.id, maxSamples);
     if (samples.length === 0) continue;
+    const oppAvail = publicSkillAvail(opponent.skillId, obs.turnNumber);
     let opponentKill = 0;
+    let opponentKillTwo = 0;
+    let opponentKillThree = 0;
     let ourKill = 0;
+    let ourKillTwo = 0;
+    let ourKillThree = 0;
+    let domainRiskTwo = 0;
+    let domainRiskThree = 0;
     for (const sample of samples) {
       if (!invincibleAfter) {
         opponentKill += immediateKillChance(
@@ -1231,22 +1795,964 @@ function simpleSearchAdjustment(ctx: HardContext, action: GameAction): number {
           inDuel,
           obs.self.hp,
         );
+        opponentKillTwo = Math.max(
+          opponentKillTwo,
+          killChanceWithinTurns(
+            obs,
+            opponent.skillId,
+            oppAvail,
+            sample,
+            ourPos,
+            obs.self.hp,
+            inDuel,
+            2,
+          ),
+        );
+        opponentKillThree = Math.max(
+          opponentKillThree,
+          killChanceWithinTurns(
+            obs,
+            opponent.skillId,
+            oppAvail,
+            sample,
+            ourPos,
+            obs.self.hp,
+            inDuel,
+            3,
+          ),
+        );
+        // 对手「领域」：能在 1~3 回合内把 3×3 范围覆盖到我们时，提前拉开距离。
+        if (!inDuel && opponent.skillId === 'domain' && oppAvail > 0) {
+          const zone = domainZoneCells(ourPos, obs.boardSize);
+          const dist = minManhattanToCells(sample, zone);
+          const turns = 1 + minMoveTurns(dist, 0);
+          if (turns <= 2) domainRiskTwo = Math.max(domainRiskTwo, 0.55 * oppAvail);
+          if (turns <= 3) domainRiskThree = Math.max(domainRiskThree, 0.55 * oppAvail);
+        }
       }
-      ourKill += immediateKillChance(obs, ourSkill, ourPos, sample, inDuel, opponent.hp);
+      ourKill += immediateKillChance(obs, ourSkillForFuture, ourPos, sample, inDuel, opponent.hp, 1, false);
+      ourKillTwo = Math.max(
+        ourKillTwo,
+        killChanceWithinTurns(
+          obs,
+          ourSkillForFuture,
+          ourSkillAvail,
+          ourPos,
+          sample,
+          opponent.hp,
+          inDuel,
+          2,
+        ),
+      );
+      ourKillThree = Math.max(
+        ourKillThree,
+        killChanceWithinTurns(
+          obs,
+          ourSkillForFuture,
+          ourSkillAvail,
+          ourPos,
+          sample,
+          opponent.hp,
+          inDuel,
+          3,
+        ),
+      );
     }
-    opponentKill /= samples.length;
-    ourKill /= samples.length;
-    survive *= 1 - aliveProb * opponentKill;
+    const count = samples.length;
+    opponentKill /= count;
+    opponentKillTwo /= count;
+    opponentKillThree /= count;
+    ourKill /= count;
+    ourKillTwo /= count;
+    ourKillThree /= count;
+    let threatNow = opponentKill;
+    let threatTwo = opponentKillTwo;
+    let threatThree = opponentKillThree;
+    // 对手「眩晕」（仅双人）：不依赖位置的强节奏技能，击杀持有者可消除该威胁。
+    if (!inDuel && obs.players.length === 2 && opponent.skillId === 'stun' && oppAvail > 0) {
+      threatTwo = Math.max(threatTwo, 0.5 * oppAvail);
+      threatThree = Math.max(threatThree, 0.5 * oppAvail);
+    }
+    survive *= 1 - aliveProb * threatNow;
+    surviveTwo *= 1 - aliveProb * Math.max(threatNow, threatTwo, domainRiskTwo);
+    surviveThree *= 1 - aliveProb * Math.max(threatNow, threatTwo, threatThree, domainRiskThree);
     followUp += aliveProb * ourKill;
+    followTwo += aliveProb * Math.max(0, ourKillTwo - ourKill);
+    followThree += aliveProb * Math.max(0, ourKillThree - ourKillTwo);
   }
 
   const retaliation = 1 - survive;
+  const retaliationTwo = Math.max(0, clamp01(1 - surviveTwo) - retaliation);
+  const retaliationThree = Math.max(0, clamp01(1 - surviveThree) - retaliation - retaliationTwo);
   const patience = Math.max(0.15, 1 - Math.max(0, obs.turnNumber - 36) * 0.012);
-  // 线性项按「对手定位到我们的概率」折算；二次项在对手几乎确定能击杀时显著加权，
-  // 避免为了一点靠近收益停在对手的必杀范围内（例如已知金刀/普通攻击的相邻格）。
   const dangerPenalty =
-    retaliation * riskFactor * 4.0 + retaliation * retaliation * 5.0;
-  return -dangerPenalty * patience + followUp * 0.45;
+    retaliation * riskFactor * 3.2 +
+    retaliation * retaliation * 4.2 +
+    retaliationTwo * riskFactor * LOOKAHEAD_RISK_TWO +
+    retaliationThree * riskFactor * LOOKAHEAD_RISK_THREE;
+  return (
+    -dangerPenalty * patience -
+    selfDeathRisk * 10 +
+    followUp * 0.55 +
+    followTwo * LOOKAHEAD_OPP_TWO +
+    followThree * LOOKAHEAD_OPP_THREE
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 困难 AI 深度搜索（v1.5）：信念小范围时的采样世界 4 层前瞻（对手技能 + 移动）
+// ---------------------------------------------------------------------------
+
+const LOOK_WORLDS_MAX = 2;
+const LOOK_PLIES = 4;
+const LOOK_ROOT_LIMIT = 4;
+const LOOK_WEIGHT = 0.5;
+
+const SEARCH_SKILL_USES: Record<SkillId, number | null> = {
+  flashlight: null,
+  heavyStrike: 1,
+  goldenBlade: 6,
+  bow: 1,
+  curse: 4,
+  footStrength: null,
+  sprint: 2,
+  stun: 2,
+  spikes: 1,
+  crush: 2,
+  finisher: 4,
+  invincible: 1,
+  domain: null,
+  returnSpear: null,
+  stealth: null,
+};
+
+type LookActor = {
+  id: string;
+  self: boolean;
+  /** 公开已知的技能；null 表示对手秘密学习了新技能（未知）。 */
+  skill: SkillId | null;
+  hp: number;
+  alive: boolean;
+  pos: Coord;
+  inv: number;
+  extra: number;
+  skip: number;
+  le: number;
+  uses: number | null;
+  avail: number;
+};
+
+type LookWorld = {
+  size: number;
+  duel: boolean;
+  turn: number;
+  order: string[];
+  idx: number;
+  actors: Record<string, LookActor>;
+  selfId: string;
+  survive: number;
+  exposure: number;
+  anchor: Coord;
+  oppCount: number;
+};
+
+type LookOppMove =
+  | { kind: 'attack'; prob: number; lethal: boolean; damage: number; consume: boolean }
+  | { kind: 'move'; to: Coord; sprint: boolean }
+  | { kind: 'stun' }
+  | { kind: 'invincible' };
+
+function looksEligible(obs: Observation, opponents: PublicPlayerView[]): boolean {
+  if (opponents.length === 0) return false;
+  return opponents.every((opponent) => {
+    const belief = beliefOf(obs, opponent.id);
+    return !!belief.candidates && belief.candidates.length <= LOOK_WORLDS_MAX;
+  });
+}
+
+function gcd(a: number, b: number): number {
+  let x = Math.abs(a);
+  let y = Math.abs(b);
+  while (y) {
+    [x, y] = [y, x % y];
+  }
+  return x || 1;
+}
+
+function lookClone(world: LookWorld): LookWorld {
+  const actors: Record<string, LookActor> = {};
+  for (const id of Object.keys(world.actors)) {
+    actors[id] = { ...world.actors[id], pos: { ...world.actors[id].pos } };
+  }
+  return { ...world, order: [...world.order], actors, anchor: { ...world.anchor } };
+}
+
+function estimateAnchor(obs: Observation): Coord {
+  const size = obs.boardSize;
+  const center = { row: Math.ceil(size / 2), col: Math.floor((size - 1) / 2) };
+  const belief = obs.selfExposure;
+  if (!belief.candidates || belief.candidates.length === 0) return center;
+  let row = 0;
+  let col = 0;
+  for (const cell of belief.candidates) {
+    row += cell.row;
+    col += cell.col;
+  }
+  return {
+    row: Math.min(size, Math.max(1, Math.round(row / belief.candidates.length))),
+    col: Math.min(size - 1, Math.max(0, Math.round(col / belief.candidates.length))),
+  };
+}
+
+function currentExposure(obs: Observation): number {
+  const candidates = obs.selfExposure.candidates;
+  if (!candidates) return 1 / boardCellCount(obs);
+  if (candidates.length === 0) return 1;
+  return 1 / candidates.length;
+}
+
+function buildLookWorlds(
+  obs: Observation,
+  opponents: PublicPlayerView[],
+  ctx: HardContext,
+): LookWorld[] {
+  const cellLists = opponents.map((opponent) => ({
+    opponent,
+    cells: beliefOf(obs, opponent.id).candidates ?? [],
+  }));
+  let count = 1;
+  for (const item of cellLists) {
+    const len = Math.max(1, item.cells.length);
+    count = (count * len) / gcd(count, len);
+    if (count > LOOK_WORLDS_MAX * 2) break;
+  }
+  if (count > 6 || !Number.isFinite(count)) count = LOOK_WORLDS_MAX;
+  count = Math.max(1, Math.min(6, count));
+
+  const order = ctx.inDuel && obs.duel ? [...obs.duel.order] : [...obs.mainOrder];
+  const idx = ctx.inDuel && obs.duel ? obs.duel.currentIndex : obs.currentMainIndex;
+  const anchor = estimateAnchor(obs);
+  const worlds: LookWorld[] = [];
+  for (let w = 0; w < count; w += 1) {
+    const actors: Record<string, LookActor> = {
+      [obs.selfId]: {
+        id: obs.selfId,
+        self: true,
+        skill: obs.self.skillId,
+        hp: obs.self.hp,
+        alive: obs.self.alive,
+        pos: { ...(obs.self.activePosition ?? { row: 1, col: 0 }) },
+        inv: obs.self.invincibleTurns,
+        extra: obs.self.extraTurns,
+        skip: obs.self.stunSkipTurns,
+        le: obs.self.consecutiveLeCount,
+        uses: obs.self.skillUsesLeft,
+        avail: 1,
+      },
+    };
+    for (const item of cellLists) {
+      const cells = item.cells;
+      if (cells.length === 0) continue;
+      actors[item.opponent.id] = {
+        id: item.opponent.id,
+        self: false,
+        skill: item.opponent.skillId,
+        hp: item.opponent.hp,
+        alive: true,
+        pos: { ...cells[w % cells.length] },
+        inv: 0,
+        extra: 0,
+        skip: 0,
+        le: 0,
+        uses: null,
+        avail: publicSkillAvail(item.opponent.skillId, obs.turnNumber),
+      };
+    }
+    worlds.push({
+      size: obs.boardSize,
+      duel: ctx.inDuel,
+      turn: obs.turnNumber,
+      order,
+      idx,
+      actors,
+      selfId: obs.selfId,
+      survive: 1,
+      exposure: currentExposure(obs),
+      anchor,
+      oppCount: opponents.length,
+    });
+  }
+  return worlds;
+}
+
+function lookNextAlive(world: LookWorld, fromIndex: number): number {
+  const len = world.order.length;
+  for (let step = 1; step <= len; step += 1) {
+    const index = (fromIndex + step) % len;
+    const actor = world.actors[world.order[index]];
+    if (actor && actor.alive) return index;
+  }
+  return fromIndex;
+}
+
+function lookAdvance(world: LookWorld): void {
+  const actor = world.actors[world.order[world.idx]];
+  if (actor) {
+    if (actor.alive && actor.inv > 0) actor.inv -= 1;
+    if (actor.alive && actor.extra > 0) {
+      actor.extra -= 1;
+      world.turn += 1;
+      return;
+    }
+  }
+  world.idx = lookNextAlive(world, world.idx);
+  world.turn += 1;
+}
+
+function lookSkillUses(skill: SkillId | null): number | null {
+  return skill ? SEARCH_SKILL_USES[skill] : null;
+}
+
+function lookConsume(actor: LookActor): void {
+  if (actor.self) {
+    if (actor.uses !== null) actor.uses = Math.max(0, actor.uses - 1);
+    return;
+  }
+  const uses = lookSkillUses(actor.skill);
+  if (uses === null) return;
+  actor.avail = uses <= 1 ? 0 : Math.max(0, actor.avail - 1 / uses);
+}
+
+function lookAttackCells(pos: Coord, action: GameAction, size: number): Coord[] | null {
+  switch (action.type) {
+    case 'normalAttack':
+    case 'finisherAttack':
+    case 'goldenBlade':
+    case 'bow':
+      return [{ ...action.target }];
+    case 'heavyStrike': {
+      const cells: Coord[] = [];
+      for (let dr = -1; dr <= 1; dr += 1) {
+        for (let dc = -1; dc <= 1; dc += 1) {
+          if (dr === 0 && dc === 0) continue;
+          const cell = { row: pos.row + dr, col: pos.col + dc };
+          if (inside(cell, size)) cells.push(cell);
+        }
+      }
+      return cells;
+    }
+    case 'spikes': {
+      const cells: Coord[] = [];
+      for (const dir of DIRECTIONS) {
+        for (const dist of [1, 2]) {
+          const cell = stepAlong(pos, dir, dist);
+          if (inside(cell, size)) cells.push(cell);
+        }
+      }
+      return cells;
+    }
+    case 'crush': {
+      const cells: Coord[] = [];
+      for (let dist = 1; dist <= 3; dist += 1) {
+        const cell = stepAlong(pos, action.direction, dist);
+        if (inside(cell, size)) cells.push(cell);
+      }
+      return cells;
+    }
+    default:
+      return null;
+  }
+}
+
+function lookResolveCells(
+  world: LookWorld,
+  actor: LookActor,
+  cells: Coord[],
+  selfHarm: boolean,
+  half: boolean,
+): void {
+  const keys = new Set(cells.map(coordKey));
+  let otherAtTarget = false;
+  for (const id of Object.keys(world.actors)) {
+    if (id === actor.id) continue;
+    const target = world.actors[id];
+    if (!target || !target.alive) continue;
+    if (!keys.has(coordKey(target.pos))) continue;
+    otherAtTarget = true;
+    if (target.inv > 0) continue;
+    target.hp -= half ? 0.5 : 1;
+    if (target.hp <= 0) {
+      target.hp = 0;
+      target.alive = false;
+    }
+  }
+  if (selfHarm && keys.has(coordKey(actor.pos)) && !otherAtTarget && actor.inv <= 0) {
+    actor.hp -= half ? 0.5 : 1;
+    if (actor.hp <= 0) {
+      actor.hp = 0;
+      actor.alive = false;
+    }
+  }
+}
+
+function lookApplySelf(world: LookWorld, action: GameAction): void {
+  const self = world.actors[world.selfId];
+  if (!self || !self.alive) return;
+  const before = { ...self.pos };
+  if (action.type === 'le') {
+    self.pos = { ...action.to };
+    self.le += 1;
+  } else if (action.type === 'walkTwo') {
+    const origin = { ...self.pos };
+    self.pos = { ...action.to };
+    self.le = 0;
+    if (!world.duel && self.skill === 'returnSpear') {
+      lookResolveCells(world, self, [origin], false, false);
+    }
+  } else if (action.type === 'sprint') {
+    self.pos = { ...action.to };
+    self.le = 0;
+    lookConsume(self);
+  } else if (action.type === 'curse') {
+    lookResolveCells(world, self, [{ ...action.target }], true, true);
+    lookConsume(self);
+  } else if (action.type === 'invincible') {
+    self.inv = 5;
+    lookConsume(self);
+  } else if (action.type === 'stun') {
+    for (const id of world.order) {
+      if (id === self.id) continue;
+      const other = world.actors[id];
+      if (other && other.alive) {
+        other.skip += 2;
+        break;
+      }
+    }
+    self.extra += 2;
+    lookConsume(self);
+  } else {
+    const cells = lookAttackCells(before, action, world.size);
+    if (cells) {
+      lookResolveCells(world, self, cells, action.type !== 'heavyStrike' && action.type !== 'spikes' && action.type !== 'crush', false);
+      if (
+        action.type === 'goldenBlade' ||
+        action.type === 'bow' ||
+        action.type === 'heavyStrike' ||
+        action.type === 'spikes' ||
+        action.type === 'crush' ||
+        action.type === 'finisherAttack'
+      ) {
+        lookConsume(self);
+      }
+    }
+  }
+  // 公开暴露度更新（简化模型，与 simpleSearchAdjustment 的暴露判断保持一致）。
+  switch (action.type) {
+    case 'le':
+    case 'sprint':
+      world.exposure = Math.max(0.1, world.exposure * 0.55);
+      break;
+    case 'walkTwo':
+      world.exposure = Math.max(0.12, world.exposure * 0.5);
+      world.anchor = before;
+      break;
+    case 'heavyStrike':
+    case 'spikes':
+      world.exposure = 1;
+      world.anchor = { ...self.pos };
+      break;
+    case 'inspectLine':
+      world.exposure = Math.max(world.exposure, 0.5);
+      break;
+    case 'invincible':
+      world.exposure = Math.max(world.exposure, 0.25);
+      break;
+    default:
+      break;
+  }
+}
+
+function lookSelfCanUse(actor: LookActor, skill: SkillId): boolean {
+  return actor.skill === skill && (actor.uses === null || actor.uses > 0);
+}
+
+function lookSelfActions(world: LookWorld): GameAction[] {
+  const self = world.actors[world.selfId];
+  if (!self || !self.alive) return [];
+  const enemies = world.order
+    .map((id) => world.actors[id])
+    .filter((actor): actor is LookActor => !!actor && !actor.self && actor.alive);
+  if (enemies.length === 0) return [];
+  const pos = self.pos;
+  const size = world.size;
+  const actions: GameAction[] = [];
+  const seen = new Set<string>();
+  const push = (action: GameAction): void => {
+    const key = searchActionKey(action);
+    if (seen.has(key)) return;
+    seen.add(key);
+    actions.push(action);
+  };
+  const targets = new Map<string, Coord>();
+  for (const enemy of enemies) targets.set(coordKey(enemy.pos), { ...enemy.pos });
+
+  for (const target of [pos, ...orthNeighbors(pos, size)]) {
+    if (enemies.some((enemy) => sameCoord(enemy.pos, target))) {
+      push({ type: 'normalAttack', target: { ...target } });
+    }
+  }
+  if (!world.duel) {
+    if (lookSelfCanUse(self, 'goldenBlade')) {
+      for (const target of diagonalNeighbors(pos, size)) {
+        if (enemies.some((enemy) => sameCoord(enemy.pos, target))) {
+          push({ type: 'goldenBlade', target: { ...target } });
+        }
+      }
+    }
+    if (lookSelfCanUse(self, 'bow')) {
+      for (const target of [...targets.values()].slice(0, 2)) push({ type: 'bow', target });
+    }
+    if (
+      lookSelfCanUse(self, 'heavyStrike') &&
+      enemies.some(
+        (enemy) =>
+          !sameCoord(enemy.pos, pos) &&
+          Math.max(Math.abs(enemy.pos.row - pos.row), Math.abs(enemy.pos.col - pos.col)) === 1,
+      )
+    ) {
+      push({ type: 'heavyStrike' });
+    }
+    if (lookSelfCanUse(self, 'spikes')) {
+      const hit = enemies.some((enemy) => {
+        const dist = manhattan(enemy.pos, pos);
+        return (enemy.pos.row === pos.row || enemy.pos.col === pos.col) && dist >= 1 && dist <= 2;
+      });
+      if (hit) push({ type: 'spikes' });
+    }
+    if (lookSelfCanUse(self, 'crush')) {
+      for (const direction of DIRECTIONS) {
+        const cells: Coord[] = [];
+        for (let dist = 1; dist <= 3; dist += 1) {
+          const cell = stepAlong(pos, direction, dist);
+          if (inside(cell, size)) cells.push(cell);
+        }
+        if (enemies.some((enemy) => cells.some((cell) => sameCoord(cell, enemy.pos)))) {
+          push({ type: 'crush', direction });
+        }
+      }
+    }
+    if (lookSelfCanUse(self, 'curse')) {
+      for (const target of [...targets.values()].slice(0, 2)) push({ type: 'curse', target });
+    }
+    if (lookSelfCanUse(self, 'stun') && world.oppCount === 1) push({ type: 'stun' });
+    if (lookSelfCanUse(self, 'invincible') && self.inv <= 0) push({ type: 'invincible' });
+  }
+
+  const nearest = (cell: Coord): number => {
+    let best = Infinity;
+    for (const enemy of enemies) best = Math.min(best, manhattan(cell, enemy.pos));
+    return best;
+  };
+  if (self.le < 2) {
+    for (const to of orthNeighbors(pos, size).sort((a, b) => nearest(a) - nearest(b)).slice(0, 2)) {
+      push({ type: 'le', to });
+    }
+    if (!world.duel && self.skill === 'footStrength') {
+      for (const to of twoStepDestinations(pos, size).sort((a, b) => nearest(a) - nearest(b)).slice(0, 2)) {
+        push({ type: 'le', to, footStrengthTwo: true });
+      }
+    }
+  }
+  for (const to of walkTwoDestinations(pos, size).sort((a, b) => nearest(a) - nearest(b)).slice(0, 2)) {
+    push({ type: 'walkTwo', to });
+  }
+  if (!world.duel && self.skill === 'sprint' && lookSelfCanUse(self, 'sprint')) {
+    const cells = allCells(size)
+      .filter((cell) => manhattan(pos, cell) <= 6)
+      .sort((a, b) => nearest(a) - nearest(b));
+    for (const to of cells.slice(0, 2)) push({ type: 'sprint', to });
+  }
+  return actions.slice(0, 10);
+}
+
+function lookQuickSelfScore(world: LookWorld, action: GameAction): number {
+  const self = world.actors[world.selfId];
+  if (!self || !self.alive) return -Infinity;
+  const enemies = world.order
+    .map((id) => world.actors[id])
+    .filter((actor): actor is LookActor => !!actor && !actor.self && actor.alive);
+  if (enemies.length === 0) return 0;
+  let score = 0;
+  let killed = 0;
+  let damaged = 0;
+  let selfDies = false;
+  let newPos = self.pos;
+  if (action.type === 'le' || action.type === 'walkTwo' || action.type === 'sprint') {
+    newPos = action.to;
+    if (action.type === 'walkTwo' && !world.duel && self.skill === 'returnSpear') {
+      killed += enemies.filter((enemy) => sameCoord(enemy.pos, self.pos) && enemy.inv <= 0).length;
+    }
+  } else if (action.type === 'curse') {
+    let others = 0;
+    for (const enemy of enemies) {
+      if (sameCoord(enemy.pos, action.target)) {
+        others += 1;
+        if (enemy.inv <= 0) {
+          if (enemy.hp <= 0.5) killed += 1;
+          else damaged += 1;
+        }
+      }
+    }
+    if (sameCoord(self.pos, action.target) && others === 0 && self.inv <= 0) {
+      if (self.hp <= 0.5) selfDies = true;
+      else score -= 2;
+    }
+  } else if (action.type === 'invincible') {
+    const near = enemies.some((enemy) => manhattan(enemy.pos, self.pos) <= 2);
+    score += near || self.hp <= 0.5 ? 2.4 : 0.3;
+  } else if (action.type === 'stun') {
+    score += world.oppCount === 1 ? 8 : 0;
+  } else {
+    const cells = lookAttackCells(self.pos, action, world.size);
+    if (cells) {
+      const keys = new Set(cells.map(coordKey));
+      let others = 0;
+      for (const enemy of enemies) {
+        if (!keys.has(coordKey(enemy.pos))) continue;
+        others += 1;
+        if (enemy.inv <= 0) killed += 1;
+      }
+      const selfHarm =
+        action.type !== 'heavyStrike' && action.type !== 'spikes' && action.type !== 'crush';
+      if (selfHarm && !others && self.inv <= 0) selfDies = true;
+    }
+  }
+  if (selfDies) return -32;
+  score += killed * 13 + damaged * 3.5;
+  if (action.type === 'le' || action.type === 'walkTwo' || action.type === 'sprint') {
+    let nearest = Infinity;
+    for (const enemy of enemies) nearest = Math.min(nearest, manhattan(newPos, enemy.pos));
+    score -= Math.min(nearest, 8) * 0.3;
+    if (enemies.some((enemy) => sameCoord(enemy.pos, newPos))) score -= 2.5;
+  }
+  if (
+    action.type === 'goldenBlade' ||
+    action.type === 'bow' ||
+    action.type === 'heavyStrike' ||
+    action.type === 'spikes' ||
+    action.type === 'crush' ||
+    action.type === 'curse'
+  ) {
+    score -= 0.25;
+  }
+  return score;
+}
+
+function lookGreedySelfTurn(world: LookWorld): void {
+  const actions = lookSelfActions(world);
+  if (actions.length === 0) {
+    lookAdvance(world);
+    return;
+  }
+  let best = actions[0];
+  let bestScore = -Infinity;
+  for (const action of actions) {
+    const score = lookQuickSelfScore(world, action);
+    if (score > bestScore) {
+      bestScore = score;
+      best = action;
+    }
+  }
+  lookApplySelf(world, best);
+  lookAdvance(world);
+}
+
+function lookOppMoves(world: LookWorld, actor: LookActor): LookOppMove[] {
+  const self = world.actors[world.selfId];
+  if (!self || !self.alive || world.survive <= 0.01) return [];
+  const size = world.size;
+  const selfPos = self.pos;
+  const invincible = self.inv > 0;
+  const sight = clamp01(world.exposure + 0.12);
+  const avail = actor.avail;
+  const moves: LookOppMove[] = [];
+  const addAttack = (prob: number, lethal: boolean, damage: number, consume: boolean): void => {
+    const p = invincible ? 0 : clamp01(prob);
+    if (p <= 0.01) return;
+    const existing = moves.find(
+      (move) => move.kind === 'attack' && move.lethal === lethal && move.damage === damage,
+    );
+    if (existing && existing.kind === 'attack') {
+      if (p > existing.prob) existing.prob = p;
+      existing.consume = existing.consume || consume;
+      return;
+    }
+    moves.push({ kind: 'attack', prob: p, lethal, damage, consume });
+  };
+  if (normalAttackCanHit(actor.pos, selfPos, size)) addAttack(sight, true, 1, false);
+  if (!world.duel) {
+    if (actor.skill === 'goldenBlade' && avail > 0 && diagonalNeighbors(selfPos, size).some((c) => sameCoord(c, actor.pos))) {
+      addAttack(sight * 0.95 * avail, true, 1, true);
+    } else if (
+      actor.skill === 'heavyStrike' &&
+      avail > 0 &&
+      !sameCoord(actor.pos, selfPos) &&
+      Math.max(Math.abs(actor.pos.row - selfPos.row), Math.abs(actor.pos.col - selfPos.col)) === 1
+    ) {
+      addAttack(sight * 0.95 * avail, true, 1, true);
+    } else if (actor.skill === 'spikes' && avail > 0) {
+      const dist = manhattan(actor.pos, selfPos);
+      if ((actor.pos.row === selfPos.row || actor.pos.col === selfPos.col) && dist >= 1 && dist <= 2) {
+        addAttack(sight * 0.95 * avail, true, 1, true);
+      }
+    } else if (actor.skill === 'crush' && avail > 0) {
+      const dist = manhattan(actor.pos, selfPos);
+      if ((actor.pos.row === selfPos.row || actor.pos.col === selfPos.col) && dist >= 1 && dist <= 3) {
+        addAttack(sight * 0.95 * avail, true, 1, true);
+      }
+    } else if (actor.skill === 'bow' && avail > 0) {
+      addAttack(avail * (0.12 + 0.76 * world.exposure), true, 1, true);
+    } else if (actor.skill === 'curse' && avail > 0) {
+      if (self.hp <= 0.5) addAttack(avail * (0.15 + 0.75 * world.exposure), true, 1, true);
+      else addAttack(avail * (0.12 + 0.55 * world.exposure), false, 0.5, true);
+    } else if (actor.skill === 'returnSpear' && avail > 0 && sameCoord(actor.pos, selfPos)) {
+      addAttack(Math.max(world.exposure, 0.15) * 0.9 * avail, true, 1, false);
+    } else if (actor.skill === 'stun' && avail > 0 && world.oppCount === 1) {
+      moves.push({ kind: 'stun' });
+    } else if (actor.skill === 'invincible' && avail > 0 && actor.inv <= 0) {
+      moves.push({ kind: 'invincible' });
+    } else if (actor.skill === null && avail > 0) {
+      // 秘密技能未知：按通用远程/范围威胁基线估计。
+      addAttack(avail * (0.08 + 0.25 * world.exposure), true, 1, true);
+    }
+  }
+  const target = world.exposure >= 0.5 ? selfPos : world.anchor;
+  const distTo = (cell: Coord): number => manhattan(cell, target);
+  const current = distTo(actor.pos);
+  const addMove = (to: Coord, sprint: boolean): void => {
+    if (sameCoord(to, actor.pos)) return;
+    if (moves.some((move) => move.kind === 'move' && sameCoord(move.to, to))) return;
+    moves.push({ kind: 'move', to: { ...to }, sprint });
+  };
+  if (!world.duel && actor.skill === 'footStrength' && actor.avail > 0) {
+    const two = twoStepDestinations(actor.pos, size).sort((a, b) => distTo(a) - distTo(b));
+    if (two.length > 0 && distTo(two[0]) < current) addMove(two[0], false);
+  }
+  const le = orthNeighbors(actor.pos, size).sort((a, b) => distTo(a) - distTo(b));
+  if (le.length > 0 && distTo(le[0]) < current) addMove(le[0], false);
+  const walk = walkTwoDestinations(actor.pos, size).sort((a, b) => distTo(a) - distTo(b));
+  if (walk.length > 0 && distTo(walk[0]) < current) addMove(walk[0], false);
+  if (!world.duel && actor.skill === 'sprint' && actor.avail >= 0.15) {
+    const sprint = allCells(size)
+      .filter((cell) => manhattan(actor.pos, cell) <= 6)
+      .sort((a, b) => distTo(a) - distTo(b));
+    if (sprint.length > 0 && distTo(sprint[0]) < current) addMove(sprint[0], true);
+  }
+  if (moves.length === 0) {
+    const fallback = le[0] ?? walk[0] ?? orthNeighbors(actor.pos, size)[0];
+    if (fallback) addMove(fallback, false);
+  }
+  return moves;
+}
+
+function lookWorstOppMove(world: LookWorld, actor: LookActor): LookOppMove {
+  const moves = lookOppMoves(world, actor);
+  if (moves.length === 0) {
+    const fallback = orthNeighbors(actor.pos, world.size)[0] ?? actor.pos;
+    return { kind: 'move', to: { ...fallback }, sprint: false };
+  }
+  const self = world.actors[world.selfId];
+  const selfPos = self?.pos ?? actor.pos;
+  const target = world.exposure >= 0.5 ? selfPos : world.anchor;
+  let best = moves[0];
+  let bestHarm = -Infinity;
+  for (const move of moves) {
+    let harm = 0;
+    if (move.kind === 'attack') {
+      harm = move.lethal ? move.prob * 30 : move.prob * move.damage * 12;
+    } else if (move.kind === 'stun') {
+      harm = 10;
+    } else if (move.kind === 'invincible') {
+      const ourKill = searchImmediateKillChance(
+        world.size,
+        world.duel,
+        self?.skill ?? null,
+        self?.avail ?? 0,
+        selfPos,
+        actor.pos,
+        actor.hp,
+      );
+      harm = ourKill * 7;
+    } else {
+      const before = manhattan(actor.pos, target);
+      const after = manhattan(move.to, target);
+      harm = (before - after) * 0.75;
+      if (!world.duel && actor.skill === 'domain' && actor.avail > 0) {
+        const chebyshev = Math.max(
+          Math.abs(move.to.row - selfPos.row),
+          Math.abs(move.to.col - selfPos.col),
+        );
+        if (chebyshev <= 1) harm += 1.6 * actor.avail;
+      }
+    }
+    if (harm > bestHarm) {
+      bestHarm = harm;
+      best = move;
+    }
+  }
+  return best;
+}
+
+function searchImmediateKillChance(
+  size: number,
+  duel: boolean,
+  skill: SkillId | null,
+  avail: number,
+  from: Coord,
+  target: Coord,
+  targetHp: number,
+): number {
+  if (sameCoord(from, target) || orthNeighbors(target, size).some((cell) => sameCoord(cell, from))) {
+    return 1;
+  }
+  if (duel || !skill || avail <= 0) return 0;
+  let chance = 0;
+  if (skill === 'goldenBlade' && diagonalNeighbors(target, size).some((c) => sameCoord(c, from))) chance = 0.9;
+  else if (skill === 'heavyStrike') {
+    if (!sameCoord(from, target) && Math.max(Math.abs(from.row - target.row), Math.abs(from.col - target.col)) === 1) chance = 0.85;
+  } else if (skill === 'spikes') {
+    const d = manhattan(from, target);
+    if ((from.row === target.row || from.col === target.col) && d >= 1 && d <= 2) chance = 0.9;
+  } else if (skill === 'crush') {
+    const d = manhattan(from, target);
+    if ((from.row === target.row || from.col === target.col) && d >= 1 && d <= 3) chance = 0.85;
+  } else if (skill === 'bow') chance = 0.35;
+  else if (skill === 'curse' && targetHp <= 0.5) chance = 0.45;
+  return clamp01(chance * avail);
+}
+
+function lookApplyOppMove(world: LookWorld, actor: LookActor, move: LookOppMove): void {
+  const self = world.actors[world.selfId];
+  if (move.kind === 'attack') {
+    if (self && self.alive && self.inv <= 0) {
+      if (move.lethal) world.survive *= 1 - move.prob;
+      else if (move.damage > 0) self.hp = Math.max(0, self.hp - move.damage * move.prob);
+    }
+    if (move.consume) {
+      const uses = lookSkillUses(actor.skill);
+      actor.avail = uses === null ? actor.avail : uses <= 1 ? 0 : Math.max(0, actor.avail - 1 / uses);
+    }
+    return;
+  }
+  if (move.kind === 'move') {
+    actor.pos = { ...move.to };
+    if (move.sprint) {
+      const uses = lookSkillUses(actor.skill);
+      actor.avail = uses === null ? actor.avail : Math.max(0, actor.avail - 1 / uses);
+    }
+    return;
+  }
+  if (move.kind === 'stun') {
+    if (self) self.skip += 2;
+    actor.extra += 2;
+    const uses = lookSkillUses(actor.skill);
+    actor.avail = uses === null ? actor.avail : Math.max(0, actor.avail - 1 / uses);
+    return;
+  }
+  actor.inv = 5;
+  const uses = lookSkillUses(actor.skill);
+  actor.avail = uses === null ? actor.avail : 0;
+}
+
+function lookStep(world: LookWorld): void {
+  const id = world.order[world.idx];
+  const actor = world.actors[id];
+  if (!actor || !actor.alive) {
+    world.idx = lookNextAlive(world, world.idx);
+    return;
+  }
+  if (actor.skip > 0) {
+    actor.skip = Math.max(0, actor.skip - 1);
+    world.idx = lookNextAlive(world, world.idx);
+    world.turn += 1;
+    return;
+  }
+  if (actor.self) {
+    lookGreedySelfTurn(world);
+  } else {
+    const move = lookWorstOppMove(world, actor);
+    lookApplyOppMove(world, actor, move);
+    lookAdvance(world);
+  }
+}
+
+function lookEval(world: LookWorld): number {
+  const self = world.actors[world.selfId];
+  const opps = world.order
+    .map((id) => world.actors[id])
+    .filter((actor): actor is LookActor => !!actor && !actor.self);
+  const aliveOpps = opps.filter((opponent) => opponent.alive);
+  const alive = !!self && self.alive;
+  const survive = alive ? clamp01(world.survive) : 0;
+  const ownHp = alive && self ? self.hp : 0;
+  const oppHp = aliveOpps.reduce((sum, opponent) => sum + Math.max(0, opponent.hp), 0);
+  const killed = world.oppCount - aliveOpps.length;
+  let score = ownHp * 10 + killed * 10 - oppHp * 3;
+  if (self && self.inv > 0) score += 1.5;
+  if (alive && self) {
+    for (const opponent of aliveOpps) {
+      score -= Math.min(manhattan(self.pos, opponent.pos), 6) * 0.12;
+      if (!world.duel && opponent.skill === 'domain' && opponent.avail > 0) {
+        const chebyshev = Math.max(
+          Math.abs(opponent.pos.row - self.pos.row),
+          Math.abs(opponent.pos.col - self.pos.col),
+        );
+        if (chebyshev <= 1) score -= 2.2 * opponent.avail;
+      }
+    }
+  }
+  return survive * score + (1 - survive) * -24;
+}
+
+function lookRollout(world: LookWorld): number {
+  for (let ply = 0; ply < LOOK_PLIES; ply += 1) {
+    const self = world.actors[world.selfId];
+    if (!self || !self.alive || world.survive <= 0.01) break;
+    lookStep(world);
+  }
+  return lookEval(world);
+}
+
+function lookActionValue(
+  worlds: LookWorld[],
+  obs: Observation,
+  action: GameAction,
+  ctx: HardContext,
+): number {
+  const exposure = exposureAfterAction(obs, action, actionResultPosition(ctx, action));
+  let total = 0;
+  for (const base of worlds) {
+    const world = lookClone(base);
+    lookApplySelf(world, action);
+    world.exposure = exposure;
+    if (exposure >= 0.5) {
+      const self = world.actors[world.selfId];
+      if (self) world.anchor = { ...self.pos };
+    }
+    lookAdvance(world);
+    total += lookRollout(world);
+  }
+  return total / Math.max(1, worlds.length);
+}
+
+function lookBaseline(worlds: LookWorld[]): number {
+  let total = 0;
+  for (const base of worlds) {
+    const world = lookClone(base);
+    lookAdvance(world);
+    total += lookRollout(world);
+  }
+  return total / Math.max(1, worlds.length);
 }
 
 /** 对手已经很可能贴在自己身边时，继续原地搜集信息的价值下降：先出手或拉开距离更重要。 */
@@ -1330,7 +2836,18 @@ function hardEffectsForAction(
       anyNearby = clamp01(anyNearby);
       // 3×3 内没有其他玩家时会扣自己 0.5；有对手时进入自己先手的死斗。
       effects.selfDamageProb = 1 - anyNearby;
-      return hardScoreAction(ctx, action, effects, -(1.3 + 1.8 * anyNearby));
+      return hardScoreAction(ctx, action, effects, -(2.2 + 5.0 * anyNearby));
+    }
+    case 'shout': {
+      const info = shoutSafety(obs, opponents);
+      if (info.winNow) {
+        effects.infoValue = 100;
+      } else if (info.gainsPoint) {
+        effects.infoValue = 4.8 + obs.self.victoryPoints * 2.0;
+      } else {
+        effects.infoValue = 2.0 + obs.self.victoryPoints * 0.8;
+      }
+      break;
     }
     case 'invincible': {
       // 无敌覆盖接下来 5 个自己的回合：只有当对手确实可能威胁到自己或自己残血时才值得开启。
@@ -1345,14 +2862,18 @@ function hardEffectsForAction(
     case 'stun':
       return hardScoreAction(ctx, action, effects, -11);
     case 'searchArea':
-      effects.infoValue = infoValue * 0.55 * hardCloseQuartersFactor(ctx);
+      effects.infoValue =
+        infoValue * 0.36 * hardCloseQuartersFactor(ctx) * Math.max(0.3, 1 - Math.max(0, obs.turnNumber - 24) * 0.022);
       break;
     case 'inspectLine':
       // 问行/问列还会公开自己的一条线；额外风险由下文按公开暴露度计入
-      effects.infoValue = infoValue * 0.55 * hardCloseQuartersFactor(ctx) - 0.15;
+      effects.infoValue =
+        infoValue * 0.36 * hardCloseQuartersFactor(ctx) * Math.max(0.3, 1 - Math.max(0, obs.turnNumber - 24) * 0.022) -
+        0.18;
       break;
     case 'flashlight':
-      effects.infoValue = infoValue * 0.5 * hardCloseQuartersFactor(ctx);
+      effects.infoValue =
+        infoValue * 0.32 * hardCloseQuartersFactor(ctx) * Math.max(0.3, 1 - Math.max(0, obs.turnNumber - 24) * 0.022);
       break;
     default:
       break;
@@ -1362,6 +2883,7 @@ function hardEffectsForAction(
     effects.selfDeathProb = 0;
     effects.selfDamageProb = 0;
   }
+  effects.infoValue += probeInfoValue(ctx, action, effects);
   return hardScoreAction(ctx, action, effects, resourceCostOverride);
 }
 
@@ -1380,7 +2902,8 @@ function buildHardContext(
     size: obs.boardSize,
     inDuel,
     invincibleActive: obs.self.invincibleTurns > 0,
-    killValue: count <= 1 ? 13 : count === 2 ? 9 : 7.5,
+    // v2.0：击杀不仅淘汰对手，还会获得一次秘密学习技能与额外行动，因此提高击杀价值。
+    killValue: count <= 1 ? 18 : count === 2 ? 14 : 12,
   };
 }
 
@@ -1416,9 +2939,17 @@ function hardMainCandidates(
     }
   }
 
-  // 走 2 步
-  for (const destination of twoStepDestinations(pos, size)) {
+  // 走 2 步（不能回到出发格）
+  for (const destination of walkTwoDestinations(pos, size)) {
     candidates.push({ action: { type: 'walkTwo', to: destination } });
+  }
+
+  // 呐喊：可直接凑满 3 点获胜，或没有攻击性技能且对手普遍在 4 格之外时攒分。
+  if (obs.phase === 'main') {
+    const shoutInfo = shoutSafety(obs, opponents);
+    if (shoutInfo.winNow || shoutInfo.safe) {
+      candidates.push({ action: { type: 'shout' } });
+    }
   }
 
   // 疾跑
@@ -1456,16 +2987,52 @@ function hardMainCandidates(
     }
   }
 
-  // 重击 / 尖刺 / 大压：纳入全部合法形状，由评估决定是否值得消耗次数
+  // 重击 / 尖刺 / 大压：需要覆盖范围内有足够对手可能性才纳入，避免开局盲目交技能并公开自己位置。
+  const nearby8: Coord[] = [];
+  for (let dr = -1; dr <= 1; dr += 1) {
+    for (let dc = -1; dc <= 1; dc += 1) {
+      if (dr === 0 && dc === 0) continue;
+      const coord = { row: pos.row + dr, col: pos.col + dc };
+      if (inside(coord, size)) nearby8.push(coord);
+    }
+  }
   if (canUseOwnedSkill(obs, 'heavyStrike')) {
-    candidates.push({ action: { type: 'heavyStrike' } });
+    if (
+      expectedOpponentsIn(obs, nearby8, opponents) >= 0.4 ||
+      exactOpponentsIn(obs, nearby8, opponents) > 0
+    ) {
+      candidates.push({ action: { type: 'heavyStrike' } });
+    }
   }
   if (canUseOwnedSkill(obs, 'spikes')) {
-    candidates.push({ action: { type: 'spikes' } });
+    const cross: Coord[] = [];
+    for (const direction of DIRECTIONS) {
+      for (const distance of [1, 2]) {
+        const coord = stepAlong(pos, direction, distance);
+        if (inside(coord, size)) cross.push(coord);
+      }
+    }
+    if (
+      expectedOpponentsIn(obs, cross, opponents) >= 0.35 ||
+      exactOpponentsIn(obs, cross, opponents) > 0
+    ) {
+      candidates.push({ action: { type: 'spikes' } });
+    }
   }
   if (canUseOwnedSkill(obs, 'crush')) {
     for (const direction of DIRECTIONS) {
-      candidates.push({ action: { type: 'crush', direction } });
+      const cells: Coord[] = [];
+      for (let distance = 1; distance <= 3; distance += 1) {
+        const coord = stepAlong(pos, direction, distance);
+        if (inside(coord, size)) cells.push(coord);
+      }
+      if (
+        cells.length > 0 &&
+        (expectedOpponentsIn(obs, cells, opponents) >= 0.35 ||
+          exactOpponentsIn(obs, cells, opponents) > 0)
+      ) {
+        candidates.push({ action: { type: 'crush', direction } });
+      }
     }
   }
 
@@ -1491,7 +3058,8 @@ function hardMainCandidates(
     }
   }
 
-  // 领域：只有 3×3 范围内有较大可能存在对手时才考虑，避免白白扣自己 0.5
+  // 领域：双人局只有确切知道对手在 3×3 内才主动开死斗（避免把先手优势赌在随机站位上）；
+  // 多人局在 3×3 内至少有较高概率存在对手（期望 ≥ 0.75）时才考虑。
   if (canUseOwnedSkill(obs, 'domain') && opponents.length > 0) {
     const cells: Coord[] = [];
     for (let dr = -1; dr <= 1; dr += 1) {
@@ -1504,7 +3072,8 @@ function hardMainCandidates(
     for (const opponent of opponents) {
       anyNearby += probabilityInCells(obs, opponent.id, cells);
     }
-    if (anyNearby >= 0.5 || exactOpponentsIn(obs, cells, opponents) > 0) {
+    const exact = exactOpponentsIn(obs, cells, opponents);
+    if (exact > 0 || anyNearby >= 0.55) {
       candidates.push({ action: { type: 'domain' } });
     }
   }
@@ -1531,19 +3100,37 @@ function chooseHardMainAction(obs: Observation, rng: Rng): GameAction {
   if (!ctx) {
     return { type: 'le', to: { ...(obs.self.activePosition ?? { row: 1, col: 0 }) } };
   }
-  const scored: ScoredAction[] = [];
+  const pre: Array<{ action: GameAction; score: number }> = [];
   for (const candidate of hardMainCandidates(obs, opponents, ctx)) {
     const baseScore = hardEffectsForAction(ctx, candidate.action, candidate.infoValue ?? 0);
     if (Number.isFinite(baseScore)) {
-      // 简单搜索：在启发式分数上叠加对手采样反击与我方下一回合机会的浅层搜索结果。
-      const score = baseScore + simpleSearchAdjustment(ctx, candidate.action);
-      scored.push({ action: candidate.action, score });
+      pre.push({
+        action: candidate.action,
+        score: baseScore + simpleSearchAdjustment(ctx, candidate.action),
+      });
     }
   }
-  if (scored.length === 0) {
+  if (pre.length === 0) {
     return chooseMainAction(obs, rng);
   }
-  return pickWithNoise(scored, rng, 0.06);
+  // 当对手位置信念收敛到小范围时，叠加 4 层采样世界前瞻搜索（考虑对手技能与移动）。
+  if (looksEligible(obs, opponents)) {
+    // 仅对攻击类行动做深层推演；移动/信息行动沿用已调优的启发式评分，避免为了规避风险无限换位。
+    const deepPick = pre
+      .filter((item) => isAttackActionType(item.action.type) && item.action.type !== 'domain')
+      .sort((a, b) => b.score - a.score)
+      .slice(0, LOOK_ROOT_LIMIT);
+    const keys = new Set(deepPick.map((item) => searchActionKey(item.action)));
+    const worlds = buildLookWorlds(obs, opponents, ctx);
+    const baseline = lookBaseline(worlds);
+    const scored = pre.map((item) => {
+      if (!keys.has(searchActionKey(item.action))) return item;
+      const value = lookActionValue(worlds, obs, item.action, ctx);
+      return { action: item.action, score: item.score + (value - baseline) * LOOK_WEIGHT };
+    });
+    return pickWithNoise(scored, rng, 0.02);
+  }
+  return pickWithNoise(pre, rng, 0.02);
 }
 
 function chooseHardDuelAction(obs: Observation, rng: Rng): GameAction {
@@ -1567,20 +3154,37 @@ function chooseHardDuelAction(obs: Observation, rng: Rng): GameAction {
       candidates.push({ type: 'le', to: destination });
     }
   }
-  for (const destination of twoStepDestinations(pos, size)) {
+  for (const destination of walkTwoDestinations(pos, size)) {
     candidates.push({ type: 'walkTwo', to: destination });
   }
 
-  const scored: ScoredAction[] = [];
+  const pre: ScoredAction[] = [];
   for (const action of candidates) {
     const baseScore = hardEffectsForAction(ctx, action, 0);
     if (Number.isFinite(baseScore)) {
-      const score = baseScore + simpleSearchAdjustment(ctx, action);
-      scored.push({ action, score });
+      pre.push({ action, score: baseScore + simpleSearchAdjustment(ctx, action) });
     }
   }
-  if (scored.length === 0) return chooseDuelAction(obs, rng);
-  return pickWithNoise(scored, rng, 0.05);
+  if (pre.length === 0) return chooseDuelAction(obs, rng);
+  if (looksEligible(obs, opponents)) {
+    // 死斗中只对攻击行动做深层推演，避免双方为了规避风险无限换位（保证对局收束）。
+    const deepPick = pre
+      .filter((item) => item.action.type === 'normalAttack')
+      .sort((a, b) => b.score - a.score)
+      .slice(0, LOOK_ROOT_LIMIT);
+    if (deepPick.length > 0) {
+      const keys = new Set(deepPick.map((item) => searchActionKey(item.action)));
+      const worlds = buildLookWorlds(obs, opponents, ctx);
+      const baseline = lookBaseline(worlds);
+      const scored = pre.map((item) => {
+        if (!keys.has(searchActionKey(item.action))) return item;
+        const value = lookActionValue(worlds, obs, item.action, ctx);
+        return { action: item.action, score: item.score + (value - baseline) * LOOK_WEIGHT };
+      });
+      return pickWithNoise(scored, rng, 0.015);
+    }
+  }
+  return pickWithNoise(pre, rng, 0.015);
 }
 
 function chooseHardFinisherAction(obs: Observation, rng: Rng): GameAction {
@@ -1601,12 +3205,12 @@ function chooseHardFinisherAction(obs: Observation, rng: Rng): GameAction {
   if (scored.length === 0) return { type: 'declineFinisher' };
   const best = scored.reduce((a, b) => (b.score > a.score ? b : a));
   // 与「放弃补刀」相比收益足够高才消耗一次补刀次数
-  if (best.score - declineScore < 1.2) return { type: 'declineFinisher' };
+  if (best.score - declineScore < 0.85) return { type: 'declineFinisher' };
   // 用引入噪声的方式在相近候选中随机选择
   let chosen = scored[0];
   let bestNoisy = -Infinity;
   for (const candidate of scored) {
-    if (candidate.score - declineScore < 1.2) continue;
+    if (candidate.score - declineScore < 0.85) continue;
     const noisy = candidate.score + rand(rng) * 0.001;
     if (noisy > bestNoisy) {
       bestNoisy = noisy;
@@ -1641,10 +3245,12 @@ function chooseEasyFinisherAction(_obs: Observation, _rng: Rng): GameAction {
  */
 function chooseEasyMainAction(obs: Observation, rng: Rng): GameAction {
   const opponents = aliveOpponents(obs);
+  const shout = shoutCandidate(obs, opponents);
   const basicCandidates: ScoredAction[] = [
     ...candidatesForNormalAttack(obs, opponents),
     ...candidatesForLe(obs, opponents),
     ...candidatesForWalkTwo(obs, opponents),
+    ...(shout ? [shout] : []),
   ];
   const candidates = basicCandidates
     .filter(
@@ -1652,12 +3258,13 @@ function chooseEasyMainAction(obs: Observation, rng: Rng): GameAction {
         (candidate.action.type === 'le' &&
           !(candidate.action.type === 'le' && candidate.action.footStrengthTwo)) ||
         candidate.action.type === 'walkTwo' ||
-        candidate.action.type === 'normalAttack',
+        candidate.action.type === 'normalAttack' ||
+        candidate.action.type === 'shout',
     )
     .map((candidate) => ({
       action: candidate.action,
       score:
-        candidate.action.type === 'normalAttack'
+        candidate.action.type === 'normalAttack' || candidate.action.type === 'shout'
           ? candidate.score
           : candidate.score * (candidate.action.type === 'le' ? 0.28 : 0.14),
     }));
@@ -1747,6 +3354,7 @@ function chooseFinisherAction(obs: Observation, rng: Rng): GameAction {
 
 function chooseMainAction(obs: Observation, rng: Rng): GameAction {
   const opponents = aliveOpponents(obs);
+  const shout = shoutCandidate(obs, opponents);
   const candidates: ScoredAction[] = [
     ...candidatesForNormalAttack(obs, opponents),
     ...candidatesForLe(obs, opponents),
@@ -1755,6 +3363,7 @@ function chooseMainAction(obs: Observation, rng: Rng): GameAction {
     ...candidatesForInfo(obs, opponents),
     ...candidatesForFlashlight(obs, opponents),
     ...candidatesForSkills(obs, opponents),
+    ...(shout ? [shout] : []),
   ];
   return pickBest(candidates, rng);
 }
@@ -1784,6 +3393,9 @@ export function chooseAction(
   if (obs.phase === 'duelPicking' || obs.phase === 'picking' || obs.phase === 'gameOver') {
     throw new Error('当前不是 AI 可执行行动的阶段。');
   }
+  if (obs.pendingKillReward) {
+    return chooseKillRewardSkill(obs, rng, difficulty);
+  }
   if (obs.phase === 'duel') {
     if (difficulty === 'hard') return chooseHardDuelAction(obs, rng);
     if (difficulty === 'easy') return chooseEasyDuelAction(obs, rng);
@@ -1806,6 +3418,10 @@ export function chooseAction(
 export function emergencyActions(obs: Observation): GameAction[] {
   const fallback: GameAction[] = [];
   if (!obs.self.alive) return fallback;
+  if (obs.pendingKillReward) {
+    fallback.push({ type: 'skipLearnSkill' });
+    return fallback;
+  }
   if (obs.phase === 'duel') {
     const pos = obs.self.activePosition;
     if (pos) {
@@ -1814,10 +3430,11 @@ export function emergencyActions(obs: Observation): GameAction[] {
           fallback.push({ type: 'le', to: destination });
         }
       }
-      for (const destination of twoStepDestinations(pos, DUEL_SIZE)) {
+      for (const destination of walkTwoDestinations(pos, DUEL_SIZE)) {
         fallback.push({ type: 'walkTwo', to: destination });
       }
     }
+    fallback.push({ type: 'skipLearnSkill' });
     return fallback;
   }
   if (obs.phase !== 'main') return fallback;
@@ -1833,10 +3450,11 @@ export function emergencyActions(obs: Observation): GameAction[] {
         fallback.push({ type: 'le', to: destination });
       }
     }
-    for (const destination of twoStepDestinations(pos, size)) {
+    for (const destination of walkTwoDestinations(pos, size)) {
       fallback.push({ type: 'walkTwo', to: destination });
     }
   }
+  fallback.push({ type: 'shout' });
   if (obs.self.searchUsesLeft > 0) {
     for (const opponent of aliveOpponents(obs)) {
       if (isTargetable(obs, opponent)) {

@@ -7,8 +7,9 @@
  * 约定：
  * - 移动只看终点是否可由规定步数的正交单位步到达，路径不检查其他玩家，
  *   因此可以穿过其他玩家、停在同格（初始位置也可以重叠）。
- * - 「走 2 步」允许每一步改变方向（拐弯），也允许第二步折返回到出发点；
- *   这是对「恰好走 2 步」的字面实现。走 2 步的公开信息是【出发位置】，落点不公开。
+ * - 「走 2 步」（普通操作 2）允许每一步改变方向（拐弯），但禁止第二步折返回出发点
+ *   （终点不能等于出发格）。走 2 步的公开信息是【出发位置】，落点不公开。
+ * - 足力健的「了」走 2 格是「了」的变体，不属于普通操作「走 2 步」；仍允许两步折返回出发点。
  * - 死斗 2×2 中技能与被动全部失效：不能触发足力健，移动只使用 2×2 边界。
  * - 疾跑：终点与出发点曼哈顿距离 ≤ 6 即可（可拐弯、可不走满、可穿过/重叠）；
  *   原地也可通过「走出再折返」实现；出发位置与落点均不公开。
@@ -45,6 +46,14 @@ export function getTwoStepDestinations(from: Coord, size: number = BOARD_SIZE): 
     }
   }
   return [...destinations.values()];
+}
+
+/**
+ * 普通操作「走 2 步」的全部合法落点：恰好两步可达且不能回到出发格。
+ * （2×2 死斗中只剩对角格；主棋盘上为恰好 2 步可达的其他格子。）
+ */
+export function getWalkTwoDestinations(from: Coord, size: number = BOARD_SIZE): Coord[] {
+  return getTwoStepDestinations(from, size).filter((destination) => !coordsEqual(destination, from));
 }
 
 /** 从 from 出发，沿上下左右恰好走 2 步（可拐弯）能否到达 to。 */
@@ -109,6 +118,9 @@ export function validateWalkTwo(
   const from = activePosition(player);
   if (!from) return '尚未选择初始位置，无法移动。';
   if (!isInsideBoard(to, size)) return '目标格不在棋盘内。';
+  if (coordsEqual(to, from)) {
+    return '「走 2 步」不能停在出发格，必须移动到其他格子。';
+  }
   if (!isTwoStepReachable(from, to, size)) {
     return '「走 2 步」必须沿上下左右恰好走 2 步（可以拐弯）。';
   }
@@ -165,7 +177,7 @@ export function getMoveDestinations(
     return getOneStepDestinations(from, size);
   }
   if (kind === 'walkTwo') {
-    return getTwoStepDestinations(from, size);
+    return getWalkTwoDestinations(from, size);
   }
   if (kind === 'sprint') {
     return player.inDuel ? [] : getSprintDestinations(player);

@@ -114,6 +114,7 @@ describe('普通操作 2「走 2 步」', () => {
     ]);
     expect(attempt(state, { type: 'walkTwo', to: c('1b') }).ok).toBe(false);
     expect(attempt(state, { type: 'walkTwo', to: c('2a') }).ok).toBe(false);
+    expect(attempt(state, { type: 'walkTwo', to: c('1a') }).ok).toBe(false); // 不能回到出发格
     expect(attempt(state, { type: 'walkTwo', to: c('2c') }).ok).toBe(false);
     expect(attempt(state, { type: 'walkTwo', to: c('3b') }).ok).toBe(false);
     expect(attempt(state, { type: 'walkTwo', to: c('1d') }).ok).toBe(false);
@@ -148,13 +149,21 @@ describe('普通操作 2「走 2 步」', () => {
     expect(entry.text).not.toContain('2b');
   });
 
-  it('两步可以折返回出发点（对「恰好走 2 步」的字面实现）', () => {
+  it('禁止第二步折返回出发点；合法的 2 步对角/直线落点仍可到达', () => {
     const state = started([
       { skillId: 'bow', at: '1a' },
       { skillId: 'flashlight', at: '6f' },
     ]);
-    must(state, { type: 'walkTwo', to: c('1a') });
+    const back = attempt(state, { type: 'walkTwo', to: c('1a') });
+    expect(back.ok).toBe(false);
+    if (!back.ok) expect(back.error).toContain('不能停在出发格');
     expect(pos(state, 'p1')).toBe('1a');
+    expect(current(state)).toBe('p1');
+    expect(state.turnNumber).toBe(1);
+
+    // 斜向 2 步（1a → 1b → 2b）仍然合法。
+    must(state, { type: 'walkTwo', to: c('2b') });
+    expect(pos(state, 'p1')).toBe('2b');
     expect(current(state)).toBe('p2');
     expect(lastPublic(state)).toBe('玩家1 执行了普通操作「走 2 步」，出发位置为 1a。');
   });

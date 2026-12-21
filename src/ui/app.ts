@@ -3,19 +3,29 @@
 import {
   AiDifficulty,
   BOARD_SIZE,
+  Coord,
+  DUEL_SIZE,
   Direction,
   GameAction,
   GameState,
+  LineType,
   MAX_BOARD_SIZE,
   MIN_BOARD_SIZE,
   PlayerController,
+  PlayerState,
   SkillId,
+  activePosition,
   allCoords,
   parseCoord,
   getCurrentPicker,
   getCurrentPlayer,
   isValidBoardSize,
 } from '../engine/state';
+import {
+  getCrushTargets,
+  getHeavyStrikeTargets,
+  getSpikeTargets,
+} from '../engine/attackRules';
 import {
   EngineResult,
   applyAction,
@@ -33,8 +43,9 @@ import {
   chooseStartPosition,
   emergencyActions,
 } from '../ai/agent';
-import type { HandoffPurpose, Selection, SetupEntry, UiState } from './types';
+import type { BattleFx, HandoffPurpose, Selection, SetupEntry, UiState } from './types';
 import { initialOf } from './theme';
+import { renderBattleFxLayer } from './board';
 import {
   isSinglePlayerGame,
   renderAiView,
@@ -72,6 +83,8 @@ const NOTICE_DURATION_MS = 3000;
 const SINGLE_PLAYER_NOTICE = 'AI 已全部行动完毕';
 /** 对局回放自动播放时每步停留时长（毫秒）。 */
 const REPLAY_INTERVAL_MS = 1100;
+/** 人类行动后战斗动态效果的展示时长（毫秒）；期间锁住点击，播放完毕再进入下一画面。 */
+const BATTLE_FX_DURATION_MS = 650;
 
 let root: HTMLElement;
 let game: GameState | null = null;
@@ -81,6 +94,8 @@ let aiTimer: number | null = null;
 let aiRunId = 0;
 let noticeTimer: number | null = null;
 let replayTimer: number | null = null;
+let battleFxTimer: number | null = null;
+let battleFxLock = false;
 
 function createDefaultEntries(): SetupEntry[] {
   return DEFAULT_SKILLS.map((skillId, index) => ({
@@ -110,6 +125,7 @@ function createInitialUiState(): UiState {
     lineIndex: null,
     crushDirection: null,
     finisherTarget: null,
+    battleFx: null,
     error: null,
     refereeOpen: false,
     rulesOpen: false,
@@ -131,6 +147,120 @@ function resetTurnUi(): void {
   ui.crushDirection = null;
   ui.finisherTarget = null;
   ui.error = null;
+}
+
+function clonePlayerForFx(player: PlayerState): PlayerState {
+  return {
+    ...player,
+    position: player.position ? { ...player.position } : null,
+    ...(player.duelPosition ? { duelPosition: { ...player.duelPosition } } : {}),
+  };
+}
+
+function aliveIdsOf(state: GameState): Set<string> {
+  return new Set(state.players.filter((player) => player.alive).map((player) => player.id));
+}
+
+/** 根据刚执行的行动与行动前快照构造一次性的棋盘动态效果数据（只含公开可见信息）。 */
+function buildBattleFx(
+  action: GameAction,
+  actorBefore: PlayerState,
+  state: GameState,
+  aliveBefore: Set<string>,
+): BattleFx {
+  const actor = clonePlayerForFx(actorBefore);
+  const from = activePosition(actor);
+  const inDuel = actor.inDuel;
+  const boardSize = inDuel ? DUEL_SIZE : state.boardSize;
+  const killedIds = state.players
+    .filter((player) => aliveBefore.has(player.id) && !player.alive)
+    .map((player) => player.id);
+  let to: Coord | null = null;
+  let target: Coord | null = null;
+  let cells: Coord[] = [];
+  let lineType: LineType | undefined;
+  let lineIndex: number | undefined;
+  let direction: Direction | undefined;
+
+  switch (action.type) {
+    case 'le':
+    case 'walkTwo':
+    case 'sprint':
+      to = { ...action.to };
+      cells = [{ ...action.to }];
+      break;
+    case 'shout':
+      target = from ? { ...from } : null;
+      cells = from ? [{ ...from }] : [];
+      break;
+    case 'flashlight':
+      lineType = action.lineType;
+      lineIndex = action.index;
+      break;
+    case 'heavyStrike':
+      cells = getHeavyStrikeTargets(actor);
+      break;
+    case 'spikes':
+      cells = getSpikeTargets(actor);
+      break;
+    case 'crush':
+      direction = action.direction;
+      cells = getCrushTargets(actor, action.direction);
+      break;
+    case 'goldenBlade':
+    case 'bow':
+    case 'curse':
+    case 'normalAttack':
+    case 'finisherAttack':
+      target = { ...action.target };
+      cells = [{ ...action.target }];
+      break;
+    case 'domain': {
+      if (from) {
+        for (let dr = -1; dr <= 1; dr += 1) {
+          for (let dc = -1; dc <= 1; dc += 1) {
+            const cell = { row: from.row + dr, col: from.col + dc };
+            if (
+              cell.row >= 1 &&
+              cell.row <= boardSize &&
+              cell.col >= 0 &&
+              cell.col < boardSize
+            ) {
+              cells.push(cell);
+            }
+          }
+        }
+      }
+      break;
+    }
+    case 'invincible':
+    case 'stun':
+    case 'learnSkill':
+    case 'skipLearnSkill':
+    case 'searchArea':
+    case 'inspectLine':
+      cells = from ? [{ ...from }] : [];
+      break;
+    default:
+      break;
+  }
+
+  return {
+    actionType: action.type,
+    actorId: actor.id,
+    actorName: actor.name,
+    skillId: actor.skillId,
+    inDuel,
+    boardSize,
+    from: from ? { ...from } : null,
+    to,
+    target,
+    cells,
+    ...(lineType ? { lineType } : {}),
+    ...(lineIndex !== undefined ? { lineIndex } : {}),
+    ...(direction ? { direction } : {}),
+    killedIds,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -315,10 +445,16 @@ function gotoHumanStep(playerId: string, purpose: HandoffPurpose, fromAi: boolea
 
 function startNewGame(config: GameConfig): void {
   clearAiPending();
+  if (battleFxTimer !== null) {
+    window.clearTimeout(battleFxTimer);
+    battleFxTimer = null;
+  }
+  battleFxLock = false;
   ui.rulesOpen = false;
   ui.rulesSkillId = null;
   ui.changelogOpen = false;
   ui.refereeOpen = false;
+  ui.battleFx = null;
   lastConfig = {
     players: config.players.map((player) => ({ ...player })),
     boardSize: config.boardSize,
@@ -407,10 +543,15 @@ function executeAiStep(): void {
       proceedAfterStateChange();
       return;
     }
+    const actorSnapshot = clonePlayerForFx(actor);
+    const aliveBefore = aliveIdsOf(game);
     const obs = buildObservation(game, playerId);
+    let appliedAction: GameAction | null = null;
     try {
       const action = chooseAction(obs, Math.random);
-      result = applyAction(game, action);
+      const attempt = applyAction(game, action);
+      result = attempt;
+      if (attempt.ok) appliedAction = action;
     } catch (error) {
       console.error('AI 决策异常：', error);
       result = null;
@@ -421,9 +562,13 @@ function executeAiStep(): void {
         const attempt = applyAction(game, fallback);
         if (attempt.ok) {
           result = attempt;
+          appliedAction = fallback;
           break;
         }
       }
+    }
+    if (result && result.ok && appliedAction) {
+      ui.battleFx = buildBattleFx(appliedAction, actorSnapshot, game, aliveBefore);
     }
   }
 
@@ -478,12 +623,17 @@ function proceedAfterStateChange(fromAi = false): void {
   else gotoHumanStep(actor.id, 'turn', fromAi);
 }
 
-function afterAction(): void {
+function afterAction(stayOnSameTurn = false): void {
   if (!game) return;
   clearNotice();
 
-  // 人类玩家的补刀待结算：同一玩家继续操作，不进行隐私交接。
-  if (game.pendingFinisher && game.phase === 'normal') {
+  // 人类玩家的补刀待结算 / 击杀奖励待领取 / 刚秘密学习完技能后的额外行动：
+  // 同一玩家继续操作，不进行隐私交接。
+  if (
+    stayOnSameTurn ||
+    ((game.pendingFinisher || game.pendingKillReward) &&
+      (game.phase === 'normal' || game.phase === 'duel'))
+  ) {
     resetTurnUi();
     ui.screen = 'turn';
     ui.refereeOpen = false;
@@ -494,15 +644,48 @@ function afterAction(): void {
   proceedAfterStateChange();
 }
 
+/**
+ * 在“行动刚结算、尚未切换画面”的旧棋盘上直接播放一次动态效果，播放完再进入下一画面。
+ * 这样人类玩家也能看到自己刚使用的技能效果（手电光束、打击、呐喊、学习新技能等），
+ * 而不是页面立刻被交接屏 / AI 遮罩 / 下一回合替换。
+ */
+function playBattleFxThenContinue(fx: BattleFx, stayOnSameTurn = false): void {
+  const board = root.querySelector<HTMLElement>('.board-grid');
+  const reducedMotion =
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const overlay = renderBattleFxLayer(fx, fx.boardSize);
+  ui.battleFx = null;
+  if (!board || !overlay || reducedMotion) {
+    afterAction(stayOnSameTurn);
+    return;
+  }
+  for (const existing of board.querySelectorAll('.board-fx-layer')) existing.remove();
+  board.insertAdjacentHTML('beforeend', overlay);
+  battleFxLock = true;
+  if (battleFxTimer !== null) window.clearTimeout(battleFxTimer);
+  battleFxTimer = window.setTimeout(() => {
+    battleFxTimer = null;
+    battleFxLock = false;
+    afterAction(stayOnSameTurn);
+  }, BATTLE_FX_DURATION_MS);
+}
+
 function submitAction(action: GameAction): void {
   if (!game) return;
+  const actorBefore = clonePlayerForFx(getCurrentPlayer(game));
+  const aliveBefore = aliveIdsOf(game);
   const result = applyAction(game, action);
   if (!result.ok) {
+    ui.battleFx = null;
     ui.error = result.error;
     render();
     return;
   }
-  afterAction();
+  const fx = buildBattleFx(action, actorBefore, game, aliveBefore);
+  ui.battleFx = fx;
+  const stayOnSameTurn = action.type === 'learnSkill' || action.type === 'skipLearnSkill';
+  playBattleFxThenContinue(fx, stayOnSameTurn);
 }
 
 // ---------------------------------------------------------------------------
@@ -524,6 +707,8 @@ function buildActionFromUi(): GameAction | string {
     case 'walkTwo':
       if (!ui.boardTarget) return '请在棋盘上选择落点。';
       return { type: 'walkTwo', to: { ...ui.boardTarget } };
+    case 'shout':
+      return { type: 'shout' };
     case 'searchArea':
       if (!ui.supportTargetId) return '请选择目标玩家。';
       return { type: 'searchArea', targetId: ui.supportTargetId };
@@ -611,6 +796,7 @@ function clearSetupErrorDom(): void {
 }
 
 function handleClick(event: MouseEvent): void {
+  if (battleFxLock) return;
   const targetEl = event.target instanceof Element ? event.target : null;
   if (!targetEl) return;
   const actionEl = targetEl.closest<HTMLElement>('[data-action]');
@@ -744,7 +930,7 @@ function handleClick(event: MouseEvent): void {
     }
 
     case 'select-op': {
-      if (!game || game.pendingFinisher) return;
+      if (!game || game.pendingFinisher || game.pendingKillReward) return;
       if (game.phase !== 'normal' && game.phase !== 'duel') return;
       const actor = getCurrentPlayer(game);
       const inDuel = actor.inDuel;
@@ -761,6 +947,9 @@ function handleClick(event: MouseEvent): void {
         if (inDuel) return; // 规则更新：死斗中不能进行搜区和查行列（按钮也不会渲染）。
         if (op === 'searchArea' && actor.searchUsesLeft <= 0) return; // 每位玩家一局最多 5 次搜区。
         ui.selection = { type: op };
+      } else if (op === 'shout') {
+        if (inDuel) return; // 死斗中不能呐喊。
+        ui.selection = { type: 'shout' };
       } else if (op === 'walkTwo' || op === 'normalAttack') {
         ui.selection = { type: op };
       } else if (op === 'skill') {
@@ -893,6 +1082,20 @@ function handleClick(event: MouseEvent): void {
     case 'decline-finisher': {
       if (!game || !game.pendingFinisher) return;
       submitAction({ type: 'declineFinisher' });
+      return;
+    }
+
+    case 'learn-skill': {
+      if (!game || !game.pendingKillReward) return;
+      const skillId = actionEl.dataset.skill;
+      if (!skillId || !isSkillId(skillId)) return;
+      submitAction({ type: 'learnSkill', skillId });
+      return;
+    }
+
+    case 'skip-learn-skill': {
+      if (!game || !game.pendingKillReward) return;
+      submitAction({ type: 'skipLearnSkill' });
       return;
     }
 
@@ -1059,6 +1262,11 @@ function handleClick(event: MouseEvent): void {
 
     case 'back-to-setup': {
       clearAiPending();
+      if (battleFxTimer !== null) {
+        window.clearTimeout(battleFxTimer);
+        battleFxTimer = null;
+      }
+      battleFxLock = false;
       game = null;
       lastConfig = null;
       ui.refereeOpen = false;
@@ -1067,6 +1275,7 @@ function handleClick(event: MouseEvent): void {
       ui.changelogOpen = false;
       ui.handoff = null;
       ui.pickCoord = null;
+      ui.battleFx = null;
       ui.screen = 'setup';
       resetTurnUi();
       scrollPageToTop();
@@ -1313,7 +1522,10 @@ function scrollReplayTimelineToCurrent(): void {
 function render(): void {
   const focusKey =
     document.activeElement instanceof HTMLElement ? document.activeElement.dataset.focusKey : undefined;
-  root.innerHTML = renderAppShell();
+  const html = renderAppShell();
+  // 战斗动态效果只随下一次渲染播放一次，避免后续点击/重绘重复触发。
+  ui.battleFx = null;
+  root.innerHTML = html;
   restoreFocus(focusKey);
   scrollLogsToBottom();
   scrollReplayTimelineToCurrent();

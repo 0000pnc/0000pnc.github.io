@@ -198,6 +198,33 @@ export function isActiveSkill(skillId: SkillId): boolean {
   return SKILLS[skillId].kind === 'active';
 }
 
+/** 该技能是否为被动技能（足力健、回马枪、隐秘）。击杀奖励中被动技能不能重复学习。 */
+export function isPassiveSkill(skillId: SkillId): boolean {
+  return SKILLS[skillId].kind === 'passive';
+}
+
+/**
+ * 校验击杀奖励中秘密学习技能的合法性（不检查是否处于待领取状态）。
+ * - 只支持游戏内已有的技能；
+ * - 「眩晕」仍仅双人模式可用；
+ * - 被动技能不能重复学习：每名玩家整局最多拥有/学习一个被动技能
+ *   （开局已选被动、或此前通过击杀奖励学过被动，都会阻止继续学习任何被动）。
+ */
+export function validateLearnedSkill(
+  state: GameState,
+  player: PlayerState,
+  skillId: SkillId,
+): string | null {
+  if (!isSkillId(skillId)) return '选择了不支持的技能。';
+  if (SKILLS[skillId].requiresTwoPlayers && state.players.length !== 2) {
+    return `「${skillName(skillId)}」仅在双人模式可用，不能学习。`;
+  }
+  if (isPassiveSkill(skillId) && player.passiveLearned) {
+    return '被动技能不能重复学习：每名玩家整局最多拥有一个被动技能。';
+  }
+  return null;
+}
+
 /** 剩余次数展示（界面用）。 */
 export function formatUsesLeft(player: PlayerState): string {
   return player.skillUsesLeft === null ? '∞' : `${player.skillUsesLeft} 次`;

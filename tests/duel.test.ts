@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Coord, formatCoord, getCurrentPicker, getCurrentPlayer } from '../src/engine/state';
+import { getCurrentPicker, getCurrentPlayer } from '../src/engine/state';
 import { pickStartPosition } from '../src/engine/turnEngine';
 import { buildObservation } from '../src/ai/observation';
 import {
@@ -16,10 +16,6 @@ import {
   pos,
   started,
 } from './helpers';
-
-function keySet(coords: Coord[]): string[] {
-  return coords.map(formatCoord).sort();
-}
 
 /** 按死斗选位顺序让每位参与者秘密选择给定站位。 */
 function pickDuelPositions(state: ReturnType<typeof started>, picks: Record<string, string>): void {
@@ -243,11 +239,14 @@ describe('死斗内的战斗与信息规则', () => {
     const inspectAttempt = attempt(state, { type: 'inspectLine', targetId: 'p2', lineType: 'row' });
     expect(inspectAttempt.ok).toBe(false);
     if (!inspectAttempt.ok) expect(inspectAttempt.error).toBe('死斗中不能进行「查行列」。');
+    const shoutAttempt = attempt(state, { type: 'shout' });
+    expect(shoutAttempt.ok).toBe(false);
+    if (!shoutAttempt.ok) expect(shoutAttempt.error).toBe('死斗中不能进行「呐喊」。');
     expect(state.publicLog.length).toBe(logCountBefore);
     expect(current(state)).toBe('p1');
 
-    // p1 走 2 步折返回 1a 空过一回合（公开出发位置 1a）。
-    must(state, { type: 'walkTwo', to: c('1a') });
+    // p1 走 2 步 1a → 对角 2b（2×2 中不能折返回出发格）；公开出发位置 1a。
+    must(state, { type: 'walkTwo', to: c('2b') });
     expect(lastPublic(state)).toBe('玩家1 执行了普通操作「走 2 步」，出发位置为 1a。');
     expect(current(state)).toBe('p2');
 
@@ -270,43 +269,49 @@ describe('死斗内的战斗与信息规则', () => {
     if (!outsideTarget.ok) expect(outsideTarget.error).toBe('死斗中不能进行「搜区」。');
     expect(current(state)).toBe('p2');
 
-    // p2 走 2 步折返回 1b；公开出发位置 1b，不公开落点（同为 1b）。
-    must(state, { type: 'walkTwo', to: c('1b') });
+    // p2 走 2 步 1b → 对角 2a；公开出发位置 1b 后观察者可知唯一落点 2a。
+    must(state, { type: 'walkTwo', to: c('2a') });
     expect(lastPublic(state)).toBe('玩家2 执行了普通操作「走 2 步」，出发位置为 1b。');
     expect(current(state)).toBe('p3');
-    // 观察者只能通过公开的出发位置推导：1b 走 2 步的可能落点为 1b 或对角 2a。
     const observerAfterP2 = buildObservation(state, 'p1');
-    expect(observerAfterP2.beliefs.p2.exact).toBe(false);
-    expect(keySet(observerAfterP2.beliefs.p2.candidates!)).toEqual(keySet([c('1b'), c('2a')]));
+    expect(observerAfterP2.beliefs.p2).toEqual({ candidates: [c('2a')], exact: true });
 
-    // p3 拥有隐秘但死斗中同样不能搜区/查行列；只能走 2 步折返回 2a。
+    // p3 拥有隐秘但死斗中同样不能搜区/查行列；只能走 2 步 2a → 对角 1b。
     const p3Search = attempt(state, { type: 'searchArea', targetId: 'p2' });
     expect(p3Search.ok).toBe(false);
     if (!p3Search.ok) expect(p3Search.error).toBe('死斗中不能进行「搜区」。');
     const p3Inspect = attempt(state, { type: 'inspectLine', targetId: 'p2', lineType: 'row' });
     expect(p3Inspect.ok).toBe(false);
     if (!p3Inspect.ok) expect(p3Inspect.error).toBe('死斗中不能进行「查行列」。');
-    must(state, { type: 'walkTwo', to: c('2a') });
+    must(state, { type: 'walkTwo', to: c('1b') });
     expect(lastPublic(state)).toBe('玩家3 执行了普通操作「走 2 步」，出发位置为 2a。');
     expect(current(state)).toBe('p1');
 
-    // p1 普通攻击相邻的 1b：击杀 p2；p2 永久淘汰，死斗继续，跳过 p2 轮到 p3。
-    must(state, { type: 'normalAttack', target: c('1b') });
+    // p1 普通攻击相邻的 2a：击杀 p2；p2 永久淘汰。击杀奖励：p1 秘密学习/放弃并额外行动一次，再轮到 p3。
+    must(state, { type: 'normalAttack', target: c('2a') });
     expect(p(state, 'p2').alive).toBe(false);
     expect(p(state, 'p1').alive).toBe(true);
     expect(p(state, 'p3').alive).toBe(true);
-    expect(lastPublic(state)).toBe('玩家1 攻击 1b：命中：玩家2 死亡。');
+    expect(lastPublic(state)).toBe('玩家1 攻击 2a：命中：玩家2 死亡。');
     expect(state.pendingFinisher).toBeNull();
-    expect(current(state)).toBe('p3');
+    expect(state.pendingKillReward).toEqual({ playerId: 'p1' });
+    expect(current(state)).toBe('p1');
     expect(state.phase).toBe('duel');
 
-    // p3 普通攻击 p1 所在的 1a（相邻）：击杀 p1，死斗只剩 p3，结束。
-    must(state, { type: 'normalAttack', target: c('1a') });
+    // 死斗中的击杀奖励：先秘密学习/放弃，再用合法死斗行动完成额外行动。
+    must(state, { type: 'skipLearnSkill' });
+    must(state, { type: 'le', to: c('1b') }); // p1 从 2b 走到 1b（与 p3 重叠）
+    expect(current(state)).toBe('p3');
+
+    // p3 普通攻击自己所在的 1b：击杀同格的 p1，死斗只剩 p3，结束。
+    must(state, { type: 'normalAttack', target: c('1b') });
     expect(p(state, 'p1').alive).toBe(false);
     expect(p(state, 'p3').alive).toBe(true);
     expect(state.phase).toBe('normal');
     expect(state.duel).toBeNull();
-    expect(current(state)).toBe('p3'); // 主行动顺序：发动者 p1 之后的下一位存活者
+    // p3 击杀 p1 触发奖励：死斗结束后由 p3 先秘密学习/放弃并额外行动一次。
+    expect(current(state)).toBe('p3');
+    expect(state.pendingKillReward).toEqual({ playerId: 'p3' });
     expect(p(state, 'p3').inDuel).toBe(false);
     expect(p(state, 'p3').duelPosition).toBeUndefined();
     expect(pos(state, 'p3')).toBe('3b'); // 存活者回到进入死斗前的原位置
@@ -321,7 +326,8 @@ describe('死斗内的战斗与信息规则', () => {
     expect(p(state, 'p4').inDuel).toBe(false);
     expect(allPublicText(state)).toContain('死斗结束：玩家3 是唯一存活者，回到进入死斗前的原位置。');
 
-    // 回到主棋盘后，技能与被动恢复：p3 搜区 p4 空过，轮到 p4 时不能搜区隐秘的 p3。
+    // 回到主棋盘后，技能与被动恢复：p3 领取/放弃奖励后立即额外行动一次（搜区 p4），然后轮到 p4。
+    must(state, { type: 'skipLearnSkill' });
     must(state, { type: 'searchArea', targetId: 'p4' });
     expect(current(state)).toBe('p4');
     const targetConcealed = attempt(state, { type: 'searchArea', targetId: 'p3' });
@@ -339,8 +345,8 @@ describe('死斗内的战斗与信息规则', () => {
     must(state, { type: 'domain' }, FIXED_RNG); // 死斗顺序 p1,p2,p3
     pickDuelPositions(state, { p1: '1a', p2: '1b', p3: '2b' });
 
-    // p1 走 2 步折返回 1a 空过（死斗中不能搜区/查行列）。
-    must(state, { type: 'walkTwo', to: c('1a') });
+    // p1 走 2 步 1a → 对角 2b 空过（2×2 中不能折返回出发格；死斗中不能搜区/查行列）。
+    must(state, { type: 'walkTwo', to: c('2b') });
     expect(current(state)).toBe('p2');
 
     // p2 拥有足力健，但死斗中被动失效：不能以「了」走 2 格。
@@ -433,7 +439,12 @@ describe('死斗内的战斗与信息规则', () => {
     expect(pos(state, 'p2')).toBe('3c');
     expect(p(state, 'p2').inDuel).toBe(false);
     expect(p(state, 'p1').alive).toBe(true);
-    // 主行动顺序中发动者 p3 之后的下一位存活者是场外的 p1。
+    // 击杀 p3 触发奖励：p2 回到主棋盘后先秘密学习/放弃并额外行动一次（不再重复扣死斗回合末的无敌计数）。
+    expect(current(state)).toBe('p2');
+    expect(state.pendingKillReward).toEqual({ playerId: 'p2' });
+    must(state, { type: 'skipLearnSkill' });
+    must(state, { type: 'le', to: c('3b') });
+    // 额外行动结束后，主行动顺序中下一位存活者是场外的 p1。
     expect(current(state)).toBe('p1');
   });
 

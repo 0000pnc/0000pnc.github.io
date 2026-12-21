@@ -8729,3 +8729,482 @@ body::after {
     animation: none !important;
   }
 }
+
+/* ==========================================================================
+   v2.0：呐喊 / 击杀奖励 / 战斗动态效果 / 修复页面重绘黑屏闪烁
+   ========================================================================== */
+
+/* 修复战斗时“闪一下黑屏”：此前每次 render 重建 .page 都会重播 fadeIn（opacity 0 → 1），
+   整页内容短暂透明、露出深色背景，表现为闪黑。页面重绘不再对整页做透明度动画。 */
+.page {
+  animation: none !important;
+}
+
+/* ---------- 击杀奖励：秘密学习技能面板 ---------- */
+.reward-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: calc(100vh - 118px);
+  overflow-y: auto;
+}
+.reward-panel .action-head {
+  margin-bottom: 2px;
+}
+.reward-skill-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+.reward-skill-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 8px;
+  border-radius: 12px;
+  border: 1px solid rgba(158, 216, 207, 0.16);
+  background: rgba(4, 16, 19, 0.38);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    transform 0.16s ease,
+    border-color 0.16s ease,
+    background 0.16s ease,
+    box-shadow 0.16s ease;
+}
+.reward-skill-btn:hover:not(:disabled),
+.reward-skill-btn:focus-visible {
+  transform: translateY(-1px);
+  border-color: rgba(242, 200, 121, 0.55);
+  background: rgba(242, 200, 121, 0.1);
+  box-shadow: 0 10px 22px -18px rgba(0, 0, 0, 0.9);
+  outline: none;
+}
+.reward-skill-btn.is-current {
+  border-color: rgba(95, 214, 196, 0.36);
+  background: rgba(95, 214, 196, 0.08);
+}
+.reward-skill-btn:disabled,
+.reward-skill-btn.is-disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+.reward-skill-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--skill-accent, var(--gold)) 34%, transparent);
+  background: color-mix(in srgb, var(--skill-accent, var(--gold)) 12%, rgba(4, 16, 19, 0.4));
+  color: var(--skill-accent, var(--gold));
+}
+.reward-skill-icon .icon {
+  width: 15px;
+  height: 15px;
+}
+.reward-skill-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  line-height: 1.25;
+}
+.reward-skill-text b {
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.reward-skill-text small {
+  color: var(--muted);
+  font-size: 10.5px;
+}
+.reward-panel .mini-note {
+  margin: 0;
+}
+
+/* ---------- 玩家列表：胜利点数 / 连续呐喊 / 未知技能 ---------- */
+.player-side-stats {
+  margin-left: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  flex: none;
+}
+.player-vp {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: rgba(242, 200, 121, 0.9);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.player-vp .icon {
+  width: 11px;
+  height: 11px;
+}
+.player-shout-streak {
+  color: var(--text-soft);
+  font-size: 10px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.player-skill--unknown {
+  color: #cdbcff;
+  font-style: italic;
+}
+.stat-cell--vp dd {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.vp-pip {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1px solid rgba(242, 200, 121, 0.45);
+  background: transparent;
+}
+.vp-pip.is-on {
+  background: var(--gold);
+  box-shadow: 0 0 8px rgba(242, 200, 121, 0.75);
+}
+.op-btn--shout .op-icon {
+  color: #ffdc8a;
+  background: rgba(242, 200, 121, 0.12);
+  border-color: rgba(242, 200, 121, 0.28);
+}
+
+/* ---------- 战斗动态效果层（行动后仅播放一次） ---------- */
+.board-grid {
+  position: relative;
+}
+.board-fx-layer {
+  --fx-color: #f2c879;
+  --fx-color-soft: rgba(242, 200, 121, 0.3);
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  pointer-events: none;
+  overflow: hidden;
+  border-radius: inherit;
+}
+.board-fx-layer[data-fx="flashlight"] { --fx-color: #ffd36b; --fx-color-soft: rgba(255, 211, 107, 0.28); }
+.board-fx-layer[data-fx="heavyStrike"] { --fx-color: #ffb36b; --fx-color-soft: rgba(255, 179, 107, 0.3); }
+.board-fx-layer[data-fx="goldenBlade"] { --fx-color: #ffc857; --fx-color-soft: rgba(255, 200, 87, 0.3); }
+.board-fx-layer[data-fx="bow"] { --fx-color: #8fe3a8; --fx-color-soft: rgba(143, 227, 168, 0.3); }
+.board-fx-layer[data-fx="curse"] { --fx-color: #cf9bff; --fx-color-soft: rgba(207, 155, 255, 0.3); }
+.board-fx-layer[data-fx="sprint"] { --fx-color: #62d8ff; --fx-color-soft: rgba(98, 216, 255, 0.28); }
+.board-fx-layer[data-fx="stun"] { --fx-color: #ffe07a; --fx-color-soft: rgba(255, 224, 122, 0.3); }
+.board-fx-layer[data-fx="spikes"] { --fx-color: #ff8f8f; --fx-color-soft: rgba(255, 143, 143, 0.3); }
+.board-fx-layer[data-fx="crush"] { --fx-color: #ffa36b; --fx-color-soft: rgba(255, 163, 107, 0.3); }
+.board-fx-layer[data-fx="invincible"] { --fx-color: #5fe0cf; --fx-color-soft: rgba(95, 224, 207, 0.28); }
+.board-fx-layer[data-fx="domain"] { --fx-color: #8ea6ff; --fx-color-soft: rgba(142, 166, 255, 0.3); }
+.board-fx-layer[data-fx="shout"] { --fx-color: #ffdfa6; --fx-color-soft: rgba(255, 223, 166, 0.3); }
+.board-fx-layer[data-fx="learnSkill"],
+.board-fx-layer[data-fx="skipLearnSkill"] { --fx-color: #a9f2e9; --fx-color-soft: rgba(169, 242, 233, 0.3); }
+
+.fx-cell-pulse {
+  position: absolute;
+  width: calc(100% / var(--board-size, 6));
+  height: calc(100% / var(--board-size, 6));
+  transform: translate(-50%, -50%);
+  border-radius: 12px;
+  border: 2px solid var(--fx-color);
+  background: radial-gradient(circle, var(--fx-color-soft), transparent 68%);
+  box-shadow: 0 0 18px -2px var(--fx-color);
+  opacity: 0;
+  animation: fxCellPulse 0.85s ease-out both;
+}
+@keyframes fxCellPulse {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.55); }
+  22% { opacity: 1; transform: translate(-50%, -50%) scale(1.04); }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(1.12); }
+}
+
+.fx-beam {
+  position: absolute;
+  opacity: 0;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--fx-color-soft) 12%,
+    var(--fx-color) 50%,
+    var(--fx-color-soft) 88%,
+    transparent
+  );
+  filter: blur(0.2px) drop-shadow(0 0 14px var(--fx-color));
+  mix-blend-mode: screen;
+  animation: fxBeam 0.95s ease-out both;
+}
+.fx-beam--row {
+  left: -4%;
+  right: -4%;
+  height: calc(100% / var(--board-size, 6));
+  transform: translateY(-50%);
+}
+.fx-beam--col {
+  top: -4%;
+  bottom: -4%;
+  width: calc(100% / var(--board-size, 6));
+  transform: translateX(-50%);
+  background: linear-gradient(
+    180deg,
+    transparent,
+    var(--fx-color-soft) 12%,
+    var(--fx-color) 50%,
+    var(--fx-color-soft) 88%,
+    transparent
+  );
+}
+@keyframes fxBeam {
+  0% { opacity: 0; filter: blur(3px); }
+  18% { opacity: 1; filter: blur(0); }
+  70% { opacity: 0.85; }
+  100% { opacity: 0; }
+}
+
+.fx-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.fx-strike {
+  fill: none;
+  stroke: var(--fx-color);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+  stroke-dasharray: 160;
+  stroke-dashoffset: 160;
+  filter: drop-shadow(0 0 5px var(--fx-color));
+  animation: fxDraw 0.32s ease-out both, fxLineFade 1.05s ease-out both;
+}
+.fx-strike--bow { stroke-width: 1.2; stroke-dasharray: 6 4; stroke-dashoffset: 0; animation: fxArrowFly 0.5s ease-out both, fxLineFade 1.05s ease-out both; }
+.fx-strike--curse { stroke-dasharray: 3 5; stroke-dashoffset: 0; animation: fxPulseLine 0.8s ease-out both; }
+.fx-trail {
+  fill: none;
+  stroke: var(--fx-color);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-dasharray: 5 6;
+  vector-effect: non-scaling-stroke;
+  filter: drop-shadow(0 0 6px var(--fx-color));
+  animation: fxDraw 0.38s ease-out both, fxLineFade 1.05s ease-out both;
+}
+.fx-trail--sprint { stroke-dasharray: 2 5; stroke-width: 2.8; }
+@keyframes fxDraw {
+  from { stroke-dashoffset: 160; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes fxLineFade {
+  0%, 55% { opacity: 1; }
+  100% { opacity: 0; }
+}
+@keyframes fxArrowFly {
+  0% { opacity: 0; stroke-dashoffset: 40; }
+  20% { opacity: 1; }
+  100% { opacity: 0.9; stroke-dashoffset: -40; }
+}
+@keyframes fxPulseLine {
+  0% { opacity: 0; }
+  25% { opacity: 1; }
+  55% { opacity: 0.5; }
+  80% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+.fx-shout {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+.fx-shout i {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 20px;
+  height: 20px;
+  margin: -10px 0 0 -10px;
+  border-radius: 50%;
+  border: 2px solid var(--fx-color);
+  box-shadow: 0 0 18px var(--fx-color);
+  opacity: 0;
+  animation: fxShockwave 1.05s ease-out both;
+}
+.fx-shout i:nth-child(2) { animation-delay: 0.12s; }
+.fx-shout i:nth-child(3) { animation-delay: 0.24s; }
+@keyframes fxShockwave {
+  0% { transform: scale(0.4); opacity: 0.95; }
+  100% { transform: scale(8.5); opacity: 0; }
+}
+.fx-shield {
+  position: absolute;
+  width: 13%;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 3px solid var(--fx-color);
+  box-shadow: 0 0 22px var(--fx-color), inset 0 0 16px var(--fx-color-soft);
+  opacity: 0;
+  animation: fxShield 1.15s ease-out both;
+}
+@keyframes fxShield {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.45); }
+  25% { opacity: 1; transform: translate(-50%, -50%) scale(1.05); }
+  70% { opacity: 0.85; }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(1.25); }
+}
+.fx-stun-ring {
+  position: absolute;
+  width: 15%;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 2px dashed var(--fx-color);
+  box-shadow: 0 0 22px var(--fx-color-soft);
+  opacity: 0;
+  animation: fxStunSpin 1.05s ease-out both;
+}
+@keyframes fxStunSpin {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.5) rotate(0deg); }
+  25% { opacity: 1; }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(1.7) rotate(190deg); }
+}
+.fx-domain-ripple {
+  position: absolute;
+  width: 12%;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border-radius: 16px;
+  border: 2px solid var(--fx-color);
+  box-shadow: 0 0 24px var(--fx-color-soft);
+  opacity: 0;
+  animation: fxDomainRipple 1.05s ease-out both;
+}
+@keyframes fxDomainRipple {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.5); }
+  25% { opacity: 1; }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(3.4); }
+}
+.fx-impact {
+  position: absolute;
+  width: 8%;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 3px solid var(--fx-color);
+  box-shadow: 0 0 30px var(--fx-color);
+  opacity: 0;
+  animation: fxImpact 0.75s ease-out both;
+}
+@keyframes fxImpact {
+  0% { opacity: 1; transform: translate(-50%, -50%) scale(0.4); }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(5.5); }
+}
+.fx-curse-mark {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  width: 42%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  border: 2px solid var(--fx-color);
+  background: rgba(20, 8, 34, 0.72);
+  color: #f0dcff;
+  font-family: var(--font-display);
+  font-size: clamp(12px, 2.2vw, 24px);
+  font-weight: 800;
+  text-shadow: 0 0 12px var(--fx-color);
+  box-shadow: 0 0 22px var(--fx-color-soft);
+  animation: fxCurseMark 1.05s ease-out both;
+}
+@keyframes fxCurseMark {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.5) rotate(-12deg); }
+  25% { opacity: 1; transform: translate(-50%, -50%) scale(1.06) rotate(0deg); }
+  75% { opacity: 0.9; }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(1.18); }
+}
+.fx-learn {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+.fx-learn i {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--fx-color);
+  box-shadow: 0 0 12px var(--fx-color);
+  opacity: 0;
+  animation: fxLearnSpark 1.05s ease-out both;
+}
+.fx-learn i:nth-child(2) { animation-delay: 0.12s; margin-left: 12px; }
+.fx-learn i:nth-child(3) { animation-delay: 0.24s; margin-left: -10px; }
+@keyframes fxLearnSpark {
+  0% { opacity: 0; transform: translate(0, 0) scale(0.5); }
+  25% { opacity: 1; }
+  100% { opacity: 0; transform: translate(6px, -34px) scale(1.2); }
+}
+.fx-floating-label {
+  position: absolute;
+  z-index: 9;
+  transform: translate(-50%, -110%);
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--fx-color) 55%, transparent);
+  background: rgba(4, 16, 19, 0.9);
+  color: var(--fx-color);
+  font-size: clamp(10px, 1.2vw, 13px);
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  box-shadow: 0 8px 20px -12px rgba(0, 0, 0, 0.9), 0 0 16px -6px var(--fx-color);
+  animation: fxFloatingLabel 1.2s ease-out both;
+  pointer-events: none;
+}
+@keyframes fxFloatingLabel {
+  0% { opacity: 0; transform: translate(-50%, -70%) scale(0.85); }
+  22% { opacity: 1; transform: translate(-50%, -120%) scale(1); }
+  75% { opacity: 1; }
+  100% { opacity: 0; transform: translate(-50%, -175%) scale(1); }
+}
+.fx-kill-flash {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(circle at 50% 50%, rgba(255, 140, 132, 0.22), transparent 68%);
+  box-shadow: inset 0 0 40px -8px rgba(255, 140, 132, 0.55);
+  opacity: 0;
+  animation: fxKillFlash 0.65s ease-out both;
+  pointer-events: none;
+}
+@keyframes fxKillFlash {
+  0% { opacity: 0; }
+  20% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .board-fx-layer {
+    display: none;
+  }
+  .reward-skill-btn {
+    transition: none;
+  }
+}

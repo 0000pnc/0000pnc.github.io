@@ -13,6 +13,7 @@ import {
   MAX_BOARD_SIZE,
   MIN_BOARD_SIZE,
   SEARCH_AREA_LIMIT,
+  VICTORY_POINTS_TO_WIN,
   PlayerState,
   ReplayPlayerSnapshot,
   ReplaySnapshot,
@@ -41,13 +42,14 @@ import {
   getNormalAttackTargets,
   getSpikeTargets,
 } from '../engine/attackRules';
-import { isConcealed, lineLabel } from '../engine/infoRules';
+import { lineLabel } from '../engine/infoRules';
 import { getActiveBoardMarks } from '../engine/turnEngine';
 import {
   SKILL_ORDER,
   SKILLS,
   formatUsesLeft,
   getSkillDef,
+  isPassiveSkill,
 } from '../engine/skillRules';
 import type { UiState } from './types';
 import { CHANGELOG, CURRENT_VERSION, RULES_VERSION } from './changelog';
@@ -349,15 +351,15 @@ function renderHeroVisual(): string {
 const AI_DIFFICULTY_META: Record<AiDifficulty, { label: string; desc: string }> = {
   easy: {
     label: '简单',
-    desc: '新手雾行者：出手较随性，偶尔会错过良机，适合第一次入雾的玩家。',
+    desc: '新手雾行者：出手较随性，偶尔会错过良机；也会在安全时尝试呐喊与领取击杀奖励。',
   },
   normal: {
     label: '普通',
-    desc: '雾中棋客：会按公开线索搜区、查行列，常规局面下能稳定判断攻防。',
+    desc: '雾中棋客：会按公开线索搜区、查行列，常规局面下能稳定判断攻防、领取击杀奖励并在安全时呐喊攒分。',
   },
   hard: {
     label: '困难',
-    desc: '雾中棋手：会评估对手威胁与击杀收益、规避危险落位，更精细地使用技能与信息。',
+    desc: '雾中棋手：会评估对手威胁与击杀收益、规避危险落位，并判断何时呐喊、秘密学习哪个技能最有利。',
   },
 };
 
@@ -457,7 +459,7 @@ export function renderSetupView(ui: UiState): string {
           <div class="hero-chips">
             <span class="hero-chip">${icon('grid')} ${boardSizeText} 雾中棋盘（可定制）</span>
             <span class="hero-chip">${icon('domain')} 2×2 死斗</span>
-            <span class="hero-chip">${icon('le')} 5 种普通操作</span>
+            <span class="hero-chip">${icon('le')} 6 种普通操作</span>
             <span class="hero-chip">${icon('sparkles')} 15 种可选技能</span>
             <span class="hero-chip">${icon('users')} AI 对手 · 信息对称</span>
           </div>
@@ -468,7 +470,7 @@ export function renderSetupView(ui: UiState): string {
             </div>
             <div class="hero-point">
               <span class="hero-point-icon">${icon('normalAttack')}</span>
-              <div><b>一回合，一次行动</b><p>普通操作或技能二选一。攻击自己所在空格，连自己也会出局。</p></div>
+              <div><b>一回合，一次行动；击杀可学技再动</b><p>普通操作或技能二选一；击杀玩家后秘密学习一个技能并再行动一次；连续「呐喊」攒满 3 点胜利点数也能直接获胜。</p></div>
             </div>
           </div>
           ${renderHeroVisual()}
@@ -608,7 +610,7 @@ export function renderHandoffView(game: GameState, ui: UiState): string {
   } else if (isDuelTurn && game.duel) {
     eyebrow = '隐私交接 · 死斗回合';
     orderPosition = game.duel.order.indexOf(player.id) + 1;
-    desc = `死斗第 ${game.turnNumber} 回合，轮到你行动。点击按钮后才会显示你的死斗站位与行动面板；死斗中只能使用「了」「走 2 步」或普通攻击（不能进行搜区和查行列）。`;
+    desc = `死斗第 ${game.turnNumber} 回合，轮到你行动。点击按钮后才会显示你的死斗站位与行动面板；死斗中只能使用「了」「走 2 步」或普通攻击（不能进行搜区、查行列或呐喊）。`;
     buttonText = '开始死斗回合';
     meta = `死斗 · 第 ${game.turnNumber} 回合 · 行动顺序第 ${orderPosition} 位 / 共 ${game.duel.order.length} 人`;
   }
@@ -686,7 +688,7 @@ export function renderAiView(game: GameState, ui: UiState): string {
     eyebrow = 'AI · 死斗回合';
     title = 'AI 正在思考死斗行动…';
     desc =
-      '死斗中只能使用「了」「走 2 步」或普通攻击（不能进行搜区和查行列）；AI 只根据公开日志、自己的死斗位置与对对手位置的公开认知决策，不读取隐藏站位。';
+      '死斗中只能使用「了」「走 2 步」或普通攻击（不能进行搜区、查行列或呐喊）；AI 只根据公开日志、自己的死斗位置与对对手位置的公开认知决策，不读取隐藏站位。';
     meta = `死斗 · 第 ${game.turnNumber} 回合 · 行动顺序 ${game.duel.currentIndex + 1}/${game.duel.order.length}`;
   } else {
     eyebrow = 'AI · 回合行动';
@@ -770,7 +772,7 @@ export function renderPickView(game: GameState, ui: UiState): string {
       <ul class="rule-list">
         <li>${icon('lock')} <span>死斗站位不会公开，也不会在公开日志中写入坐标。</span></li>
         <li>${icon('users')} <span>可与其他死斗参与者选择同一格。2×2 四格对应：1a 左上、1b 右上、2a 左下、2b 右下。</span></li>
-        <li>${icon('shield')} <span>死斗中只能使用「了」「走 2 步」或普通攻击，不能进行搜区和查行列；所有技能（含被动与触发）不可用；死亡永久。</span></li>
+        <li>${icon('shield')} <span>死斗中只能使用「了」「走 2 步」或普通攻击，不能进行搜区、查行列或呐喊；所有技能（含被动与触发）不可用；死亡永久。</span></li>
         <li>${icon('eye')} <span>选位结束后由 ${escapeHtml(firstMover)}（领域发动者）先行动；唯一存活者回到进入死斗前的原位置。</span></li>
       </ul>
     `
@@ -798,7 +800,7 @@ export function renderPickView(game: GameState, ui: UiState): string {
             <span class="privacy-pill">${icon('lock')} 位置不公开</span>
           </div>
           <div class="panel board-panel">
-            ${renderPickBoard(selected, { name: player.name, seatIndex: seat }, boardSize, publicMarks)}
+            ${renderPickBoard(selected, { name: player.name, seatIndex: seat }, boardSize, publicMarks, ui.battleFx)}
             ${boardMarksLegendHtml(publicMarks)}
             <div class="board-caption">
               ${icon(isDuelPick ? 'domain' : 'grid')}
@@ -874,7 +876,7 @@ function personalNote(actor: PlayerState, inDuel: boolean): string {
     if (actor.consecutiveLeCount >= 2) {
       return '连续「了」已达上限（2 次），本回合只能选择「走 2 步」或普通攻击；死斗中没有被动技能可以绕过限制。';
     }
-    return '死斗中只能使用「了」「走 2 步」或普通攻击（不能进行搜区和查行列）；所有技能（含被动与触发技能）失效；死亡永久，最后一人回到进入死斗前的原位置。';
+    return '死斗中只能使用「了」「走 2 步」或普通攻击（不能进行搜区、查行列或呐喊）；所有技能（含被动与触发技能）失效；击杀奖励会先秘密学习技能，再继续行动。';
   }
   if (actor.consecutiveLeCount >= 2) {
     return actor.skillId === 'footStrength'
@@ -926,15 +928,23 @@ function renderSideColumn(
       const isSelf = player.id === actor.id;
       const isCurrent = player.alive && player.id === actor.id;
       const statusText = player.alive ? (isCurrent ? '行动中' : '存活') : '淘汰';
+      const knownSkill = isSelf ? player.skillId : player.publicSkillId;
+      const skillHtml = knownSkill
+        ? `${icon(SKILL_ICONS[knownSkill])} ${SKILLS[knownSkill].name}`
+        : `${icon('sparkles')} 新技能未知`;
       return `
         <li class="${cx('player-row', !player.alive && 'is-dead', isSelf && 'is-self')}">
           <span class="order-index">${orderIndex + 1}</span>
           ${tokenMarkup(player.name, seat, { size: 'sm', self: isSelf, title: player.name })}
           <span class="player-main">
             <span class="player-name">${escapeHtml(player.name)}${isSelf ? '<em>你</em>' : ''}${player.isAi ? '<em class="player-ai-tag">AI</em>' : ''}</span>
-            <span class="player-skill">${icon(SKILL_ICONS[player.skillId])} ${SKILLS[player.skillId].name}</span>
+            <span class="player-skill${knownSkill ? '' : ' player-skill--unknown'}">${skillHtml}</span>
           </span>
-          <span class="player-status ${player.alive ? 'is-alive' : 'is-out'}">${statusText}</span>
+          <span class="player-side-stats">
+            <span class="player-vp" title="胜利点数（3 点直接获胜）">${icon('crown')} ${player.victoryPoints}/${VICTORY_POINTS_TO_WIN}</span>
+            ${player.shoutStreak >= 2 ? `<span class="player-shout-streak" title="连续呐喊次数">呐喊×${player.shoutStreak}</span>` : ''}
+            <span class="player-status ${player.alive ? 'is-alive' : 'is-out'}">${statusText}</span>
+          </span>
         </li>
       `;
     })
@@ -984,6 +994,17 @@ function renderSideColumn(
             <dd class="${invincibleActive ? 'stat-good' : ''}">
               ${invincibleActive ? `${icon('shield')} 剩余 ${actor.invincibleTurns} 个自己的回合` : '未开启'}
             </dd>
+          </div>
+          <div class="stat-cell stat-cell--vp">
+            <dt>胜利点数</dt>
+            <dd class="${actor.victoryPoints > 0 ? 'stat-good' : ''}">
+              ${[0, 1, 2].map((index) => `<i class="vp-pip${index < actor.victoryPoints ? ' is-on' : ''}"></i>`).join('')}
+              <span>${actor.victoryPoints} / ${VICTORY_POINTS_TO_WIN}</span>
+            </dd>
+          </div>
+          <div class="stat-cell">
+            <dt>连续「呐喊」</dt>
+            <dd>${actor.shoutStreak > 0 ? `${actor.shoutStreak} 次（下一次${actor.shoutStreak >= 1 ? ' +1 点' : '不得分'}）` : '未开始'}</dd>
           </div>
         </dl>
 
@@ -1046,6 +1067,14 @@ function buildTurnVisual(game: GameState, actor: PlayerState, ui: UiState): Turn
     };
   }
 
+  const awaitingKillReward = game.pendingKillReward?.playerId === actor.id;
+  if (awaitingKillReward) {
+    return {
+      highlights,
+      caption: '击杀奖励：先在行动面板秘密学习一个新技能（或放弃），随后立刻再行动一次；具体选择不会写入公开日志。',
+    };
+  }
+
   const selection = ui.selection;
   if (!selection) return { highlights, caption };
 
@@ -1066,8 +1095,14 @@ function buildTurnVisual(game: GameState, actor: PlayerState, ui: UiState): Turn
     case 'walkTwo': {
       add(getMoveDestinations(actor, 'walkTwo'), 'move', selectedKey);
       caption = inDuel
-        ? '「走 2 步」：在 2×2 内选择恰好 2 步可达的落点（可拐弯或折返）；公开出发位置，不公开落点。'
-        : '「走 2 步」：选择恰好 2 步可达的落点（可拐弯）；执行后公开出发位置，不公开落点。';
+        ? '「走 2 步」：在 2×2 内选择恰好 2 步可达且不回到出发格的落点（只能到对角格）；公开出发位置，不公开落点。'
+        : '「走 2 步」：选择恰好 2 步可达且不回到出发格的落点（可拐弯，不能原地折返）；执行后公开出发位置，不公开落点。';
+      break;
+    }
+    case 'shout': {
+      const pos = activePosition(actor);
+      if (pos) add([pos], 'info', null, false);
+      caption = `呐喊：公开广播自己所在格 ${pos ? formatCoord(pos) : '—'}。连续使用从第 2 次起每次获得 1 个胜利点数，达到 ${VICTORY_POINTS_TO_WIN} 点直接获胜；中间使用其他行动会打断连续计数。`;
       break;
     }
     case 'normalAttack': {
@@ -1168,7 +1203,7 @@ function buildTurnVisual(game: GameState, actor: PlayerState, ui: UiState): Turn
 // ---------------------------------------------------------------------------
 
 const NORMAL_OPS: Array<{
-  op: 'le' | 'walkTwo' | 'searchArea' | 'inspectLine' | 'normalAttack';
+  op: 'le' | 'walkTwo' | 'searchArea' | 'inspectLine' | 'normalAttack' | 'shout';
   index: number;
   name: string;
   glyph: IconName;
@@ -1178,6 +1213,7 @@ const NORMAL_OPS: Array<{
   { op: 'searchArea', index: 3, name: '搜区', glyph: 'searchArea' },
   { op: 'normalAttack', index: 4, name: '普通攻击', glyph: 'normalAttack' },
   { op: 'inspectLine', index: 5, name: '查行列', glyph: 'inspectLine' },
+  { op: 'shout', index: 6, name: '呐喊', glyph: 'shout' },
 ];
 
 function normalOpDescription(
@@ -1193,7 +1229,11 @@ function normalOpDescription(
         ? '走 1 格，或触发足力健走 2 格'
         : '上下左右走 1 格 · 不公开位置';
     case 'walkTwo':
-      return '恰好 2 步，可拐弯 · 公开出发位置';
+      return '恰好 2 步，可拐弯 · 不可回到出发格 · 公开出发位置';
+    case 'shout': {
+      const nextGain = actor.shoutStreak >= 1 ? `本次 +1 点（${actor.victoryPoints}→${Math.min(VICTORY_POINTS_TO_WIN, actor.victoryPoints + 1)}）` : '连续第 2 次起得分';
+      return `公开自己的位置 · ${nextGain} · 3 点直接获胜`;
+    }
     case 'searchArea':
       return actor.searchUsesLeft > 0
         ? `公开目标所在分区 · 本局剩余 ${actor.searchUsesLeft}/${SEARCH_AREA_LIMIT} 次`
@@ -1210,8 +1250,10 @@ function isSelectionType(selection: UiState['selection'], type: string): boolean
 }
 
 function renderNormalOpButtons(actor: PlayerState, ui: UiState, inDuel: boolean): string {
-  // 规则更新：死斗中不能进行搜区（普通操作 3）与查行列（普通操作 5），面板只列出可用的 1 / 2 / 4。
-  return NORMAL_OPS.filter(({ op }) => !inDuel || (op !== 'searchArea' && op !== 'inspectLine'))
+  // 规则更新：死斗中不能进行搜区（普通操作 3）、查行列（普通操作 5）与呐喊（普通操作 6），面板只列出可用的 1 / 2 / 4。
+  return NORMAL_OPS.filter(
+    ({ op }) => !inDuel || (op !== 'searchArea' && op !== 'inspectLine' && op !== 'shout'),
+  )
     .map(({ op, index, name, glyph }) => {
       const disabled =
         (op === 'le' && actor.consecutiveLeCount >= 2) ||
@@ -1248,7 +1290,7 @@ function renderLockedSkillCard(): string {
           <b>技能已封锁</b>
           <span class="passive-status">死斗规则</span>
         </div>
-        <p>死斗中所有技能不可用（包括被动与触发技能），也不能进行搜区和查行列；只能使用「了」「走 2 步」或普通攻击。已生效的无敌仍可挡伤害。</p>
+        <p>死斗中所有技能不可用（包括被动与触发技能），也不能进行搜区、查行列或呐喊；只能使用「了」「走 2 步」或普通攻击。已生效的无敌仍可挡伤害。</p>
       </div>
     </div>
   `;
@@ -1336,8 +1378,15 @@ function renderTargetChips(game: GameState, actor: PlayerState, ui: UiState): st
       ${candidates
         .map((player) => {
           const seat = getPlayerIndex(game, player.id);
-          const blocked = isConcealed(player);
+          // 只根据公开已知技能显示/禁用目标：秘密学习的新技能对其他人不可见。
+          const knownSkill = player.publicSkillId;
+          const blocked = !actor.inDuel && knownSkill === 'stealth';
           const selected = ui.supportTargetId === player.id;
+          const skillText = knownSkill
+            ? blocked
+              ? '隐秘 · 不可指定'
+              : SKILLS[knownSkill].name
+            : '新技能未知 · 可尝试指定';
           return `
             <button
               type="button"
@@ -1351,7 +1400,7 @@ function renderTargetChips(game: GameState, actor: PlayerState, ui: UiState): st
               ${tokenMarkup(player.name, seat, { size: 'sm', title: player.name })}
               <span class="target-chip-text">
                 <b>${escapeHtml(player.name)}</b>
-                <small>${blocked ? '隐秘 · 不可指定' : SKILLS[player.skillId].name}</small>
+                <small>${skillText}</small>
               </span>
               ${selected ? `<span class="target-check">${icon('check')}</span>` : ''}
             </button>
@@ -1476,14 +1525,38 @@ function renderSelectionDetail(
       title = '走 2 步';
       glyph = 'walkTwo';
       desc = actor.inDuel
-        ? '在 2×2 死斗地图中沿上下左右恰好走 2 步（可拐弯或折返）；可穿过或与其他参与者重叠。执行后公开出发位置，不公开落点。死斗中回马枪失效。'
-        : `沿上下左右恰好走 2 步，可以拐弯；可穿过或与其他玩家重叠。执行后公开你的出发位置，不公开落点。${
+        ? '在 2×2 死斗地图中沿上下左右恰好走 2 步（可拐弯），但终点不能回到出发格（因此只能走到对角格）；可穿过或与其他参与者重叠。执行后公开出发位置，不公开落点。死斗中回马枪失效。'
+        : `沿上下左右恰好走 2 步，可以拐弯，但终点不能是出发格（不能原地折返）；可穿过或与其他玩家重叠。执行后公开你的出发位置，不公开落点。${
             actor.skillId === 'returnSpear'
               ? ' 被动「回马枪」将同时攻击出发点上的其他玩家（不会伤害自己）。'
               : ''
           }`;
       confirmLabel = `确认走 2 步${boardKey ? `至 ${boardKey}` : ''}`;
       confirmEnabled = ui.boardTarget !== null;
+      break;
+    }
+    case 'shout': {
+      title = '呐喊';
+      glyph = 'shout';
+      const nextStreak = actor.shoutStreak + 1;
+      const gains = nextStreak >= 2;
+      const afterPoints = Math.min(
+        VICTORY_POINTS_TO_WIN,
+        actor.victoryPoints + (gains ? 1 : 0),
+      );
+      desc = `公开广播你的真实坐标。连续使用「呐喊」（中间不能穿插其他行动）时，从第 2 次起每次获得 1 个胜利点数；胜利点数达到 ${VICTORY_POINTS_TO_WIN} 点立即直接获胜。使用其他行动会清零连续呐喊次数。死斗中不可用。`;
+      body = `
+        <div class="callout ${gains ? 'callout-info' : ''}">
+          ${icon('shout')}
+          <span>本次为连续第 <b>${nextStreak}</b> 次呐喊：${
+            gains
+              ? `将获得 1 个胜利点数（${actor.victoryPoints} → <b>${afterPoints}</b> / ${VICTORY_POINTS_TO_WIN}）${afterPoints >= VICTORY_POINTS_TO_WIN ? '，<b>立即获胜</b>' : ''}。`
+              : '暂不得分；连续第 2 次起每次得分。'
+          }</span>
+        </div>
+      `;
+      confirmLabel = `确认呐喊并公开位置（${actor.shoutStreak + 1 >= 2 ? '得分' : '开始连续'}）`;
+      confirmEnabled = true;
       break;
     }
     case 'normalAttack': {
@@ -1638,7 +1711,7 @@ function renderSelectionDetail(
         target.alive &&
         target.id !== actor.id &&
         target.inDuel === actor.inDuel &&
-        !isConcealed(target);
+        (actor.inDuel || target.publicSkillId !== 'stealth');
       body = `
         <div class="callout callout-info">${icon('searchArea')}<span>本局搜区次数：剩余 <b>${actor.searchUsesLeft}</b> / ${SEARCH_AREA_LIMIT} 次（每成功搜区一次扣 1 次；非法目标不扣次数）。</span></div>
         <div class="field-block"><span class="field-label">选择目标玩家</span>${renderTargetChips(game, actor, ui)}</div>
@@ -1662,7 +1735,7 @@ function renderSelectionDetail(
         target.alive &&
         target.id !== actor.id &&
         target.inDuel === actor.inDuel &&
-        !isConcealed(target);
+        (actor.inDuel || target.publicSkillId !== 'stealth');
       const lineWord = ui.lineType === 'row' ? '所在行' : '所在列';
       const ownPos = activePosition(actor);
       const selfRevealHint =
@@ -1771,6 +1844,75 @@ function renderSelectionDetail(
   `;
 }
 
+function renderKillRewardActionColumn(
+  game: GameState,
+  actor: PlayerState,
+  seatIndex: number,
+): string {
+  const currentSkill = SKILLS[actor.skillId];
+  const options = SKILL_ORDER.map((skillId) => {
+    const skill = SKILLS[skillId];
+    const passiveBlocked = isPassiveSkill(skillId) && actor.passiveLearned;
+    const twoPlayerBlocked = skill.requiresTwoPlayers === true && game.players.length !== 2;
+    const disabled = passiveBlocked || twoPlayerBlocked;
+    const reason = passiveBlocked
+      ? '已拥有/学习过被动技能，不能重复学习'
+      : twoPlayerBlocked
+        ? '仅双人模式可用'
+        : skill.description;
+    return `
+      <button
+        type="button"
+        class="${cx('reward-skill-btn', skillId === actor.skillId && 'is-current', disabled && 'is-disabled')}"
+        data-action="learn-skill"
+        data-skill="${skillId}"
+        data-focus-key="learn-${skillId}"
+        title="${escapeHtml(reason)}"
+        aria-label="秘密学习「${escapeHtml(skill.name)}」${disabled ? `（${escapeHtml(reason)}）` : ''}"
+        ${disabled ? 'disabled' : ''}
+      >
+        <span class="reward-skill-icon" data-skill="${skillId}">${icon(SKILL_ICONS[skillId])}</span>
+        <span class="reward-skill-text">
+          <b>${skill.name}</b>
+          <small>${passiveBlocked ? '不可重复学' : twoPlayerBlocked ? '仅双人' : skill.kind === 'active' ? '主动' : skill.kind === 'passive' ? '被动' : '触发'}</small>
+        </span>
+      </button>
+    `;
+  }).join('');
+
+  return `
+    <aside class="action-column" style="${colorVars(seatIndex)}">
+      <div class="panel action-panel reward-panel">
+        <div class="panel-head action-head">
+          <div>
+            <span class="eyebrow">击杀奖励 · 秘密选择</span>
+            <h2>学习一个新技能</h2>
+          </div>
+          <span class="panel-kicker">其他人不可见</span>
+        </div>
+        <p class="selection-desc">
+          你击杀了玩家！立刻秘密学习一个新技能（替换当前技能并重置使用次数），随后<b>再行动一次</b>。
+          其他玩家只知道你学习了新技能，<b>不知道具体是什么</b>；被动技能每名玩家整局最多拥有/学习一个。
+        </p>
+        <div class="callout callout-info">
+          ${icon('sparkles')}
+          <span>当前技能：<b>${currentSkill.name}</b>${
+            actor.skillUsesLeft === null ? '（无限制）' : `（剩余 ${actor.skillUsesLeft} 次）`
+          }${actor.passiveLearned ? '；你已拥有/学习过被动技能，本次只能选择主动或触发技能。' : '。'}</span>
+        </div>
+        <div class="reward-skill-grid" role="group" aria-label="选择要秘密学习的技能">${options}</div>
+        <button
+          type="button"
+          class="btn btn-secondary btn-block"
+          data-action="skip-learn-skill"
+          data-focus-key="skip-learn-skill"
+        >${icon('arrowRight')}<span>不学习新技能，保留「${currentSkill.name}」并继续行动</span></button>
+        <p class="mini-note">${icon('lock')} 公开日志只会记录「秘密学习了新技能」，不会出现技能名；该选择仅你与结算后的裁判回放可见。</p>
+      </div>
+    </aside>
+  `;
+}
+
 function renderFinisherActionColumn(
   ui: UiState,
   actor: PlayerState,
@@ -1831,6 +1973,9 @@ function renderActionColumn(
   seatIndex: number,
   inDuel: boolean,
 ): string {
+  if (game.pendingKillReward?.playerId === actor.id) {
+    return renderKillRewardActionColumn(game, actor, seatIndex);
+  }
   if (game.pendingFinisher?.playerId === actor.id) {
     return renderFinisherActionColumn(ui, actor, seatIndex);
   }
@@ -1858,8 +2003,8 @@ function renderActionColumn(
       ? '技能操作'
       : '被动 / 触发，不单独占用行动';
   const placeholderText = inDuel
-    ? '死斗中只能使用「了」「走 2 步」或普通攻击（搜区和查行列不可用）：从上方选择一项普通操作，再在棋盘或本面板中指定目标。'
-    : '从上方选择一项普通操作或技能，再在棋盘或本面板中指定目标。';
+    ? '死斗中只能使用「了」「走 2 步」或普通攻击（搜区、查行列与呐喊不可用）：从上方选择一项普通操作，再在棋盘或本面板中指定目标。'
+    : '从上方选择一项普通操作或技能，再在棋盘或本面板中指定目标。击杀玩家后可秘密学习新技能并再行动一次。';
 
   return `
     <aside class="action-column" style="${colorVars(seatIndex)}">
@@ -1934,7 +2079,7 @@ export function renderTurnView(game: GameState, ui: UiState): string {
             <span class="privacy-pill">${icon('lock')} 只显示你的位置</span>
           </div>
           <div class="panel board-panel${inDuel ? ' board-panel--duel' : ''}">
-            ${renderTurnBoard(actorState, seat, visual.highlights, visual.previewKeys, boardSize, publicMarks)}
+            ${renderTurnBoard(actorState, seat, visual.highlights, visual.previewKeys, boardSize, publicMarks, ui.battleFx)}
             ${boardMarksLegendHtml(publicMarks)}
             <div class="board-caption">
               ${icon(inDuel ? 'domain' : 'info')}
@@ -1967,12 +2112,13 @@ export function renderRevealView(game: GameState): string {
   const winner = game.result === 'winner' ? getPlayer(game, game.winnerIds[0] ?? '') : undefined;
   const seat = winner ? getPlayerIndex(game, winner.id) : 0;
   const isDraw = game.result === 'draw' || !winner;
+  const winByPoints = !isDraw && game.winReason === 'victoryPoints';
   const aliveCount = game.players.filter((player) => player.alive).length;
 
   const titleHtml = isDraw
     ? `<h1 class="result-title result-title--draw"><span class="result-icon">${icon('users')}</span><span>平局</span></h1>`
     : `<h1 class="result-title" style="${colorVars(seat)}">
-         <span class="result-icon result-icon--winner" style="${colorVars(seat)}">${icon('crown')}</span>
+         <span class="result-icon result-icon--winner" style="${colorVars(seat)}">${icon(winByPoints ? 'shout' : 'crown')}</span>
          <span class="result-winner">${tokenMarkup(winner.name, seat, { size: 'xl', title: winner.name })}<span>${escapeHtml(winner.name)}</span></span>
          <span class="result-win-word">获胜</span>
        </h1>`;
@@ -1991,7 +2137,7 @@ export function renderRevealView(game: GameState): string {
           })}
           <span class="reveal-player-main">
             <b>${escapeHtml(player.name)}</b>
-            <small>${SKILLS[player.skillId].name} · ${status}</small>
+            <small>${SKILLS[player.skillId].name} · ${status} · 胜利点数 ${player.victoryPoints}/${VICTORY_POINTS_TO_WIN}</small>
           </span>
           <span class="coord-badge">${positionText}</span>
         </li>
@@ -2007,7 +2153,13 @@ export function renderRevealView(game: GameState): string {
         <span class="eyebrow" id="reveal-heading">${icon('eye')} 对局结束 · 雾散</span>
         ${titleHtml}
         <p class="result-sub">
-          ${isDraw ? '本次结算后无存活者，本局判为平局。' : '雾已散去，最后一名存活者已经诞生。'}
+          ${
+            isDraw
+              ? '本次结算后无存活者，本局判为平局。'
+              : winByPoints
+                ? `${escapeHtml(winner?.name ?? '赢家')} 通过连续「呐喊」获得 ${VICTORY_POINTS_TO_WIN} 个胜利点数，直接获胜！`
+                : '雾已散去，最后一名存活者已经诞生。'
+          }
           以下是全部玩家（包括已淘汰者）最后所在的位置，确认后进入结算页。
         </p>
         <div class="result-meta">
@@ -2056,11 +2208,12 @@ export function renderResultView(game: GameState): string {
   const seat = winner ? getPlayerIndex(game, winner.id) : 0;
   const aliveCount = game.players.filter((player) => player.alive).length;
   const isDraw = game.result === 'draw' || !winner;
+  const winByPoints = !isDraw && game.winReason === 'victoryPoints';
 
   const titleHtml = isDraw
     ? `<h1 class="result-title result-title--draw"><span class="result-icon">${icon('users')}</span><span>平局</span></h1>`
     : `<h1 class="result-title" style="${colorVars(seat)}">
-         <span class="result-icon result-icon--winner" style="${colorVars(seat)}">${icon('crown')}</span>
+         <span class="result-icon result-icon--winner" style="${colorVars(seat)}">${icon(winByPoints ? 'shout' : 'crown')}</span>
          <span class="result-winner">${tokenMarkup(winner.name, seat, { size: 'xl', title: winner.name })}<span>${escapeHtml(winner.name)}</span></span>
          <span class="result-win-word">获胜</span>
        </h1>`;
@@ -2071,7 +2224,13 @@ export function renderResultView(game: GameState): string {
         <span class="eyebrow" id="result-heading">对局结束</span>
         ${titleHtml}
         <p class="result-sub">
-          ${isDraw ? '本次结算后无存活者，本局判为平局。' : '最后的存活者已经诞生，其他玩家均已淘汰。'}
+          ${
+            isDraw
+              ? '本次结算后无存活者，本局判为平局。'
+              : winByPoints
+                ? `${escapeHtml(winner?.name ?? '赢家')} 通过连续「呐喊」获得 ${VICTORY_POINTS_TO_WIN} 个胜利点数，直接获胜！`
+                : '最后的存活者已经诞生，其他玩家均已淘汰。'
+          }
         </p>
         <div class="result-meta">
           <span class="meta-chip">${icon('grid')} ${game.boardSize}×${game.boardSize} 棋盘</span>
@@ -2132,6 +2291,10 @@ function renderRefereeTable(game: GameState): string {
       if (player.extraTurns > 0) notes.push(`额外行动回合 ${player.extraTurns}`);
       if (player.stunSkipTurns > 0) notes.push(`待跳过回合 ${player.stunSkipTurns}`);
       if (game.pendingFinisher?.playerId === player.id) notes.push('等待补刀结算');
+      if (game.pendingKillReward?.playerId === player.id) notes.push('击杀奖励待领取（秘密学习技能）');
+      if (player.victoryPoints > 0) notes.push(`胜利点数 ${player.victoryPoints}/${VICTORY_POINTS_TO_WIN}`);
+      if (player.shoutStreak > 0) notes.push(`连续呐喊 ${player.shoutStreak}`);
+      const publicSkill = player.publicSkillId ? SKILLS[player.publicSkillId].name : '未知（秘密学习）';
       const noteText = notes.length ? notes.join('；') : '—';
       return `
         <tr class="${cx(!player.alive && 'is-dead')}">
@@ -2144,7 +2307,7 @@ function renderRefereeTable(game: GameState): string {
           <td>${player.alive ? `<span class="ref-status ref-status--alive">存活</span>` : `<span class="ref-status ref-status--dead">淘汰</span>`}</td>
           <td><span class="hp-badge${player.hp <= 0 ? ' is-zero' : ''}">${player.hp}</span></td>
           <td class="mono nowrap">${position}</td>
-          <td class="nowrap">${icon(SKILL_ICONS[player.skillId])} ${SKILLS[player.skillId].name} <small class="muted">(${uses})</small></td>
+          <td class="nowrap">${icon(SKILL_ICONS[player.skillId])} ${SKILLS[player.skillId].name} <small class="muted">(${uses}) · 公开：${escapeHtml(publicSkill)}</small></td>
           <td class="num">${player.consecutiveLeCount}</td>
           <td class="num">${player.invincibleTurns}</td>
           <td><small>${escapeHtml(noteText)}</small></td>
@@ -2209,13 +2372,18 @@ function renderRefereeLogs(game: GameState): string {
 
 const RULES_OPS: Array<{ index: string; name: string; text: string }> = [
   { index: '1', name: '了', text: '上下左右走 1 格，不公开位置；最多连续使用 2 个自己的回合。' },
-  { index: '2', name: '走 2 步', text: '恰好 2 步、可拐弯；公开出发位置，不公开落点。' },
+  { index: '2', name: '走 2 步', text: '恰好 2 步、可拐弯，但终点不能回到出发格；公开出发位置，不公开落点。' },
   { index: '3', name: '搜区', text: '让一名其他存活玩家公开所在 3×3 分区；每位玩家一局最多进行 5 次搜区；隐秘玩家不可指定，死斗中不可用。' },
   { index: '4', name: '普通攻击', text: '攻击自己所在格或上下左右相邻格；公开目标与结果，攻击自己所在空格会自杀。' },
   {
     index: '5',
     name: '查行列',
     text: '询问目标所在行或列；问行时你公开自己所在列，问列时你同时公开自己所在行；隐秘玩家不可指定，死斗中不可用。',
+  },
+  {
+    index: '6',
+    name: '呐喊',
+    text: `公开广播自己的真实坐标；连续使用（中间不能穿插其他行动）从第 2 次起每次获得 1 个胜利点数，达到 ${VICTORY_POINTS_TO_WIN} 点立即直接获胜；死斗中不可用。`,
   },
 ];
 
@@ -2279,7 +2447,7 @@ export function renderRulesModal(skillId?: SkillId | null): string {
           <div class="rules-head-main">
             <span class="eyebrow">${icon('sparkles')} 雾中手札 · 规则速览</span>
             <h2 id="rules-title">《雾里棋》怎么玩</h2>
-            <p class="rules-lead">在 N×N（默认 6×6，可在主界面定制，仅支持 4~10 的偶数）的雾中棋盘上，只有你知道自己在哪里。试探、推断、出手——活到最后的人获胜。</p>
+            <p class="rules-lead">在 N×N（默认 6×6，可在主界面定制，仅支持 4~10 的偶数）的雾中棋盘上，只有你知道自己在哪里。试探、推断、出手——活到最后，或连续呐喊攒满 3 个胜利点数的人获胜。</p>
           </div>
           <button
             type="button"
@@ -2307,8 +2475,8 @@ export function renderRulesModal(skillId?: SkillId | null): string {
             <div class="rules-flow-arrow" aria-hidden="true">${icon('chevronRight')}</div>
             <div class="rules-flow-step">
               <span aria-hidden="true">叁</span>
-              <b>活到最后</b>
-              <p>其他玩家全部出局即获胜；无人生还则平局。</p>
+              <b>活到最后或 3 点胜利</b>
+              <p>淘汰所有对手，或连续「呐喊」累计 3 个胜利点数即直接获胜；无人生还则平局。</p>
             </div>
           </div>
 
@@ -2323,6 +2491,7 @@ export function renderRulesModal(skillId?: SkillId | null): string {
               <li><b>攻击与阵亡提示</b>：发生攻击时，被攻击的格子在所有棋盘上显示「×」；若有玩家阵亡，直接公开显示该玩家的棋子位置；两者都只显示一轮。</li>
               <li><b>雾散公开</b>：对局结束时先公开全部玩家（含已淘汰者）的最后位置，由赢家确认后进入结算；结算页可查看完整对局回放与裁判面板。</li>
               <li><b>机器裁判</b>：所有结算由机器自动完成；对局进行中不显示裁判面板，对局结束后可在结算页公开查看全部真实状态与裁判记录。</li>
+              <li><b>秘密学习技能</b>：击杀玩家后可以秘密学习一个新技能（替换当前技能并重置次数），其他玩家只知道你学习了新技能、不知道具体内容；被动技能每名玩家整局最多拥有/学习一个。</li>
               <li><b>隐秘</b>：拥有「隐秘」的玩家不能被搜区或查行列指定为目标，但不免疫手电；死斗中失效。</li>
             </ul>
           </section>
@@ -2332,7 +2501,7 @@ export function renderRulesModal(skillId?: SkillId | null): string {
               <span class="rules-num">02</span>
               <h3>每回合二选一：普通操作 或 技能</h3>
             </div>
-            <p class="rules-p">每回合只能执行一种行动；技能次数用完后，仍可继续使用普通操作。</p>
+            <p class="rules-p">每回合只能执行一种行动；技能次数用完后，仍可继续使用普通操作。普通操作「走 2 步」不能回到出发格；「呐喊」可以攒胜利点数直接获胜。</p>
             <ul class="rules-ops">${opsHtml}</ul>
           </section>
 
@@ -2352,35 +2521,50 @@ export function renderRulesModal(skillId?: SkillId | null): string {
             </div>
             <ul class="rules-list">
               <li>发动「领域」：以你为中心的 3×3 内所有存活玩家被拉入 2×2 死斗；范围内只有自己时自己扣 0.5。</li>
-              <li><b>死斗中只能使用「了」「走 2 步」「普通攻击」</b>；所有技能（含被动）以及搜区、查行列都不可用。</li>
+              <li><b>死斗中只能使用「了」「走 2 步」「普通攻击」</b>；所有技能（含被动）以及搜区、查行列、呐喊都不可用。</li>
               <li>已生效的无敌仍可挡伤害；连续「了」计数重置；死亡永久。</li>
-              <li>只剩一人时死斗结束，存活者回到进入死斗前的原位置；若死斗中无人生还则直接平局。</li>
+              <li>只剩一人时死斗结束，存活者回到进入死斗前的原位置；若死斗中无人生还则直接平局。死斗中击杀同样会获得「秘密学习技能并再行动一次」的奖励（技能在死斗中仍不可用，回到主棋盘后生效）。</li>
             </ul>
           </section>
 
           <section class="rules-section">
             <div class="rules-section-head">
               <span class="rules-num">05</span>
-              <h3>伤害、无敌与补刀</h3>
+              <h3>伤害、无敌、补刀与击杀奖励</h3>
             </div>
             <ul class="rules-list">
               <li>初始血量 1，可为 0.5；血量 ≤ 0 即永久出局。</li>
               <li>格攻击（普通攻击 / 金刀 / 弓箭 / 补刀）命中格内其他存活玩家时将其击杀；无敌可以挡下所有伤害。</li>
               <li>「补刀」：普通攻击未命中时可追加一次普通攻击，不占额外回合、不可连锁；死斗中不触发。</li>
               <li>「无敌」：使用当回合立即免疫，并连续覆盖 5 个自己的回合。</li>
+              <li><b>击杀奖励</b>：当你击杀一名或多名玩家时，立刻秘密学习一个新技能（替换当前技能并重置使用次数），并再行动一次；同一次行动击杀多名玩家也只发放一次奖励。学习是可选的（也可以放弃学习、保留当前技能）；被动技能不能重复学习；「眩晕」仍仅双人模式可学。</li>
+            </ul>
+          </section>
+
+          <section class="rules-section">
+            <div class="rules-section-head">
+              <span class="rules-num">06</span>
+              <h3>呐喊与胜利点数</h3>
+            </div>
+            <ul class="rules-list">
+              <li>「呐喊」是普通操作：公开广播自己的真实坐标，不造成伤害。</li>
+              <li><b>连续使用</b>「呐喊」（中间不能穿插任何其他自己的行动）时，从第 2 次起每次获得 1 个胜利点数；第 1 次不得分。</li>
+              <li>胜利点数达到 <b>${VICTORY_POINTS_TO_WIN} 点</b>立即直接获胜，即使场上仍有多名存活者；使用其他行动会打断连续计数，但已获得的胜利点数保留。</li>
+              <li>面对没有攻击性技能的对手且判断其距离 ≥ 4 格时，可以尝试连续呐喊；若有弓箭、诅咒、大压、领域等威胁存活，公开位置往往非常危险。</li>
             </ul>
           </section>
 
           <section class="rules-section rules-tips">
             <div class="rules-section-head">
-              <span class="rules-num">06</span>
+              <span class="rules-num">07</span>
               <h3>${icon('sparkles')} 雾中诀窍</h3>
             </div>
             <ul class="rules-list">
               <li>连续「了」最多 2 次，之后必须换用其他行动；每位玩家一局最多进行 5 次搜区，用完后仍可用查行列。</li>
-              <li>「走 2 步」只公开出发位置，落点仍然保密；「查行列」问行会公开自己的列，问列会公开自己的行。</li>
+              <li>「走 2 步」只公开出发位置、不能回到出发格，落点仍然保密；「查行列」问行会公开自己的列，问列会公开自己的行。</li>
               <li>攻击自己所在空格会自杀——脚下没把握时别乱出手。</li>
-              <li>AI 分为简单 / 普通 / 困难三档，均只掌握与人类相同的信息，不会偷看你的隐藏位置；单人模式下 AI 行动结束后会提示「AI 已全部行动完毕」。</li>
+              <li>击杀对手不只是淘汰一人：还能秘密换一个新技能并立刻再动一次；用一次性技能击杀后不会变成白板。</li>
+              <li>AI 分为简单 / 普通 / 困难三档，均只掌握与人类相同的信息，不会偷看你的隐藏位置；三档都会使用呐喊、领取击杀奖励并考虑秘密技能的不确定性；单人模式下 AI 行动结束后会提示「AI 已全部行动完毕」。</li>
             </ul>
           </section>
         </div>
@@ -2541,6 +2725,7 @@ export function renderReplayModal(game: GameState, ui: UiState): string {
           <td class="mono">${escapeHtml(replayPositionText(player, snapshot))}</td>
           <td class="mono">${usesLeft}</td>
           <td class="mono">${player.invincibleTurns}</td>
+          <td class="mono">${player.victoryPoints}</td>
         </tr>`;
     })
     .join('');
@@ -2649,7 +2834,7 @@ export function renderReplayModal(game: GameState, ui: UiState): string {
               <div class="table-scroll replay-table-scroll">
                 <table class="ref-table replay-table">
                   <thead>
-                    <tr><th>玩家</th><th>状态</th><th>血量</th><th>位置</th><th>技能次数</th><th>无敌</th></tr>
+                    <tr><th>玩家</th><th>状态</th><th>血量</th><th>位置</th><th>技能次数</th><th>无敌</th><th>胜点</th></tr>
                   </thead>
                   <tbody>${playersHtml}</tbody>
                 </table>
@@ -2730,7 +2915,8 @@ export function renderRefereeModal(game: GameState, ui: UiState): string {
             <span class="meta-chip">回合：${game.turnNumber}</span>
             <span class="meta-chip">当前：${actor ? escapeHtml(actor.name) : '—'}</span>
             <span class="meta-chip">补刀待结算：${game.pendingFinisher ? escapeHtml(getPlayer(game, game.pendingFinisher.playerId)?.name ?? '是') : '否'}</span>
-            <span class="meta-chip">结果：${escapeHtml(resultText)}</span>
+            <span class="meta-chip">击杀奖励待领取：${game.pendingKillReward ? escapeHtml(getPlayer(game, game.pendingKillReward.playerId)?.name ?? '是') : '否'}</span>
+            <span class="meta-chip">结果：${escapeHtml(resultText)}${game.winReason === 'victoryPoints' ? '（3 个胜利点数）' : ''}</span>
             ${
               game.duel
                 ? `<span class="meta-chip">死斗顺序：${escapeHtml(duelOrderText)}</span>

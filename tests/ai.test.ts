@@ -19,7 +19,7 @@ import {
   validateGameConfig,
   type GameConfig,
 } from '../src/engine/turnEngine';
-import { getOneStepDestinations, getTwoStepDestinations } from '../src/engine/moveRules';
+import { getOneStepDestinations, getWalkTwoDestinations } from '../src/engine/moveRules';
 import { buildObservation } from '../src/ai/observation';
 import {
   chooseAction,
@@ -92,7 +92,18 @@ describe('AI 信息集：信息对称保证', () => {
     });
     // 公开玩家视图不包含对手的隐藏状态字段。
     expect(Object.keys(publicP2).sort()).toEqual(
-      ['alive', 'hp', 'id', 'inDuel', 'isAi', 'isSelf', 'name', 'skillId'].sort(),
+      [
+        'alive',
+        'hp',
+        'id',
+        'inDuel',
+        'isAi',
+        'isSelf',
+        'name',
+        'shoutStreak',
+        'skillId',
+        'victoryPoints',
+      ].sort(),
     );
 
     const json = JSON.stringify(obsA);
@@ -127,14 +138,15 @@ describe('AI 信息集：信息对称保证', () => {
       keySet(getOneStepDestinations(c('3c'), 6)),
     );
 
-    // 丙走 2 步：公开出发点 3e，落点未知但必定是恰好 2 步可达的格子。
+    // 丙走 2 步：公开出发点 3e，落点未知但必定是恰好 2 步可达且不回到出发格的格子。
     must(state, { type: 'walkTwo', to: c('3c') });
     obs = buildObservation(state, 'p1');
     expect(obs.beliefs.p3.exact).toBe(false);
     expect(keySet(obs.beliefs.p3.candidates!)).toEqual(
-      keySet(getTwoStepDestinations(c('3e'), 6)),
+      keySet(getWalkTwoDestinations(c('3e'), 6)),
     );
-    expect(obs.beliefs.p3.candidates!.some((coord) => formatCoord(coord) === '3e')).toBe(true);
+    expect(obs.beliefs.p3.candidates!.some((coord) => formatCoord(coord) === '3e')).toBe(false);
+    expect(obs.beliefs.p3.candidates!.some((coord) => formatCoord(coord) === '3c')).toBe(true);
 
     // 丁空过，回到 p1；p1 查乙所在列：与「3c 走 1 步」的可能范围求交集，只剩 3b。
     must(state, { type: 'le', to: c('6e') }); // 丁：6f → 6e
@@ -250,7 +262,7 @@ describe('AI 信息集：信息对称保证', () => {
     expect(obs.beliefs.p2).toEqual({ candidates: null, exact: false });
   });
 
-  it('死斗中不能搜区/查行列；认知切换到 2×2 未知状态，走 2 步出发点与攻击未命中可更新认知', () => {
+  it('死斗中不能搜区/查行列/呐喊；2×2 走 2 步只能到对角格，攻击未命中可更新认知', () => {
     const state = started([
       { name: 'AI甲', skillId: 'domain', at: '3c', controller: 'ai' },
       { name: '乙', skillId: 'bow', at: '3d' },
@@ -258,7 +270,7 @@ describe('AI 信息集：信息对称保证', () => {
     ]);
     must(state, { type: 'domain' }, FIXED_RNG);
     pickStartPosition(state, 'p1', parseCoord('1a')!);
-    pickStartPosition(state, 'p2', parseCoord('1b')!);
+    pickStartPosition(state, 'p2', parseCoord('2b')!);
     expect(state.phase).toBe('duel');
 
     let obs = buildObservation(state, 'p1');
@@ -269,27 +281,33 @@ describe('AI 信息集：信息对称保证', () => {
     // 乙在主棋盘上的真实位置 3d 没有出现在死斗位置认知中。
     expect(JSON.stringify(obs.beliefs)).not.toContain('"row":3,"col":3');
 
-    // 规则更新：死斗中搜区和查行列都非法，也不会产生任何公开揭示事件。
+    // 规则更新：死斗中搜区、查行列与呐喊都非法，也不会产生任何公开揭示事件。
     const search = attempt(state, { type: 'searchArea', targetId: 'p2' });
     expect(search.ok).toBe(false);
     const inspect = attempt(state, { type: 'inspectLine', targetId: 'p2', lineType: 'row' });
     expect(inspect.ok).toBe(false);
+    const shout = attempt(state, { type: 'shout' });
+    expect(shout.ok).toBe(false);
+    if (!shout.ok) expect(shout.error).toContain('呐喊');
     expect(buildObservation(state, 'p1').beliefs.p2).toEqual({ candidates: null, exact: false });
 
-    // p1 走 2 步折返回 1a：公开出发点 1a → 乙观察到的 p1 可能位置为 1a 或对角 2b。
-    must(state, { type: 'walkTwo', to: c('1a') });
+    // p1 走 2 步 1a → 对角 2b（不能折返回 1a）：公开出发点 1a，观察者可知唯一可能落点为对角 2b。
+    expect(attempt(state, { type: 'walkTwo', to: c('1a') }).ok).toBe(false);
+    must(state, { type: 'walkTwo', to: c('2b') });
     const observerB = buildObservation(state, 'p2');
-    expect(keySet(observerB.beliefs.p1.candidates!)).toEqual(keySet([c('1a'), c('2b')]));
-    // p2 走 2 步折返回 1b：公开出发点 1b → p1 认为 p2 可能在 1b 或对角 2a。
-    must(state, { type: 'walkTwo', to: c('1b') });
+    expect(observerB.beliefs.p1).toEqual({ candidates: [c('2b')], exact: true });
+
+    // 轮到 p2：攻击 1b 未命中并留在 2b；随后轮到 p1，同样攻击 1b 未命中，把 1b 从 p2 可能位置排除。
+    must(state, { type: 'normalAttack', target: c('1b') });
+    must(state, { type: 'normalAttack', target: c('1b') });
     obs = buildObservation(state, 'p1');
     expect(obs.beliefs.p2.exact).toBe(false);
-    expect(keySet(obs.beliefs.p2.candidates!)).toEqual(keySet([c('1b'), c('2a')]));
+    expect(keySet(obs.beliefs.p2.candidates!)).toEqual(keySet([c('1a'), c('2a'), c('2b')]));
 
-    // p1 攻击 2a 未命中：公开的「未命中」排除 2a，p1 由此确定 p2 在 1b。
-    must(state, { type: 'normalAttack', target: c('2a') });
+    // 回到 p2：走 2 步 2b → 对角 1a：公开出发点 2b，p1 可知 p2 现在确定在 1a。
+    must(state, { type: 'walkTwo', to: c('1a') });
     obs = buildObservation(state, 'p1');
-    expect(obs.beliefs.p2).toEqual({ candidates: [{ row: 1, col: 1 }], exact: true });
+    expect(obs.beliefs.p2).toEqual({ candidates: [{ row: 1, col: 0 }], exact: true });
     expect(obs.phase).toBe('duel');
   });
 });

@@ -1,4 +1,12 @@
-import type { AiDifficulty, Coord, Direction, LineType, PlayerController, SkillId } from '../engine/state';
+import type {
+  AiDifficulty,
+  Coord,
+  Direction,
+  GameAction,
+  LineType,
+  PlayerController,
+  SkillId,
+} from '../engine/state';
 
 export type Screen = 'setup' | 'handoff' | 'pick' | 'ai' | 'turn' | 'reveal' | 'result';
 
@@ -16,6 +24,7 @@ export type AiStep = {
 export type Selection =
   | { type: 'le'; footStrengthTwo: boolean }
   | { type: 'walkTwo' }
+  | { type: 'shout' }
   | { type: 'searchArea' }
   | { type: 'inspectLine' }
   | { type: 'normalAttack' }
@@ -38,6 +47,27 @@ export type HandoffPurpose = 'pick' | 'turn';
 export type HandoffState = {
   playerId: string;
   purpose: HandoffPurpose;
+};
+
+/**
+ * 一次成功行动后的短暂战斗动态效果（只渲染一次，下一次 render 前自动清除）。
+ * 只包含公开可见的行动信息与行动者的公开位置，不包含对手隐藏位置。
+ */
+export type BattleFx = {
+  actionType: GameAction['type'];
+  actorId: string;
+  actorName: string;
+  skillId: SkillId | null;
+  inDuel: boolean;
+  boardSize: number;
+  from: Coord | null;
+  to: Coord | null;
+  target: Coord | null;
+  cells: Coord[];
+  lineType?: LineType;
+  lineIndex?: number;
+  direction?: Direction;
+  killedIds: string[];
 };
 
 export type UiState = {
@@ -70,6 +100,8 @@ export type UiState = {
   crushDirection: Direction | null;
   /** 待结算补刀的追加攻击目标格。 */
   finisherTarget: Coord | null;
+  /** 刚刚成功行动的战斗动态效果；仅用于下一次渲染，随后清空。 */
+  battleFx: BattleFx | null;
   error: string | null;
   refereeOpen: boolean;
   /** 设置页「雾里棋」大标题右上方的规则介绍（雾中手札）是否打开。 */

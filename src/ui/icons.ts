@@ -24,6 +24,10 @@ const ICON_PATHS = {
     <path d="M3 6h18M3 12h8M3 18h6"/>
     <circle cx="16" cy="15" r="4"/><path d="m19 18 3 3"/>
   `,
+  shout: `
+    <path d="M3 10v4a1 1 0 0 0 1 1h2l4 3V6L6 9H4a1 1 0 0 0-1 1Z"/>
+    <path d="M13 8.5a5 5 0 0 1 0 7M16.5 6a8.5 8.5 0 0 1 0 12M20 3.5a12 12 0 0 1 0 17"/>
+  `,
   flashlight: `
     <path d="M8 2h8l-1.5 6h-5L8 2Z"/><path d="M9.5 8v5.5a2.5 2.5 0 0 0 5 0V8"/>
     <path d="M12 16v3"/><path d="M10 21h4"/><path d="M19 5h2M17.5 8.5l1.5 1.5"/>

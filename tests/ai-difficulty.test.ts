@@ -15,7 +15,7 @@ import {
   pickStartPosition,
   validateGameConfig,
 } from '../src/engine/turnEngine';
-import { getTwoStepDestinations } from '../src/engine/moveRules';
+import { getWalkTwoDestinations } from '../src/engine/moveRules';
 import { buildObservation } from '../src/ai/observation';
 import {
   chooseAction,
@@ -159,8 +159,9 @@ describe('AI 难度配置与信息对称', () => {
     must(s2, { type: 'walkTwo', to: c('1c') });
     const exp2 = buildObservation(s2, 'p1').selfExposure;
     expect(exp2.exact).toBe(false);
-    expect(coordKeys(exp2.candidates!)).toEqual(coordKeys(getTwoStepDestinations(c('1a'), 6)));
+    expect(coordKeys(exp2.candidates!)).toEqual(coordKeys(getWalkTwoDestinations(c('1a'), 6)));
     expect(exp2.candidates).toContainEqual(c('1c'));
+    expect(exp2.candidates).not.toContainEqual(c('1a'));
 
     const s3 = started([
       { name: 'AI', skillId: 'bow', at: '2c', controller: 'ai' },
@@ -214,7 +215,8 @@ describe('三档难度的决策特征', () => {
     });
     for (let seed = 1; seed <= 12; seed += 1) {
       const action = chooseAction(exactObs, mulberry32(seed), 'easy');
-      expect(['le', 'walkTwo']).toContain(action.type);
+      // v2.0：面对没有攻击性技能的远处对手，简单 AI 也会在安全时尝试「呐喊」。
+      expect(['le', 'walkTwo', 'shout']).toContain(action.type);
     }
   });
 
@@ -252,6 +254,42 @@ describe('三档难度的决策特征', () => {
       target: c('2c'),
     });
     expect(chooseAction(obs, mulberry32(3), 'easy')).toEqual({ type: 'declineFinisher' });
+  });
+});
+
+describe('v1.5 · 困难 AI 的深度搜索与参数重评', () => {
+  it('开局位置未知时不会盲目使用范围技能并公开自己的位置', () => {
+    const state = started([
+      { name: 'AI', skillId: 'heavyStrike', at: '1a', controller: 'ai', aiDifficulty: 'hard' },
+      { name: '乙', skillId: 'heavyStrike', at: '6f' },
+    ]);
+    const obs = buildObservation(state, 'p1');
+    // 开局全盘未知：重击覆盖 8/36 格，不足 0.4 的期望覆盖阈值，不应作为开局首选。
+    for (let seed = 1; seed <= 8; seed += 1) {
+      const action = chooseAction(obs, mulberry32(seed), 'hard');
+      expect(action.type).not.toBe('heavyStrike');
+    }
+  });
+
+  it('死斗 2×2 中经过探测收敛到两个候选格时，不会选择有 50% 自杀风险的自格攻击', () => {
+    const state = started([
+      { name: 'AI', skillId: 'domain', at: '3c', controller: 'ai', aiDifficulty: 'hard' },
+      { name: '乙', skillId: 'domain', at: '3d' },
+    ]);
+    must(state, { type: 'domain' });
+    expect(pickStartPosition(state, 'p1', c('2a')).ok).toBe(true);
+    expect(pickStartPosition(state, 'p2', c('1b')).ok).toBe(true);
+    // 双方轮流攻击空格，使公开信息收敛到 p1 视角下 p2 位于 {1b, 2a}。
+    must(state, { type: 'normalAttack', target: c('2b') });
+    must(state, { type: 'normalAttack', target: c('1a') });
+    must(state, { type: 'normalAttack', target: c('1a') });
+    must(state, { type: 'normalAttack', target: c('2b') });
+    const obs = buildObservation(state, 'p1');
+    expect(obs.beliefs.p2.candidates?.map(formatCoord).sort()).toEqual(['1b', '2a']);
+    const action = chooseAction(obs, () => 0.5, 'hard');
+    if (action.type === 'normalAttack') {
+      expect(formatCoord(action.target)).not.toBe('2a');
+    }
   });
 });
 

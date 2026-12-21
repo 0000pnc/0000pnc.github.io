@@ -63,6 +63,16 @@ export function must(state: GameState, action: GameAction, rng?: Rng): GameState
   return result.state;
 }
 
+/** 跳过击杀奖励学习（保留当前技能并等待额外行动）。 */
+export function skipReward(state: GameState): GameState {
+  return must(state, { type: 'skipLearnSkill' });
+}
+
+/** 领取击杀奖励并秘密学习指定技能。 */
+export function learnReward(state: GameState, skillId: SkillId): GameState {
+  return must(state, { type: 'learnSkill', skillId });
+}
+
 export function attempt(state: GameState, action: GameAction, rng?: Rng): EngineResult {
   return applyAction(state, action, rng);
 }

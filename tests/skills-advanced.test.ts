@@ -45,7 +45,6 @@ describe('技能「重击」', () => {
     expect(p(state, 'p3').alive).toBe(false);
     expect(p(state, 'p4').alive).toBe(false);
     expect(p(state, 'p5').alive).toBe(true);
-    expect(current(state)).toBe('p2'); // p2 与 p1 同格且存活，故轮到 p2
 
     const entry = state.publicLog[state.publicLog.length - 1];
     expect(entry.kind).toBe('death');
@@ -53,6 +52,13 @@ describe('技能「重击」', () => {
       '玩家1 使用「重击」，公开自己的位置：3c；结果：命中：玩家3、玩家4 死亡。',
     );
     expect(allPublicText(state)).toContain('3c');
+
+    // v2.0 击杀奖励：即使一次击杀多名玩家也只发放一次奖励；完成秘密学习/放弃与额外行动后才轮到 p2。
+    expect(current(state)).toBe('p1');
+    expect(state.pendingKillReward).toEqual({ playerId: 'p1' });
+    must(state, { type: 'skipLearnSkill' });
+    must(state, { type: 'shout' });
+    expect(current(state)).toBe('p2'); // p2 与 p1 同格且存活，故轮到 p2
   });
 
   it('范围由当前位置决定：角落只有 3 格、中心有 8 格，都不含自己格', () => {
@@ -136,13 +142,19 @@ describe('技能「尖刺」', () => {
     expect(p(state, 'p3').alive).toBe(false);
     expect(p(state, 'p4').alive).toBe(true);
     expect(p(state, 'p5').alive).toBe(true);
-    expect(current(state)).toBe('p4');
 
     const entry = state.publicLog[state.publicLog.length - 1];
     expect(entry.text).toBe(
       '玩家1 使用「尖刺」，公开自己的位置：3c；结果：命中：玩家2、玩家3 死亡。',
     );
     expect(entry.kind).toBe('death');
+
+    // 击杀奖励只发放一次；完成额外行动后轮到 p4。
+    expect(current(state)).toBe('p1');
+    expect(state.pendingKillReward).toEqual({ playerId: 'p1' });
+    must(state, { type: 'skipLearnSkill' });
+    must(state, { type: 'shout' });
+    expect(current(state)).toBe('p4');
   });
 
   it('尖刺目标形状：中心十字 8 格、角落 4 格，均不含自己格', () => {
@@ -198,13 +210,19 @@ describe('技能「大压」', () => {
     expect(p(state, 'p2').alive).toBe(false);
     expect(p(state, 'p3').alive).toBe(true);
     expect(p(state, 'p4').alive).toBe(true);
-    expect(current(state)).toBe('p3'); // p2 已死亡，被跳过
 
     const entry = state.publicLog[state.publicLog.length - 1];
     expect(entry.text).toBe('玩家1 使用「大压」，攻击 3d、3e、3f：命中：玩家2 死亡。');
     expect(entry.kind).toBe('death');
     // 公开攻击格与结果，不直接写出 3c。
     expect(entry.text).not.toContain('3c');
+
+    // 击杀奖励：p1 放弃学习后用不公开位置的「了」完成额外行动，之后轮到 p3（p2 已死亡被跳过）。
+    expect(current(state)).toBe('p1');
+    expect(state.pendingKillReward).toEqual({ playerId: 'p1' });
+    must(state, { type: 'skipLearnSkill' });
+    must(state, { type: 'le', to: c('3b') });
+    expect(current(state)).toBe('p3');
     expect(allPublicText(state)).not.toContain('3c');
   });
 
@@ -505,7 +523,6 @@ describe('被动技能「回马枪」', () => {
     expect(p(state, 'p2').alive).toBe(false);
     expect(p(state, 'p3').alive).toBe(false);
     expect(p(state, 'p4').alive).toBe(true);
-    expect(current(state)).toBe('p4');
     expect(state.phase).toBe('normal');
 
     const recent = state.publicLog.slice(-2);
@@ -515,6 +532,13 @@ describe('被动技能「回马枪」', () => {
     expect(allPublicText(state)).not.toContain('回马枪');
     expect(allPrivateText(state, 'p1')).toContain('回马枪');
     expect(allPrivateText(state, 'p1')).toContain('攻击出发点 1a');
+
+    // 回马枪击杀同样只触发一次击杀奖励；额外行动结束后轮到 p4。
+    expect(current(state)).toBe('p1');
+    expect(state.pendingKillReward).toEqual({ playerId: 'p1' });
+    must(state, { type: 'skipLearnSkill' });
+    must(state, { type: 'shout' });
+    expect(current(state)).toBe('p4');
   });
 
   it('出发点上的无敌玩家免伤；结果公开但不出现技能名', () => {
@@ -539,16 +563,22 @@ describe('被动技能「回马枪」', () => {
     expect(allPrivateText(state, 'p3')).toContain('回马枪');
   });
 
-  it('两步折返回出发点时不会因回马枪伤害自己；无人可打时不产生公开攻击日志', () => {
+  it('走 2 步不能回到出发格；无人可打时不产生公开攻击日志', () => {
     const state = started([
       { skillId: 'returnSpear', at: '1a' },
       { skillId: 'flashlight', at: '6f' },
     ]);
     const logCount = state.publicLog.length;
 
-    must(state, { type: 'walkTwo', to: c('1a') });
+    // v2.0：普通操作「走 2 步」禁止回到出发格（因此不会因原地折返触发回马枪）。
+    const back = attempt(state, { type: 'walkTwo', to: c('1a') });
+    expect(back.ok).toBe(false);
+    if (!back.ok) expect(back.error).toContain('不能停在出发格');
+    expect(current(state)).toBe('p1');
 
-    expect(pos(state, 'p1')).toBe('1a');
+    must(state, { type: 'walkTwo', to: c('1c') });
+
+    expect(pos(state, 'p1')).toBe('1c');
     expect(p(state, 'p1').alive).toBe(true);
     expect(p(state, 'p1').hp).toBe(1);
     expect(current(state)).toBe('p2');

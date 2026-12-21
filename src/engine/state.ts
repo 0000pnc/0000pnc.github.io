@@ -13,6 +13,8 @@ export const MAX_BOARD_SIZE = 10;
 export const DUEL_SIZE = 2;
 /** 每位玩家一局最多可以进行的「搜区」次数。 */
 export const SEARCH_AREA_LIMIT = 5;
+/** 胜利点数达到该值即直接获胜（连续「呐喊」从第 2 次起每次获得 1 点）。 */
+export const VICTORY_POINTS_TO_WIN = 3;
 
 /** 定制棋盘大小必须为 4~10 之间的偶数（4、6、8、10）。 */
 export function isValidBoardSize(size: number): boolean {
@@ -54,6 +56,8 @@ export type SkillId =
 export type Phase = 'picking' | 'normal' | 'duel' | 'gameOver';
 export type DuelStage = 'picking' | 'active';
 export type GameResult = 'winner' | 'draw' | null;
+/** 获胜方式：淘汰所有对手，或通过连续「呐喊」获得 3 个胜利点数。 */
+export type WinReason = 'lastAlive' | 'victoryPoints' | null;
 export type PlayerController = 'human' | 'ai';
 /** AI 玩家的决策难度（只影响 AI 的启发式策略，不影响任何规则，也不改变 AI 的信息集）。 */
 export type AiDifficulty = 'easy' | 'normal' | 'hard';
@@ -84,6 +88,23 @@ export type PublicEvent =
       type: 'attack_empty';
       actorId: string;
       cells: Coord[];
+    }
+  | {
+      type: 'shout';
+      actorId: string;
+      coord: Coord;
+      /** 连续呐喊次数（从 1 开始）。 */
+      shoutStreak: number;
+      /** 本次呐喊后的胜利点数。 */
+      victoryPoints: number;
+    }
+  | {
+      /**
+       * 玩家领取击杀奖励并秘密学习了新技能。
+       * 公开事件只说明「学习了新技能」，绝不包含具体技能；对手需在信息不完全下决策。
+       */
+      type: 'skill_learned';
+      playerId: string;
     }
   | { type: 'duel_start'; participants: string[] }
   | { type: 'duel_end'; survivorId: string | null };
@@ -138,11 +159,23 @@ export type PlayerState = {
   /** 0~1 之间，可为 1、0.5、0；≤0 即死亡。 */
   hp: number;
   alive: boolean;
+  /** 当前实际拥有的技能（自己与裁判可见；对手只看到 publicSkillId）。 */
   skillId: SkillId;
+  /**
+   * 公开可被其他玩家知晓的技能。开局等于所选技能；若通过击杀奖励秘密学习新技能，
+   * 这里变为 null（其他人不知道具体技能），直到该玩家公开使用某个具名技能。
+   */
+  publicSkillId: SkillId | null;
   /** null 表示无限制。 */
   skillUsesLeft: number | null;
   /** 连续使用普通操作 1「了」的自己的回合数（0~2）。 */
   consecutiveLeCount: number;
+  /** 连续使用普通操作「呐喊」的自己的行动次数（任何其他行动都会清零）。 */
+  shoutStreak: number;
+  /** 胜利点数（0~3；达到 3 立即获胜）。 */
+  victoryPoints: number;
+  /** 是否已经拥有/学习过被动技能（击杀奖励中被动技能不能重复学习）。 */
+  passiveLearned: boolean;
   /** 本局剩余的普通操作「搜区」次数（初始 5，每位玩家一局最多 5 次）。 */
   searchUsesLeft: number;
   /** 剩余免疫伤害的自己的回合数；0 表示未处于无敌。 */
@@ -162,6 +195,11 @@ export type PlayerState = {
 };
 
 export type PendingFinisher = {
+  playerId: string;
+};
+
+/** 击杀奖励待领取：击杀者必须先秘密学习一个技能（或放弃），然后再行动一次。 */
+export type PendingKillReward = {
   playerId: string;
 };
 
@@ -198,6 +236,8 @@ export type ReplayPlayerSnapshot = {
   inDuel: boolean;
   skillUsesLeft: number | null;
   consecutiveLeCount: number;
+  shoutStreak: number;
+  victoryPoints: number;
   invincibleTurns: number;
 };
 
@@ -251,9 +291,13 @@ export type GameState = {
   /** 主棋盘下一个尚未选位的玩家在 turnOrder 中的下标。 */
   pickIndex: number;
   pendingFinisher: PendingFinisher | null;
+  /** 击杀奖励待领取（学习技能后继续行动）；null 表示没有待领取奖励。 */
+  pendingKillReward: PendingKillReward | null;
   duel: DuelState | null;
   winnerIds: string[];
   result: GameResult;
+  /** 对局获胜原因：最后存活者或 3 个胜利点数；平局/进行中为 null。 */
+  winReason: WinReason;
   publicLog: LogEntry[];
   privateLogs: Record<string, LogEntry[]>;
   nextLogId: number;
@@ -266,6 +310,11 @@ export type GameState = {
 export type GameAction =
   | { type: 'le'; to: Coord; footStrengthTwo?: boolean }
   | { type: 'walkTwo'; to: Coord }
+  | { type: 'shout' }
+  /** 领取击杀奖励：秘密学习一个技能（替换当前技能并重置次数），随后继续行动一次。 */
+  | { type: 'learnSkill'; skillId: SkillId }
+  /** 领取击杀奖励：放弃学习新技能，保留当前技能并继续行动一次。 */
+  | { type: 'skipLearnSkill' }
   | { type: 'searchArea'; targetId: string }
   | { type: 'inspectLine'; targetId: string; lineType: LineType }
   | { type: 'normalAttack'; target: Coord }

@@ -145,13 +145,17 @@ describe('v1.3 · 攻击「×」标记与阵亡位置公开（显示一轮）', 
       expiresAtTurn: 4,
     });
 
-    // p3 与攻击者 p1 的下一次行动仍能看到阵亡位置（完整一轮）。
-    expect(current(state)).toBe('p3');
-    must(state, { type: 'le', to: c('1b') });
-    expect(getActiveBoardMarks(state).some((mark) => mark.kind === 'death')).toBe(true);
+    // v2.0 击杀奖励：p1 放弃学习并用额外行动离开 3c；此时标记仍在显示期内（完整一轮）。
     expect(current(state)).toBe('p1');
+    expect(state.pendingKillReward).toEqual({ playerId: 'p1' });
+    must(state, { type: 'skipLearnSkill' });
     must(state, { type: 'le', to: c('3b') });
+    expect(current(state)).toBe('p3');
+    expect(getActiveBoardMarks(state).some((mark) => mark.kind === 'death')).toBe(true);
+    // p3 行动结束后进入新一轮，标记过期。
+    must(state, { type: 'le', to: c('1b') });
     expect(getActiveBoardMarks(state)).toHaveLength(0);
+    expect(current(state)).toBe('p1');
   });
 
   it('范围技能攻击的每个覆盖格都会记录「×」标记，并随一轮结束过期', () => {
@@ -242,14 +246,16 @@ describe('v1.3 · 攻击「×」标记与阵亡位置公开（显示一轮）', 
     expect(replayHtml).toContain('token--fallen');
     expect(replayHtml).toContain('has-death-mark');
 
-    // 下一位存活玩家 p3 行动后的快照仍保留标记（完整显示一轮）。
-    must(state, { type: 'le', to: c('1b') });
+    // 击杀奖励的额外行动（p1 放弃学习并「了」到 3b）后的快照仍保留标记（完整显示一轮）。
+    must(state, { type: 'skipLearnSkill' });
+    must(state, { type: 'le', to: c('3b') });
     const nextStep = state.replay[state.replay.length - 1];
     expect(nextStep.snapshot.boardMarks.length).toBeGreaterThan(0);
     expect(replayMarksForSnapshot(nextStep.snapshot, false)?.attacks.has('3d')).toBe(true);
+    expect(nextStep.snapshot.players.find((player) => player.id === 'p3')?.alive).toBe(true);
 
-    // 攻击者 p1 的下一次行动结束后快照中的标记过期，回放棋盘不再显示「×」。
-    must(state, { type: 'le', to: c('3b') });
+    // 下一位存活玩家 p3 行动结束后快照中的标记过期，回放棋盘不再显示「×」。
+    must(state, { type: 'le', to: c('1b') });
     const expiredStep = state.replay[state.replay.length - 1];
     expect(expiredStep.snapshot.boardMarks).toHaveLength(0);
     expect(replayMarksForSnapshot(expiredStep.snapshot, false)).toBeUndefined();

@@ -80,14 +80,21 @@ describe('普通攻击', () => {
     expect(p(state, 'p2').alive).toBe(false);
     expect(p(state, 'p3').alive).toBe(true);
     expect(state.phase).toBe('normal');
-    // 跳过已死亡的 p2，轮到 p3。
-    expect(current(state)).toBe('p3');
+    // v2.0 击杀奖励：击杀者先秘密学习技能（或放弃）并再行动一次；完成额外行动后才轮到 p3。
+    expect(current(state)).toBe('p1');
+    expect(state.pendingKillReward).toEqual({ playerId: 'p1' });
     expect(state.turnNumber).toBe(2);
 
     const entry = findLog(state, '攻击 3c');
     expect(entry.text).toBe('玩家1 攻击 3c：命中：玩家2 死亡。');
     expect(entry.text).not.toContain('玩家1 死亡');
     expect(entry.text).not.toContain('自己所在格');
+
+    must(state, { type: 'skipLearnSkill' });
+    must(state, { type: 'shout' });
+    // 跳过已死亡的 p2，轮到 p3。
+    expect(current(state)).toBe('p3');
+    expect(state.turnNumber).toBe(3);
   });
 
   it('攻击相邻格且格内有多名玩家：全部死亡，最后存活者获胜', () => {
@@ -128,9 +135,14 @@ describe('普通攻击', () => {
     expect(p(state, 'p2').alive).toBe(true);
     expect(p(state, 'p3').alive).toBe(false);
     expect(state.phase).toBe('normal');
-    expect(current(state)).toBe('p2');
     const entry = findLog(state, '攻击 2b');
     expect(entry.text).toBe('玩家1 攻击 2b：命中：玩家3 死亡；玩家2 处于无敌，未受伤。');
+    // 击杀 p3 触发奖励：p1 先秘密学习/放弃并额外行动一次，之后轮到 p2。
+    expect(current(state)).toBe('p1');
+    expect(state.pendingKillReward).toEqual({ playerId: 'p1' });
+    must(state, { type: 'skipLearnSkill' });
+    must(state, { type: 'shout' });
+    expect(current(state)).toBe('p2');
   });
 
   it('自伤也会被无敌挡下：攻击自己所在空格不会死亡', () => {
@@ -300,9 +312,14 @@ describe('技能「弓箭」', () => {
     expect(p(state, 'p2').alive).toBe(false);
     expect(p(state, 'p3').alive).toBe(true);
     expect(state.phase).toBe('normal');
-    expect(current(state)).toBe('p3');
     const entry = findLog(state, '使用「弓箭」攻击 3c');
     expect(entry.text).toBe('玩家1 使用「弓箭」攻击 3c：命中：玩家2 死亡。');
+    // 击杀奖励后 p1 额外行动一次，然后轮到 p3。
+    expect(current(state)).toBe('p1');
+    expect(state.pendingKillReward).toEqual({ playerId: 'p1' });
+    must(state, { type: 'skipLearnSkill' });
+    must(state, { type: 'shout' });
+    expect(current(state)).toBe('p3');
   });
 
   it('可以攻击远处的多名同格玩家并全部击杀', () => {
@@ -371,7 +388,7 @@ describe('触发技能「补刀」', () => {
     expect(attempt(state, { type: 'finisherAttack', target: c('1b') }).ok).toBe(false);
   });
 
-  it('补刀命中可以击杀相邻格玩家，回合只切换一次', () => {
+  it('补刀命中可以击杀相邻格玩家，并正常获得击杀奖励', () => {
     const state = started([
       { skillId: 'finisher', at: '1a' },
       { skillId: 'flashlight', at: '1b' },
@@ -388,11 +405,17 @@ describe('触发技能「补刀」', () => {
     expect(p(state, 'p3').alive).toBe(true);
     expect(state.pendingFinisher).toBeNull();
     expect(p(state, 'p1').skillUsesLeft).toBe(3);
-    expect(current(state)).toBe('p3'); // 跳过已死亡的 p2
-    expect(state.turnNumber).toBe(2);
-    expect(state.phase).toBe('normal');
     expect(lastPublic(state)).toBe('玩家1 再次攻击 1b：命中：玩家2 死亡。');
     expect(allPublicText(state)).not.toContain('补刀');
+    // v2.0：击杀 p2 后 p1 获得秘密学习技能与额外行动奖励，完成奖励行动后才跳过死者轮到 p3。
+    expect(current(state)).toBe('p1');
+    expect(state.pendingKillReward).toEqual({ playerId: 'p1' });
+    expect(state.turnNumber).toBe(2);
+    expect(state.phase).toBe('normal');
+    must(state, { type: 'skipLearnSkill' });
+    must(state, { type: 'shout' });
+    expect(current(state)).toBe('p3');
+    expect(state.turnNumber).toBe(3);
   });
 
   it('可以放弃补刀：不扣次数、不产生额外公开日志、正常切换回合', () => {

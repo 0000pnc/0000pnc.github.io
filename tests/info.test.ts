@@ -74,6 +74,11 @@ describe('普通操作 3「搜区」', () => {
 
     must(state, { type: 'normalAttack', target: c('1b') });
     expect(p(state, 'p2').alive).toBe(false);
+    // 击杀 p2 触发奖励：p1 先秘密学习/放弃并额外行动一次，之后才轮到 p3。
+    expect(current(state)).toBe('p1');
+    expect(state.pendingKillReward).toEqual({ playerId: 'p1' });
+    must(state, { type: 'skipLearnSkill' });
+    must(state, { type: 'shout' });
     expect(current(state)).toBe('p3');
 
     const searchDead = attempt(state, { type: 'searchArea', targetId: 'p2' });
@@ -224,6 +229,10 @@ describe('技能「手电」', () => {
     ]);
 
     must(state, { type: 'normalAttack', target: c('1b') }); // p2 死亡
+    // 击杀奖励：p1 秘密学习/放弃并额外行动一次，然后轮到 p3。
+    expect(current(state)).toBe('p1');
+    must(state, { type: 'skipLearnSkill' });
+    must(state, { type: 'shout' });
     expect(current(state)).toBe('p3');
 
     must(state, { type: 'flashlight', lineType: 'row', index: 0 }); // 第 1 行
