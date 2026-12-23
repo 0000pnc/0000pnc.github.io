@@ -72,6 +72,7 @@ import {
   renderTurnBoard,
   replayMarksForSnapshot,
 } from './board';
+import { buildReplayBattleFx, isReplayDuelSnapshot } from './replayFx';
 
 // ---------------------------------------------------------------------------
 // 通用片段
@@ -228,6 +229,21 @@ function activeSkillShortDesc(skillId: SkillId): string {
   }
 }
 
+function debugRefereeButton(focusKey: string): string {
+  return `
+    <button
+      type="button"
+      class="btn btn-debug btn-sm"
+      data-action="open-referee"
+      data-focus-key="${focusKey}"
+      aria-label="打开裁判面板（调试模式 · 对局中公开）"
+      title="调试模式 · 对局中公开查看完整裁判信息"
+    >
+      ${icon('referee')}<span>裁判面板</span>
+      <em class="debug-mini-tag">DEBUG</em>
+    </button>`;
+}
+
 export function renderTopbar(game: GameState | null, ui: UiState): string {
   let right = '';
 
@@ -254,7 +270,7 @@ export function renderTopbar(game: GameState | null, ui: UiState): string {
         : game.phase === 'duel'
           ? `死斗 · 第 ${game.turnNumber} 回合`
           : `第 ${game.turnNumber} 回合`;
-    // 对局进行中由机器自动裁判，不向玩家展示裁判面板；仅在对局结束后（结算页）公开复盘入口。
+    const debugTag = game.debugMode ? `<span class="debug-chip" title="调试模式已开启">DEBUG</span>` : '';
     const replayButton =
       ui.screen === 'result'
         ? `
@@ -269,9 +285,12 @@ export function renderTopbar(game: GameState | null, ui: UiState): string {
         ${icon('play')}<span>对局回放</span>
       </button>`
         : '';
-    const refereeButton =
-      ui.screen === 'result'
-        ? `
+    // 普通对局只在结算页公开裁判面板；调试模式对局中即可随时打开。
+    const canOpenReferee = ui.screen === 'result' || game.debugMode;
+    const refereeButton = canOpenReferee
+      ? game.debugMode && ui.screen !== 'result'
+        ? debugRefereeButton('top-referee')
+        : `
       <button
         type="button"
         class="btn btn-ghost btn-sm"
@@ -282,15 +301,18 @@ export function renderTopbar(game: GameState | null, ui: UiState): string {
       >
         ${icon('referee')}<span>裁判面板</span>
       </button>`
-        : '';
+      : '';
     right = `
-      <div class="topbar-status"><span class="status-dot"></span><span>${status}</span></div>
+      <div class="topbar-status"><span class="status-dot"></span><span>${status}</span>${debugTag}</div>
       ${replayButton}
       ${refereeButton}
     `;
   } else if (game && ui.screen === 'pick') {
     const isDuelPick = game.phase === 'duel' && game.duel?.stage === 'picking';
-    right = `<span class="topbar-phase">${icon('lock')} ${isDuelPick ? '死斗选位中' : '秘密选位中'}</span>`;
+    right = `
+      <span class="topbar-phase">${icon('lock')} ${isDuelPick ? '死斗选位中' : '秘密选位中'}</span>
+      ${game.debugMode ? debugRefereeButton('top-referee') : ''}
+    `;
   }
 
   return `
@@ -383,6 +405,7 @@ const AI_DIFFICULTY_ORDER: readonly AiDifficulty[] = ['easy', 'normal', 'hard'];
 export function renderSetupView(ui: UiState): string {
   const { count, entries } = ui.setup;
   const difficulty = ui.setup.difficulty;
+  const debugMode = ui.setup.debug;
   const boardSize = ui.setup.boardSize;
   const previewSize = isValidBoardSize(boardSize) ? boardSize : null;
   const boardSizeInputValue = Number.isFinite(boardSize) ? String(boardSize) : '';
@@ -566,6 +589,27 @@ export function renderSetupView(ui: UiState): string {
               ).join('')}
             </div>
             <p class="ai-difficulty-desc">${AI_DIFFICULTY_META[difficulty].desc}</p>
+          </div>
+
+          <div class="field-block debug-block">
+            <div class="field-label-row">
+              <span class="field-label" id="debug-mode-label">调试模式</span>
+              <small class="field-hint">测试用 · 默认关闭</small>
+            </div>
+            <button
+              type="button"
+              class="debug-toggle${debugMode ? ' is-on' : ''}"
+              data-action="toggle-debug"
+              data-focus-key="toggle-debug"
+              aria-labelledby="debug-mode-label"
+              aria-pressed="${debugMode}"
+            >
+              <span class="debug-switch" aria-hidden="true"><i></i></span>
+              <span class="debug-toggle-text">
+                <b>${debugMode ? '调试模式已开启' : '调试模式已关闭'}</b>
+                <small>开启后：对局中公开裁判面板；人类玩家可连续行动多次，直到点击「确认结束回合」才交给下一位（AI 仍按正常单步行动）。</small>
+              </span>
+            </button>
           </div>
 
           <div class="setup-players">${playerRows}</div>
@@ -2040,6 +2084,26 @@ function renderActionColumn(
   if (game.pendingFinisher?.playerId === actor.id) {
     return renderFinisherActionColumn(ui, actor, seatIndex);
   }
+  if (game.pendingTurnEnd) {
+    return `
+      <aside class="action-column" style="${colorVars(seatIndex)}">
+        <div class="panel action-panel turn-end-panel">
+          <div class="panel-head action-head">
+            <div>
+              <span class="eyebrow">回合收尾</span>
+              <h2>本回合行动已结束</h2>
+            </div>
+            <span class="panel-kicker">等待确认</span>
+          </div>
+          <div class="turn-end-art" aria-hidden="true">${icon('check')}</div>
+          <p class="selection-desc">
+            行动与动态效果已播放完毕。请点击棋盘上方的「<b>确认结束回合</b>」按钮，再结束本回合并交给下一位玩家。
+          </p>
+          <p class="mini-note">${icon('info')} 确认前不会扣除无敌 / 足力健计数，也不会切换玩家；额外回合、眩晕跳过与击杀奖励仍按正常规则结算。</p>
+        </div>
+      </aside>
+    `;
+  }
 
   // 选定行动后，右侧面板只保留目标选择与确认，避免重复信息并让确认按钮保持在视野内。
   if (ui.selection) {
@@ -2122,9 +2186,45 @@ export function renderTurnView(game: GameState, ui: UiState): string {
   const headingTail = inDuel ? ' 的死斗回合' : ' 的回合';
   const boardSize = inDuel ? DUEL_SIZE : game.boardSize;
   const publicMarks = boardMarksFor(game, inDuel ? 'duel' : 'main');
+  const debugBar =
+    game.debugMode && !actorState.isAi
+      ? (() => {
+          const blocked = !!game.pendingFinisher || !!game.pendingKillReward;
+          const blockedText = game.pendingKillReward
+            ? '请先领取击杀奖励，再确认结束回合。'
+            : game.pendingFinisher
+              ? '请先完成补刀结算（发动或放弃），再确认结束回合。'
+              : '调试模式：本次回合不会自动结束，可连续行动多次；完成后点击右侧按钮交给下一位玩家。';
+          return `
+            <div class="debug-turn-bar" role="status">
+              <span class="debug-turn-badge">DEBUG</span>
+              <span class="debug-turn-text">${escapeHtml(blockedText)}</span>
+              <button
+                type="button"
+                class="btn btn-primary btn-sm debug-end-btn"
+                data-action="debug-end-turn"
+                data-focus-key="debug-end-turn"
+                ${blocked ? 'disabled' : ''}
+              >${icon('check')}<span>确认结束回合</span></button>
+            </div>`;
+        })()
+      : '';
+  const pendingEndBar = game.pendingTurnEnd
+    ? `
+            <div class="turn-end-bar" role="status">
+              <span class="turn-end-badge">${icon('check')} 回合结束</span>
+              <span class="turn-end-text">行动与动态效果已播放完毕：确认后结束本回合，再交给下一位玩家。</span>
+              <button
+                type="button"
+                class="btn btn-primary btn-sm turn-end-btn"
+                data-action="confirm-end-turn"
+                data-focus-key="confirm-end-turn"
+              >${icon('check')}<span>确认结束回合</span></button>
+            </div>`
+    : '';
 
   return `
-    <div class="page turn-page" style="${colorVars(seat)}">
+    <div class="page turn-page${game.debugMode ? ' turn-page--debug' : ''}${game.pendingTurnEnd ? ' turn-page--pending-end' : ''}" style="${colorVars(seat)}">
       <div class="turn-grid">
         ${renderSideColumn(game, actorState, seat, inDuel)}
         <section class="board-column">
@@ -2133,11 +2233,13 @@ export function renderTurnView(game: GameState, ui: UiState): string {
               <div class="eyebrow">
                 <span class="turn-chip${inDuel ? ' turn-chip--duel' : ''}">${chip}</span>
                 <span>${orderText}</span>
+                ${game.debugMode ? '<span class="debug-chip">DEBUG</span>' : ''}
               </div>
               <h1><span class="name-accent">${escapeHtml(actorState.name)}</span>${headingTail}</h1>
             </div>
             <span class="privacy-pill">${icon('lock')} 只显示你的位置</span>
           </div>
+          ${pendingEndBar}${debugBar}
           <div class="panel board-panel${inDuel ? ' board-panel--duel' : ''}">
             ${renderTurnBoard(actorState, seat, visual.highlights, visual.previewKeys, boardSize, publicMarks, ui.battleFx)}
             ${boardMarksLegendHtml(publicMarks)}
@@ -2766,11 +2868,10 @@ export function renderReplayModal(game: GameState, ui: UiState): string {
   const resultText = game.result === 'winner' && winner ? `${winner.name} 获胜` : '平局';
   const atStart = index <= 0;
   const atEnd = index >= total - 1;
-  const isDuelBoard =
-    !!snapshot.duel &&
-    (snapshot.duel.stage === 'active' ||
-      snapshot.players.some((player) => player.inDuel && !!player.duelPosition));
+  const isDuelBoard = isReplayDuelSnapshot(snapshot);
   const replayMarks = replayMarksForSnapshot(snapshot, isDuelBoard);
+  const prevSnapshot = index > 0 ? steps[index - 1].snapshot : null;
+  const replayFx = buildReplayBattleFx(step, prevSnapshot);
 
   const playersHtml = snapshot.players
     .map((player, seatIndex) => {
@@ -2833,7 +2934,7 @@ export function renderReplayModal(game: GameState, ui: UiState): string {
           <div class="replay-head-main">
             <span class="eyebrow">${icon('history')} 对局回放 · 完整复盘</span>
             <h2 id="replay-title">《雾里棋》对局回放</h2>
-            <p class="replay-lead">${escapeHtml(resultText)} · 共 ${total} 步。对局已经结束，回放公开显示每一步的真实操作、位置与死斗过程。</p>
+            <p class="replay-lead">${escapeHtml(resultText)} · 共 ${total} 步。对局已经结束，回放公开显示每一步的真实操作、位置与死斗过程，并以动态效果逐步还原。</p>
           </div>
           <button
             type="button"
@@ -2856,7 +2957,7 @@ export function renderReplayModal(game: GameState, ui: UiState): string {
                 </div>
                 ${duelOrderHtml}
               </div>
-              ${renderReplayBoard(snapshot, replayMarks)}
+              ${renderReplayBoard(snapshot, replayMarks, replayFx)}
               ${boardMarksLegendHtml(replayMarks)}
             </div>
 
@@ -2950,13 +3051,14 @@ export function renderRefereeModal(game: GameState, ui: UiState): string {
     .map((player) => player.name)
     .join(' → ');
   const isDuel = game.phase === 'duel' && !!game.duel;
+  const debugPublic = game.debugMode && game.phase !== 'gameOver';
 
   return `
-    <div class="modal-backdrop" data-action="referee-backdrop">
-      <div class="modal referee-modal" role="dialog" aria-modal="true" aria-labelledby="referee-title">
+    <div class="modal-backdrop${debugPublic ? ' referee-backdrop--debug' : ''}" data-action="referee-backdrop">
+      <div class="modal referee-modal${debugPublic ? ' referee-modal--debug' : ''}" role="dialog" aria-modal="true" aria-labelledby="referee-title">
         <header class="modal-head">
           <div>
-            <span class="eyebrow">${icon('referee')} 对局结束 · 可公开查看</span>
+            <span class="eyebrow">${icon('referee')} ${debugPublic ? '调试模式 · 对局中公开' : '对局结束 · 可公开查看'}</span>
             <h2 id="referee-title">机器裁判面板</h2>
           </div>
           <button
@@ -2970,12 +3072,17 @@ export function renderRefereeModal(game: GameState, ui: UiState): string {
         </header>
 
         <div class="modal-body">
-          <div class="referee-warning referee-warning--public">
-            ${icon('eye')}
-            <span>对局已经结束，以下为可公开查看的完整复盘信息：全部真实位置、玩家完整状态与机器裁判记录。</span>
+          <div class="referee-warning ${debugPublic ? 'referee-warning--debug' : 'referee-warning--public'}">
+            ${icon(debugPublic ? 'sparkles' : 'eye')}
+            <span>${
+              debugPublic
+                ? '调试模式已开启：对局尚未结束，以下完整真实位置、玩家状态、秘密技能次数与机器裁判记录均对当前设备公开（仅用于调试）。'
+                : '对局已经结束，以下为可公开查看的完整复盘信息：全部真实位置、玩家完整状态与机器裁判记录。'
+            }</span>
           </div>
 
           <div class="referee-meta">
+            ${game.debugMode ? '<span class="meta-chip meta-chip--debug">调试模式：开启</span>' : ''}
             <span class="meta-chip">阶段：${phaseLabel(game)}</span>
             <span class="meta-chip">回合：${game.turnNumber}</span>
             <span class="meta-chip">当前：${actor ? escapeHtml(actor.name) : '—'}</span>

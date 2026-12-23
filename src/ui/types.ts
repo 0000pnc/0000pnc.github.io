@@ -53,6 +53,8 @@ export type HandoffState = {
  * 一次成功行动后的短暂战斗动态效果（只渲染一次，下一次 render 前自动清除）。
  * 只包含公开可见的行动信息与行动者的公开位置，不包含对手隐藏位置。
  */
+export type BattleFxTag = 'footStrength' | 'returnSpear' | 'stealth';
+
 export type BattleFx = {
   actionType: GameAction['type'];
   actorId: string;
@@ -68,6 +70,8 @@ export type BattleFx = {
   lineIndex?: number;
   direction?: Direction;
   killedIds: string[];
+  /** 被动/触发技能带来的额外视觉标签（属私密信息；对手公开版会被清空）。 */
+  tags?: BattleFxTag[];
 };
 
 export type UiState = {
@@ -78,6 +82,8 @@ export type UiState = {
     boardSize: number;
     /** 所有 AI 座位共用的难度（简单 / 普通 / 困难）。 */
     difficulty: AiDifficulty;
+    /** 调试模式：公开裁判面板；人类玩家可连续行动，直到手动「确认结束回合」。 */
+    debug: boolean;
     /** 固定保存 6 个席位，切换人数时不丢失已填写的名字与技能。 */
     entries: SetupEntry[];
   };

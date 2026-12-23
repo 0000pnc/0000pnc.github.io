@@ -117,6 +117,13 @@ export type GameConfig = {
   players: PlayerConfig[];
   /** 主棋盘尺寸 N×N（4~10，默认 6）。死斗地图固定 2×2。 */
   boardSize?: number;
+  /** 调试模式（默认关闭）：公开裁判面板；人类玩家可连续行动，直到手动结束回合。 */
+  debugMode?: boolean;
+  /**
+   * 非调试模式下人类玩家行动后是否等待手动「确认结束回合」（默认 false）。
+   * 界面创建对局时始终传 true；纯引擎测试默认自动推进回合。
+   */
+  confirmEndTurn?: boolean;
 };
 
 export type EngineResult =
@@ -241,6 +248,11 @@ export function createGame(config: GameConfig, rng: Rng = Math.random): GameStat
 
   const state: GameState = {
     boardSize,
+    debugMode: config.debugMode === true,
+    debugFootStrengthTriggered: false,
+    confirmEndTurn: config.confirmEndTurn === true,
+    pendingTurnEnd: false,
+    pendingTurnEndFootStrength: false,
     players,
     turnOrder,
     currentPlayerIndex: 0,
@@ -318,6 +330,7 @@ function pushReplayStep(
   actor: PlayerState,
   label: string,
   detail: string,
+  action?: GameAction,
 ): void {
   state.replay.push({
     index: state.replay.length,
@@ -326,6 +339,7 @@ function pushReplayStep(
     actorName: actor.name,
     label,
     detail,
+    ...(action ? { action: structuredClone(action) } : {}),
     snapshot: captureReplaySnapshot(state),
   });
 }
@@ -501,6 +515,9 @@ function applyEndOfOwnTurnCounters(actor: PlayerState, triggeredFootStrength: bo
 function finishOwnTurn(state: GameState, triggeredFootStrength: boolean): void {
   const actor = getMainActor(state);
   applyEndOfOwnTurnCounters(actor, triggeredFootStrength);
+  state.debugFootStrengthTriggered = false;
+  state.pendingTurnEnd = false;
+  state.pendingTurnEndFootStrength = false;
   state.turnNumber += 1;
 
   if (actor.alive && actor.extraTurns > 0) {
@@ -577,9 +594,38 @@ export function evaluateGameOver(state: GameState): boolean {
   return true;
 }
 
-/** 主棋盘阶段行动结算完成后的统一出口：先检查胜负，未结束才切换/继续回合。 */
-function concludeAction(state: GameState, triggeredFootStrength: boolean): void {
+/**
+ * 主棋盘阶段行动结算完成后的统一出口：
+ * - 先检查胜负，对局结束则不再推进回合；
+ * - 调试模式下，人类玩家行动后不自动结束回合（可连续操作，直到手动结束回合）；
+ * - 其他情况正常结算回合末计数并切换/继续回合。
+ * @param forceFinish 调试模式手动「确认结束回合」时强制结束当前回合。
+ */
+function concludeAction(
+  state: GameState,
+  triggeredFootStrength: boolean,
+  forceFinish = false,
+): void {
   if (evaluateGameOver(state)) return;
+  const actor = getMainActor(state);
+  if (!forceFinish && state.debugMode && actor.alive && !actor.isAi) {
+    if (triggeredFootStrength) state.debugFootStrengthTriggered = true;
+    return;
+  }
+  // 非调试模式：人类玩家行动与动画结束后等待手动确认；存在击杀奖励待领取时不暂停
+  // （先让玩家领取奖励并完成额外行动，额外行动结束后再进入确认）。
+  if (
+    !forceFinish &&
+    !state.debugMode &&
+    state.confirmEndTurn &&
+    actor.alive &&
+    !actor.isAi &&
+    !state.pendingKillReward
+  ) {
+    state.pendingTurnEnd = true;
+    state.pendingTurnEndFootStrength = triggeredFootStrength;
+    return;
+  }
   finishOwnTurn(state, triggeredFootStrength);
 }
 
@@ -697,6 +743,9 @@ function applyActionInternal(state: GameState, action: GameAction, rng: Rng): En
   if (state.phase === 'gameOver') return fail('对局已经结束，不能继续行动。');
   if (state.phase === 'picking' || (state.phase === 'duel' && state.duel?.stage === 'picking')) {
     return fail('选位阶段尚未完成，不能执行行动。');
+  }
+  if (state.pendingTurnEnd) {
+    return fail('本回合行动已结束：请先点击「确认结束回合」，再交给下一位玩家。');
   }
 
   // 击杀奖励待领取期间（主棋盘与死斗均适用）：只能先秘密学习一个技能或放弃学习。
@@ -896,9 +945,67 @@ export function applyAction(state: GameState, action: GameAction, rng: Rng = Mat
       actorBefore,
       label,
       detailParts.length > 0 ? detailParts.join(' ') : label,
+      action,
     );
   }
   return result;
+}
+
+/**
+ * 调试模式专用：人类玩家手动「确认结束回合」。
+ * - 仅调试模式、且当前行动者是存活的人类玩家时可用；
+ * - 必须先完成补刀 / 击杀奖励结算；
+ * - 手动结束会放弃当前剩余的额外行动回合（调试模式下可连续操作，不再需要眩晕/击杀的额外回合），
+ *   然后按正常回合收尾结算回合末计数、无敌倒计时、足力健标记与眩晕跳过回合，交给下一位玩家。
+ */
+export function endDebugTurn(state: GameState): EngineResult {
+  if (!state.debugMode) return fail('仅在调试模式下可以手动结束回合。');
+  if (state.phase === 'gameOver') return fail('对局已经结束，不能继续结束回合。');
+  const inDuelActive = state.phase === 'duel' && state.duel?.stage === 'active';
+  if (state.phase !== 'normal' && !inDuelActive) return fail('当前阶段不能结束回合。');
+  if (state.pendingKillReward) return fail('请先领取击杀奖励，再结束回合。');
+  if (state.pendingFinisher) return fail('请先完成补刀结算，再结束回合。');
+
+  const actor = getCurrentPlayer(state);
+  if (!actor.alive) return fail('当前玩家已死亡，无法结束回合。');
+  if (actor.isAi) return fail('AI 玩家不能手动结束回合。');
+
+  // 调试模式下的连续行动已经覆盖了额外回合；手动停止时直接交给下一位。
+  actor.extraTurns = 0;
+
+  if (inDuelActive) {
+    concludeDuelAction(state, false, true);
+  } else {
+    const triggeredFootStrength = state.debugFootStrengthTriggered;
+    state.debugFootStrengthTriggered = false;
+    concludeAction(state, triggeredFootStrength, true);
+  }
+  return ok(state);
+}
+
+/**
+ * 非调试模式专用：人类玩家在行动与动画播放完毕后点击「确认结束回合」。
+ * 此时行动已经结算，但回合收尾（回合末计数、无敌/足力健倒计时、额外回合消费、切换玩家与眩晕跳过）
+ * 尚未执行；确认后补上收尾，规则与原自动推进完全一致。
+ */
+export function confirmEndTurn(state: GameState): EngineResult {
+  if (state.debugMode) return fail('调试模式下请使用调试模式的结束回合。');
+  if (!state.pendingTurnEnd) return fail('当前没有等待确认结束的回合。');
+  const inDuelActive = state.phase === 'duel' && state.duel?.stage === 'active';
+  if (state.phase !== 'normal' && !inDuelActive) return fail('当前阶段不能确认结束回合。');
+  if (state.pendingKillReward) return fail('请先领取击杀奖励，再结束回合。');
+  if (state.pendingFinisher) return fail('请先完成补刀结算，再结束回合。');
+
+  state.pendingTurnEnd = false;
+  if (inDuelActive) {
+    state.pendingTurnEndFootStrength = false;
+    concludeDuelAction(state, false, true);
+  } else {
+    const triggeredFootStrength = state.pendingTurnEndFootStrength;
+    state.pendingTurnEndFootStrength = false;
+    concludeAction(state, triggeredFootStrength, true);
+  }
+  return ok(state);
 }
 
 // ---------------------------------------------------------------------------
@@ -1734,11 +1841,37 @@ function handleDuelNormalAttack(state: GameState, actor: PlayerState, target: Co
  * - 若只剩 1 人：结束死斗，存活者回到主棋盘原位置，主游戏继续；
  * - 若死斗中无存活者：直接判平局（即使场外还有存活玩家）。
  */
-function concludeDuelAction(state: GameState, triggeredFootStrength: boolean): void {
+function concludeDuelAction(
+  state: GameState,
+  triggeredFootStrength: boolean,
+  forceFinish = false,
+): void {
   const actor = getCurrentPlayer(state);
+  const aliveDuelists = getDuelOrderedPlayers(state).filter((player) => player.alive);
+
+  // 调试模式：人类玩家在死斗中同样可连续行动（仍有其他存活死斗者时保持当前行动者），
+  // 直到手动结束回合；若本次行动已分出死斗胜负，则仍照常结束死斗。
+  if (!forceFinish && state.debugMode && actor.alive && !actor.isAi && aliveDuelists.length > 1) {
+    return;
+  }
+  // 非调试模式：人类玩家在死斗中行动后同样等待「确认结束回合」；
+  // 击杀奖励待领取时先不暂停，让玩家完成领取与额外行动。
+  if (
+    !forceFinish &&
+    !state.debugMode &&
+    state.confirmEndTurn &&
+    actor.alive &&
+    !actor.isAi &&
+    aliveDuelists.length > 1 &&
+    !state.pendingKillReward
+  ) {
+    state.pendingTurnEnd = true;
+    state.pendingTurnEndFootStrength = false;
+    return;
+  }
+
   applyEndOfOwnTurnCounters(actor, triggeredFootStrength);
 
-  const aliveDuelists = getDuelOrderedPlayers(state).filter((player) => player.alive);
   if (aliveDuelists.length > 1) {
     // 击杀奖励（或眩晕）带来的额外行动：同一玩家立即继续死斗回合，不切换行动者。
     if (actor.alive && actor.extraTurns > 0) {

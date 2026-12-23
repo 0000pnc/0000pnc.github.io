@@ -297,6 +297,8 @@ export type ReplayStep = {
   label: string;
   /** 详细说明：公开结果 + 裁判侧完整记录（技能名、真实起止点、触发信息等）。 */
   detail: string;
+  /** 该步骤对应的真实行动（对局结束后公开，用于回放动态效果；选位步骤没有）。 */
+  action?: GameAction;
   /** 执行完该步骤后的完整状态快照。 */
   snapshot: ReplaySnapshot;
 };
@@ -304,6 +306,19 @@ export type ReplayStep = {
 export type GameState = {
   /** 主棋盘尺寸（N×N，4~10，默认 6）。 */
   boardSize: number;
+  /** 调试模式：对局中公开裁判面板；人类玩家可连续行动，直到手动「确认结束回合」。 */
+  debugMode: boolean;
+  /** 调试模式下一个完整回合内是否触发过足力健（手动结束回合时同步到 footStrengthUsedLastTurn）。 */
+  debugFootStrengthTriggered: boolean;
+  /**
+   * 普通对局（非调试）中，人类玩家行动与动画结束后需要点击「确认结束回合」才执行回合收尾。
+   * 引擎默认 false 以保持纯规则测试的自动回合推进；界面创建对局时始终开启。
+   */
+  confirmEndTurn: boolean;
+  /** 非调试模式下，当前人类玩家的行动已结算，等待点击「确认结束回合」。 */
+  pendingTurnEnd: boolean;
+  /** 等待确认结束期间保存本次行动是否触发过足力健，确认收尾时同步到 footStrengthUsedLastTurn。 */
+  pendingTurnEndFootStrength: boolean;
   /** 按入座配置顺序保存，颜色与身份索引依赖于此顺序。 */
   players: PlayerState[];
   /** 随机选位顺序，同时也是主棋盘行动顺序。 */

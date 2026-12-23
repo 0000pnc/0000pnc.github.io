@@ -30,7 +30,9 @@ import {
 import {
   EngineResult,
   applyAction,
+  confirmEndTurn,
   createGame,
+  endDebugTurn,
   pickStartPosition,
   validateGameConfig,
   type GameConfig,
@@ -51,9 +53,10 @@ import {
   chooseStartPosition,
   emergencyActions,
 } from '../ai/agent';
-import type { BattleFx, HandoffPurpose, Selection, SetupEntry, UiState } from './types';
+import type { BattleFx, BattleFxTag, HandoffPurpose, Selection, SetupEntry, UiState } from './types';
 import { initialOf } from './theme';
 import { renderBattleFxLayer, sanitizeBattleFxForPublic } from './board';
+import { morphHtml } from './morph';
 import {
   isSinglePlayerGame,
   renderAiView,
@@ -89,8 +92,8 @@ const AI_TURN_DELAY_MS = 720;
 /** 单人模式「AI 已全部行动完毕」提示条的展示时长（毫秒）。 */
 const NOTICE_DURATION_MS = 3000;
 const SINGLE_PLAYER_NOTICE = 'AI 已全部行动完毕';
-/** 对局回放自动播放时每步停留时长（毫秒）。 */
-const REPLAY_INTERVAL_MS = 1100;
+/** 对局回放自动播放时每步停留时长（毫秒）；略长于战斗动效，保证每步动态效果能完整播放。 */
+const REPLAY_INTERVAL_MS = 1250;
 /** 人类行动后战斗动态效果的展示时长（毫秒）；期间锁住点击，播放完毕再进入下一画面。 */
 const BATTLE_FX_DURATION_MS = 650;
 
@@ -120,6 +123,7 @@ function createInitialUiState(): UiState {
       count: DEFAULT_COUNT,
       boardSize: BOARD_SIZE,
       difficulty: DEFAULT_AI_DIFFICULTY,
+      debug: false,
       entries: createDefaultEntries(),
     },
     handoff: null,
@@ -189,6 +193,19 @@ function buildBattleFx(
   let lineType: LineType | undefined;
   let lineIndex: number | undefined;
   let direction: Direction | undefined;
+  const tags: BattleFxTag[] = [];
+  if (
+    playerHasSkill(actor, 'stealth') &&
+    (action.type === 'le' || action.type === 'walkTwo' || action.type === 'sprint')
+  ) {
+    tags.push('stealth');
+  }
+  if (action.type === 'walkTwo' && playerHasSkill(actor, 'returnSpear')) {
+    tags.push('returnSpear');
+  }
+  if (action.type === 'le' && action.footStrengthTwo) {
+    tags.push('footStrength');
+  }
 
   switch (action.type) {
     case 'le':
@@ -268,6 +285,7 @@ function buildBattleFx(
     ...(lineIndex !== undefined ? { lineIndex } : {}),
     ...(direction ? { direction } : {}),
     killedIds,
+    ...(tags.length > 0 ? { tags } : {}),
   };
 }
 
@@ -339,46 +357,14 @@ function scheduleReplayTick(): void {
 }
 
 /**
- * 回放步骤/播放状态变化时只原位更新回放弹窗内容：
- * - 不重建整个页面和 `.replay-modal`（避免每步都重播 modalIn 淡入动画造成闪烁）；
- * - 保留棋盘/时间线/侧栏的滚动位置与焦点。
+ * 回放步骤/播放状态变化时原地更新回放内容：
+ * - 渲染改为 DOM 原地同步（morph），未变化的 `.replay-modal` 节点不会被重建；
+ * - 不会重播 modalIn 淡入动画，棋盘/时间线/侧栏的滚动位置与焦点保持不变；
+ * - 每一步新增的战斗动态效果层会被插入并播放一次。
  */
 function refreshReplayModal(): void {
   if (!game || !ui.replayOpen) return;
-  const existing = root.querySelector<HTMLElement>('.replay-modal');
-  if (!existing) {
-    render();
-    return;
-  }
-  const main = existing.querySelector<HTMLElement>('.replay-main');
-  const side = existing.querySelector<HTMLElement>('.replay-side');
-  const timeline = existing.querySelector<HTMLElement>('.replay-timeline');
-  const mainScroll = main?.scrollTop ?? 0;
-  const sideScroll = side?.scrollTop ?? 0;
-  const timelineScroll = timeline?.scrollTop ?? 0;
-  const focusKey =
-    document.activeElement instanceof HTMLElement
-      ? document.activeElement.dataset.focusKey
-      : undefined;
-
-  const html = renderReplayModal(game, ui);
-  const template = document.createElement('template');
-  template.innerHTML = html;
-  const fresh = template.content.querySelector<HTMLElement>('.replay-modal');
-  if (!fresh) {
-    render();
-    return;
-  }
-  existing.innerHTML = fresh.innerHTML;
-
-  const nextMain = existing.querySelector<HTMLElement>('.replay-main');
-  const nextSide = existing.querySelector<HTMLElement>('.replay-side');
-  const nextTimeline = existing.querySelector<HTMLElement>('.replay-timeline');
-  if (nextMain) nextMain.scrollTop = mainScroll;
-  if (nextSide) nextSide.scrollTop = sideScroll;
-  if (nextTimeline) nextTimeline.scrollTop = timelineScroll;
-  restoreFocus(focusKey);
-  scrollReplayTimelineToCurrent();
+  render();
 }
 
 function setReplayStep(nextStep: number): void {
@@ -466,6 +452,8 @@ function startNewGame(config: GameConfig): void {
   lastConfig = {
     players: config.players.map((player) => ({ ...player })),
     boardSize: config.boardSize,
+    debugMode: config.debugMode,
+    confirmEndTurn: config.confirmEndTurn,
   };
   game = createGame(config);
   proceedAfterStateChange();
@@ -635,14 +623,34 @@ function proceedAfterStateChange(fromAi = false): void {
   else gotoHumanStep(actor.id, 'turn', fromAi);
 }
 
-function afterAction(stayOnSameTurn = false): void {
+function afterAction(stayOnSameTurn = false, expectedActorId?: string): void {
   if (!game) return;
   clearNotice();
 
-  // 人类玩家的补刀待结算 / 击杀奖励待领取 / 刚秘密学习完技能后的额外行动：
-  // 同一玩家继续操作，不进行隐私交接。
+  const activeTurn =
+    game.phase === 'normal' || (game.phase === 'duel' && game.duel?.stage === 'active');
+  const currentActor = activeTurn
+    ? (() => {
+        try {
+          return getCurrentPlayer(game);
+        } catch {
+          return undefined;
+        }
+      })()
+    : undefined;
+  // 调试模式：人类玩家行动后仍由同一玩家继续操作，直到手动点击「确认结束回合」。
+  const debugStay =
+    game.debugMode &&
+    expectedActorId !== undefined &&
+    currentActor?.id === expectedActorId &&
+    !currentActor.isAi;
+
+  // 人类玩家的补刀待结算 / 击杀奖励待领取 / 刚秘密学习完技能后的额外行动 / 调试连续行动 /
+  // 非调试模式下等待点击「确认结束回合」：同一玩家留在回合页，不提前进入下一屏。
   if (
     stayOnSameTurn ||
+    debugStay ||
+    game.pendingTurnEnd ||
     ((game.pendingFinisher || game.pendingKillReward) &&
       (game.phase === 'normal' || game.phase === 'duel'))
   ) {
@@ -661,7 +669,11 @@ function afterAction(stayOnSameTurn = false): void {
  * 这样人类玩家也能看到自己刚使用的技能效果（手电光束、打击、呐喊、学习新技能等），
  * 而不是页面立刻被交接屏 / AI 遮罩 / 下一回合替换。
  */
-function playBattleFxThenContinue(fx: BattleFx, stayOnSameTurn = false): void {
+function playBattleFxThenContinue(
+  fx: BattleFx,
+  stayOnSameTurn = false,
+  expectedActorId?: string,
+): void {
   const board = root.querySelector<HTMLElement>('.board-grid');
   const reducedMotion =
     typeof window.matchMedia === 'function' &&
@@ -669,7 +681,7 @@ function playBattleFxThenContinue(fx: BattleFx, stayOnSameTurn = false): void {
   const overlay = renderBattleFxLayer(fx, fx.boardSize);
   ui.battleFx = null;
   if (!board || !overlay || reducedMotion) {
-    afterAction(stayOnSameTurn);
+    afterAction(stayOnSameTurn, expectedActorId);
     return;
   }
   for (const existing of board.querySelectorAll('.board-fx-layer')) existing.remove();
@@ -679,7 +691,7 @@ function playBattleFxThenContinue(fx: BattleFx, stayOnSameTurn = false): void {
   battleFxTimer = window.setTimeout(() => {
     battleFxTimer = null;
     battleFxLock = false;
-    afterAction(stayOnSameTurn);
+    afterAction(stayOnSameTurn, expectedActorId);
   }, BATTLE_FX_DURATION_MS);
 }
 
@@ -700,7 +712,7 @@ function submitAction(action: GameAction): void {
   const fx = buildBattleFx(action, actorBefore, game, aliveBefore);
   ui.battleFx = fx;
   const stayOnSameTurn = action.type === 'learnSkill' || action.type === 'skipLearnSkill';
-  playBattleFxThenContinue(fx, stayOnSameTurn);
+  playBattleFxThenContinue(fx, stayOnSameTurn, actorBefore.id);
 }
 
 // ---------------------------------------------------------------------------
@@ -886,10 +898,22 @@ function handleClick(event: MouseEvent): void {
       return;
     }
 
+    case 'toggle-debug': {
+      if (game) return;
+      ui.setup.debug = !ui.setup.debug;
+      ui.error = null;
+      render();
+      return;
+    }
+
     case 'start-game': {
       if (game) return;
       const config: GameConfig = {
         boardSize: ui.setup.boardSize,
+        debugMode: ui.setup.debug,
+        // 界面中对局始终要求人类玩家在行动与动画结束后点击「确认结束回合」；
+        // 调试模式走连续行动与手动结束回合逻辑，此开关不产生额外影响。
+        confirmEndTurn: true,
         players: ui.setup.entries.slice(0, ui.setup.count).map((entry) => ({
           name: entry.name.trim(),
           skillId: entry.skillId,
@@ -1250,11 +1274,50 @@ function handleClick(event: MouseEvent): void {
     }
 
     case 'open-referee': {
-      // 对局进行中由机器裁判自动结算，不开放裁判面板；仅结算页（对局结束后）可公开查看。
-      if (!game || ui.screen !== 'result') return;
+      // 普通对局：对局进行中不开放裁判面板，仅结算页可公开查看；
+      // 调试模式：对局中公开裁判面板，可在选位、回合、雾散、结算页随时打开。
+      if (!game) return;
+      const refereeAllowed = ui.screen === 'result' || (game.debugMode && ui.screen !== 'setup');
+      if (!refereeAllowed) return;
       ui.refereeOpen = true;
       render();
       focusRefereeClose();
+      return;
+    }
+
+    case 'debug-end-turn': {
+      if (!game || !game.debugMode) return;
+      if (ui.screen !== 'turn') return;
+      clearNotice();
+      const result = endDebugTurn(game);
+      if (!result.ok) {
+        ui.error = result.error;
+        render();
+        return;
+      }
+      resetTurnUi();
+      ui.battleFx = null;
+      ui.error = null;
+      ui.refereeOpen = false;
+      proceedAfterStateChange();
+      return;
+    }
+
+    case 'confirm-end-turn': {
+      if (!game || game.debugMode) return;
+      if (ui.screen !== 'turn') return;
+      clearNotice();
+      const result = confirmEndTurn(game);
+      if (!result.ok) {
+        ui.error = result.error;
+        render();
+        return;
+      }
+      resetTurnUi();
+      ui.battleFx = null;
+      ui.error = null;
+      ui.refereeOpen = false;
+      proceedAfterStateChange();
       return;
     }
 
@@ -1275,6 +1338,8 @@ function handleClick(event: MouseEvent): void {
       startNewGame({
         players: lastConfig.players.map((player) => ({ ...player })),
         boardSize: lastConfig.boardSize,
+        debugMode: lastConfig.debugMode,
+        confirmEndTurn: lastConfig.confirmEndTurn,
       });
       return;
     }
@@ -1544,7 +1609,12 @@ function render(): void {
   const html = renderAppShell();
   // 战斗动态效果只随下一次渲染播放一次，避免后续点击/重绘重复触发。
   ui.battleFx = null;
-  root.innerHTML = html;
+  // 旧的动态效果层先移除：这样本次 HTML 中的新效果层会被当作新节点插入并重新播放动画，
+  // 同时避免旧效果层被 DOM 同步误复用。
+  for (const oldFx of Array.from(root.querySelectorAll('.board-fx-layer'))) oldFx.remove();
+  // 原地更新 DOM（不整体 innerHTML 重建）：低性能设备不再因整页重绘而闪黑，
+  // 输入框焦点、滚动位置与正在进行的动画也能保留。
+  morphHtml(root, html);
   restoreFocus(focusKey);
   scrollLogsToBottom();
   scrollReplayTimelineToCurrent();

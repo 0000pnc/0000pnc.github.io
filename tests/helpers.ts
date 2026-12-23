@@ -35,10 +35,17 @@ export type PlayerSpec = {
 };
 
 /** 创建并完成选位的对局；固定行动顺序为 p1 → p2 → …，当前行动者为 p1。 */
-export function started(specs: PlayerSpec[], boardSize?: number): GameState {
+export function started(
+  specs: PlayerSpec[],
+  boardSize?: number,
+  debugMode = false,
+  confirmEndTurn = false,
+): GameState {
   const state = createGame(
     {
       ...(boardSize !== undefined ? { boardSize } : {}),
+      ...(debugMode ? { debugMode: true } : {}),
+      ...(confirmEndTurn ? { confirmEndTurn: true } : {}),
       players: specs.map((spec, index) => ({
         name: spec.name ?? `玩家${index + 1}`,
         skillId: spec.skillId,

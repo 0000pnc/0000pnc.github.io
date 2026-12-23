@@ -14,6 +14,7 @@ import {
 } from '../src/engine/turnEngine';
 import { buildObservation } from '../src/ai/observation';
 import { chooseAction, chooseDuelStartPosition, chooseStartPosition } from '../src/ai/agent';
+import { buildReplayBattleFx, isReplayDuelSnapshot } from '../src/ui/replayFx';
 import { FIXED_RNG, attempt, c, current, must, started } from './helpers';
 
 function mulberry32(seed: number): () => number {
@@ -25,6 +26,98 @@ function mulberry32(seed: number): () => number {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
+
+describe('对局回放动态效果', () => {
+  it('选位与移动/技能步骤会生成与战斗一致的动态效果数据', () => {
+    const state = started([
+      { name: '甲', skillId: 'sprint', at: '1a' },
+      { name: '乙', skillId: 'flashlight', at: '6f' },
+    ]);
+    // 选位步骤：在落点播放一次扩散涟漪。
+    const pickFx = buildReplayBattleFx(state.replay[0], null)!;
+    expect(pickFx.actionType).toBe('domain');
+    expect(pickFx.from).toEqual(c('1a'));
+    expect(pickFx.cells).toEqual([c('1a')]);
+    expect(pickFx.boardSize).toBe(6);
+    expect(pickFx.inDuel).toBe(false);
+
+    // 行动步骤保存真实 action 并据此还原起点与落点。
+    const beforeSprint = state.replay.length;
+    must(state, { type: 'sprint', to: c('3c') });
+    const sprintStep = state.replay[beforeSprint];
+    expect(sprintStep.action).toEqual({ type: 'sprint', to: c('3c') });
+    const sprintFx = buildReplayBattleFx(sprintStep, state.replay[beforeSprint - 1].snapshot)!;
+    expect(sprintFx.actionType).toBe('sprint');
+    expect(sprintFx.from).toEqual(c('1a'));
+    expect(sprintFx.to).toEqual(c('3c'));
+    expect(sprintFx.cells).toEqual([c('3c')]);
+
+    const beamState = started([
+      { name: '甲', skillId: 'flashlight', at: '3c' },
+      { name: '乙', skillId: 'bow', at: '4d' },
+    ]);
+    must(beamState, { type: 'flashlight', lineType: 'row', index: 2 });
+    const beamStep = beamState.replay[beamState.replay.length - 1];
+    const beamFx = buildReplayBattleFx(beamStep, beamState.replay[beamState.replay.length - 2].snapshot)!;
+    expect(beamFx.actionType).toBe('flashlight');
+    expect(beamFx.from).toEqual(c('3c'));
+    expect(beamFx.lineType).toBe('row');
+    expect(beamFx.lineIndex).toBe(2);
+  });
+
+  it('击杀、重击与死斗步骤的动态效果覆盖目标格、阵亡者与 2×2 棋盘', () => {
+    const state = started([
+      { name: '甲', skillId: 'goldenBlade', at: '1a' },
+      { name: '乙', skillId: 'bow', at: '2b' },
+      { name: '丙', skillId: 'flashlight', at: '6f' },
+    ]);
+    const beforeKill = state.replay.length;
+    must(state, { type: 'goldenBlade', target: c('2b') });
+    const killStep = state.replay[beforeKill];
+    const killFx = buildReplayBattleFx(killStep, state.replay[beforeKill - 1].snapshot)!;
+    expect(killFx.actionType).toBe('goldenBlade');
+    expect(killFx.from).toEqual(c('1a'));
+    expect(killFx.target).toEqual(c('2b'));
+    expect(killFx.killedIds).toEqual(['p2']);
+
+    const strikeState = started([
+      { name: '甲', skillId: 'heavyStrike', at: '3c' },
+      { name: '乙', skillId: 'bow', at: '6f' },
+    ]);
+    const beforeStrike = strikeState.replay.length;
+    must(strikeState, { type: 'heavyStrike' });
+    const strikeStep = strikeState.replay[beforeStrike];
+    const strikeFx = buildReplayBattleFx(strikeStep, strikeState.replay[beforeStrike - 1].snapshot)!;
+    expect(strikeFx.actionType).toBe('heavyStrike');
+    expect(strikeFx.cells).toHaveLength(8);
+    expect(strikeFx.cells).not.toContainEqual(c('3c')); // 重击不含自己格
+
+    const duelState = started([
+      { name: '甲', skillId: 'domain', at: '3c' },
+      { name: '乙', skillId: 'bow', at: '3d' },
+      { name: '丙', skillId: 'flashlight', at: '3b' },
+      { name: '丁', skillId: 'flashlight', at: '6f' },
+    ]);
+    must(duelState, { type: 'domain' }, FIXED_RNG);
+    expect(isReplayDuelSnapshot(duelState.replay[duelState.replay.length - 1].snapshot)).toBe(false);
+    expect(pickStartPosition(duelState, 'p1', c('1a')).ok).toBe(true);
+    expect(pickStartPosition(duelState, 'p2', c('1b')).ok).toBe(true);
+    expect(pickStartPosition(duelState, 'p3', c('2a')).ok).toBe(true);
+    const beforeDuelAction = duelState.replay.length;
+    must(duelState, { type: 'normalAttack', target: c('1b') });
+    const duelKillStep = duelState.replay[beforeDuelAction];
+    const duelFx = buildReplayBattleFx(
+      duelKillStep,
+      duelState.replay[beforeDuelAction - 1].snapshot,
+    )!;
+    expect(isReplayDuelSnapshot(duelKillStep.snapshot)).toBe(true);
+    expect(duelFx.inDuel).toBe(true);
+    expect(duelFx.boardSize).toBe(2);
+    expect(duelFx.from).toEqual(c('1a'));
+    expect(duelFx.target).toEqual(c('1b'));
+    expect(duelFx.killedIds).toEqual(['p2']);
+  });
+});
 
 describe('对局回放记录（引擎）', () => {
   it('每次秘密选位都会生成回放步骤，并保存执行后的真实状态快照', () => {

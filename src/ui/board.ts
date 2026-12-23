@@ -18,6 +18,7 @@ import {
   quadrantOf,
 } from '../engine/state';
 import { cx } from './dom';
+import { isReplayDuelSnapshot } from './replayFx';
 import { colorVars, tokenMarkup } from './theme';
 import type { BattleFx } from './types';
 
@@ -112,29 +113,32 @@ function cellQuadrantHtml(coord: Coord, size: number): string {
  */
 export function sanitizeBattleFxForPublic(fx: BattleFx | null | undefined): BattleFx | null {
   if (!fx) return null;
-  switch (fx.actionType) {
+  // 公开版不携带任何被动/触发标签（例如隐秘、足力健、回马枪），避免泄露秘密技能。
+  const base: BattleFx = { ...fx };
+  delete base.tags;
+  switch (base.actionType) {
     case 'shout':
-      return { ...fx, skillId: null, cells: fx.cells.map((cell) => ({ ...cell })) };
+      return { ...base, skillId: null, cells: base.cells.map((cell) => ({ ...cell })) };
     case 'flashlight':
-      return { ...fx, skillId: null, from: null, to: null, target: null, cells: [] };
+      return { ...base, skillId: null, from: null, to: null, target: null, cells: [] };
     case 'heavyStrike':
     case 'spikes':
       return {
-        ...fx,
+        ...base,
         skillId: null,
-        cells: fx.cells.map((cell) => ({ ...cell })),
-        killedIds: [...fx.killedIds],
+        cells: base.cells.map((cell) => ({ ...cell })),
+        killedIds: [...base.killedIds],
       };
     case 'crush':
       // 只公开被攻击的格子，不公开使用者位置。
       return {
-        ...fx,
+        ...base,
         skillId: null,
         from: null,
         to: null,
         target: null,
-        cells: fx.cells.map((cell) => ({ ...cell })),
-        killedIds: [...fx.killedIds],
+        cells: base.cells.map((cell) => ({ ...cell })),
+        killedIds: [...base.killedIds],
       };
     case 'normalAttack':
     case 'goldenBlade':
@@ -143,18 +147,18 @@ export function sanitizeBattleFxForPublic(fx: BattleFx | null | undefined): Batt
     case 'curse': {
       // 金刀/补刀在公开日志里不显示技能名，按普通攻击的目标格效果展示，避免泄露秘密技能。
       const publicType =
-        fx.actionType === 'goldenBlade' || fx.actionType === 'finisherAttack'
+        base.actionType === 'goldenBlade' || base.actionType === 'finisherAttack'
           ? 'normalAttack'
-          : fx.actionType;
+          : base.actionType;
       return {
-        ...fx,
+        ...base,
         actionType: publicType,
         skillId: null,
         from: null,
         to: null,
-        target: fx.target ? { ...fx.target } : null,
-        cells: fx.cells.map((cell) => ({ ...cell })),
-        killedIds: [...fx.killedIds],
+        target: base.target ? { ...base.target } : null,
+        cells: base.cells.map((cell) => ({ ...cell })),
+        killedIds: [...base.killedIds],
       };
     }
     default:
@@ -172,14 +176,19 @@ export function renderBattleFxLayer(fx: BattleFx | null | undefined, size: numbe
   const pctX = (coord: Coord): number => ((coord.col + 0.5) / size) * 100;
   const pctY = (coord: Coord): number => ((coord.row - 0.5) / size) * 100;
   const styleAt = (coord: Coord): string => `left:${pctX(coord)}%;top:${pctY(coord)}%;`;
+  const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
+  const angleRad = (from: Coord, to: Coord): number => Math.atan2(to.row - from.row, to.col - from.col);
+  const svgWrap = (inner: string): string =>
+    `<svg class="fx-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${inner}</svg>`;
+  const tags = new Set(fx.tags ?? []);
   const parts: string[] = [];
 
-  // 所有被攻击/影响的格子：脉冲光环。
-  for (const cell of fx.cells) {
-    parts.push(`<span class="fx-cell-pulse" style="${styleAt(cell)}"></span>`);
+  // 所有被攻击/影响的格子：脉冲光环（按顺序略微错开）。
+  for (let index = 0; index < fx.cells.length; index += 1) {
+    parts.push(`<span class="fx-cell-pulse" style="${styleAt(fx.cells[index])};--fx-i:${index};"></span>`);
   }
 
-  // 手电光束：横/竖贯穿所选行或列。
+  // 手电光束：横/竖贯穿所选行或列 + 镜头光晕（仅自己/回放可见起点）。
   if (fx.actionType === 'flashlight' && fx.lineIndex !== undefined && fx.lineType) {
     if (fx.lineType === 'row') {
       const top = ((fx.lineIndex + 0.5) / size) * 100;
@@ -189,14 +198,52 @@ export function renderBattleFxLayer(fx: BattleFx | null | undefined, size: numbe
       parts.push(`<span class="fx-beam fx-beam--col" style="left:${left}%;"></span>`);
     }
   }
-
-  // 位移轨迹（了 / 走 2 步 / 疾跑）。
-  if ((fx.actionType === 'le' || fx.actionType === 'walkTwo' || fx.actionType === 'sprint') && fx.from && fx.to) {
+  if (fx.actionType === 'flashlight' && fx.from) {
     parts.push(
-      `<svg class="fx-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-        <line class="fx-trail fx-trail--${fx.actionType}" x1="${pctX(fx.from)}" y1="${pctY(fx.from)}" x2="${pctX(fx.to)}" y2="${pctY(fx.to)}" />
-      </svg>`,
+      `<span class="fx-beam-flare" style="${styleAt(fx.from)}"></span>`,
+      `<span class="fx-floating-label fx-floating-label--flashlight" style="${styleAt(fx.from)}">手电！</span>`,
     );
+  }
+
+  // 位移轨迹（了 / 走 2 步 / 疾跑）+ 被动特化。
+  if ((fx.actionType === 'le' || fx.actionType === 'walkTwo' || fx.actionType === 'sprint') && fx.from && fx.to) {
+    const from = fx.from;
+    const to = fx.to;
+    parts.push(
+      svgWrap(
+        `<line class="fx-trail fx-trail--${fx.actionType}" x1="${pctX(from)}" y1="${pctY(from)}" x2="${pctX(to)}" y2="${pctY(to)}" />`,
+      ),
+    );
+    if (fx.actionType === 'sprint') {
+      for (let i = 1; i <= 4; i += 1) {
+        const t = i / 5;
+        parts.push(
+          `<span class="fx-ghost" style="left:${lerp(pctX(from), pctX(to), t)}%;top:${lerp(pctY(from), pctY(to), t)}%;--gi:${i};"></span>`,
+        );
+      }
+    }
+    if (tags.has('footStrength')) {
+      [0.25, 0.55, 0.85].forEach((t, index) => {
+        parts.push(
+          `<span class="fx-footprint" style="left:${lerp(pctX(from), pctX(to), t)}%;top:${lerp(pctY(from), pctY(to), t)}%;--fi:${index};"></span>`,
+        );
+      });
+      parts.push(
+        `<span class="fx-floating-label fx-floating-label--speed" style="${styleAt(to)}">足力健 · 2 格</span>`,
+      );
+    }
+    if (tags.has('returnSpear') && fx.actionType === 'walkTwo') {
+      parts.push(
+        `<span class="fx-spear" style="${styleAt(from)}"><i></i></span>`,
+        `<span class="fx-floating-label fx-floating-label--spear" style="${styleAt(from)}">回马枪！</span>`,
+      );
+    }
+    if (tags.has('stealth')) {
+      parts.push(
+        `<span class="fx-stealth-wisp" style="${styleAt(from)}"><i></i><i></i><i></i></span>`,
+        `<span class="fx-stealth-wisp fx-stealth-wisp--end" style="${styleAt(to)}"><i></i><i></i><i></i></span>`,
+      );
+    }
   }
 
   // 定向打击连线（普通攻击 / 补刀 / 金刀 / 弓箭 / 诅咒 / 大压 / 回马枪）。
@@ -213,13 +260,97 @@ export function renderBattleFxLayer(fx: BattleFx | null | undefined, size: numbe
       fx.actionType === 'walkTwo')
   ) {
     parts.push(
-      `<svg class="fx-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-        <line class="fx-strike fx-strike--${fx.actionType}" x1="${pctX(fx.from)}" y1="${pctY(fx.from)}" x2="${pctX(lineTarget)}" y2="${pctY(lineTarget)}" />
-      </svg>`,
+      svgWrap(
+        `<line class="fx-strike fx-strike--${fx.actionType}" x1="${pctX(fx.from)}" y1="${pctY(fx.from)}" x2="${pctX(lineTarget)}" y2="${pctY(lineTarget)}" />`,
+      ),
     );
   }
 
-  // 以行动者为中心的光环 / 呐喊 / 护盾 / 学习奖励。
+  // 普通攻击：命中爆裂。
+  if (fx.actionType === 'normalAttack' && lineTarget) {
+    parts.push(
+      `<span class="fx-hit-burst" style="${styleAt(lineTarget)}"><i></i><i></i><i></i><i></i><i></i><i></i></span>`,
+    );
+  }
+
+  // 补刀：交叉二连斩。
+  if (fx.actionType === 'finisherAttack' && lineTarget) {
+    parts.push(
+      `<span class="fx-double-slash" style="${styleAt(lineTarget)}"><i></i><i></i></span>`,
+      `<span class="fx-hit-burst fx-hit-burst--finisher" style="${styleAt(lineTarget)}"><i></i><i></i><i></i><i></i><i></i><i></i></span>`,
+    );
+  }
+
+  // 金刀：金色弯月刀光。
+  if (fx.actionType === 'goldenBlade' && fx.from && lineTarget) {
+    const rot = angleRad(fx.from, lineTarget);
+    parts.push(
+      `<span class="fx-gold-arc" style="${styleAt(lineTarget)};--rot:${rot}rad"><i></i><i></i></span>`,
+    );
+  }
+
+  // 弓箭：从行动者飞向目标格的箭矢 + 命中冲击。
+  if (fx.actionType === 'bow' && fx.from && fx.target) {
+    const from = fx.from;
+    const target = fx.target;
+    const rot = angleRad(from, target);
+    parts.push(
+      `<span class="fx-arrow" style="--fx:${pctX(from)}%;--fy:${pctY(from)}%;--tx:${pctX(target)}%;--ty:${pctY(target)}%;--rot:${rot}rad"><i class="fx-arrow-shaft"></i><i class="fx-arrow-head"></i><i class="fx-arrow-fletch"></i></span>`,
+      `<span class="fx-arrow-hit" style="${styleAt(target)}"><i></i><i></i></span>`,
+    );
+  }
+
+  // 诅咒：目标格整格染成紫色并浮现咒印。
+  if (fx.actionType === 'curse' && fx.target) {
+    parts.push(
+      `<span class="fx-curse-cell" style="${styleAt(fx.target)}"><i></i><i></i></span>`,
+      `<span class="fx-curse-mark" style="${styleAt(fx.target)}">咒</span>`,
+    );
+  }
+
+  // 重击：以行动者为中心的地震冲击波 + 12 道放射裂纹。
+  if (fx.actionType === 'heavyStrike' && fx.from) {
+    const from = fx.from;
+    parts.push(`<span class="fx-shockwave" style="${styleAt(from)}"><i></i><i></i><i></i></span>`);
+    const cx = pctX(from);
+    const cy = pctY(from);
+    const span = 100 / size;
+    const clamp = (value: number): number => Math.max(0, Math.min(100, value));
+    const rays = Array.from({ length: 12 }, (_, index) => {
+      const angle = ((index * 30 - 90) * Math.PI) / 180;
+      const r1 = span * 0.5;
+      const r2 = span * (index % 2 === 0 ? 1.45 : 1.05);
+      return `<line class="fx-heavy-ray" x1="${clamp(cx + Math.cos(angle) * r1).toFixed(2)}" y1="${clamp(cy + Math.sin(angle) * r1).toFixed(2)}" x2="${clamp(cx + Math.cos(angle) * r2).toFixed(2)}" y2="${clamp(cy + Math.sin(angle) * r2).toFixed(2)}" pathLength="1" style="--ri:${index};" />`;
+    }).join('');
+    parts.push(svgWrap(`<g class="fx-heavy-rays">${rays}</g>`));
+    if (!isDuelBoard) parts.push(`<span class="fx-impact" style="${styleAt(from)}"></span>`);
+  }
+
+  // 尖刺：每个被攻击格冒出多根尖刺。
+  if (fx.actionType === 'spikes') {
+    for (const cell of fx.cells) {
+      parts.push(
+        `<span class="fx-spike-patch" style="${styleAt(cell)}"><i></i><i></i><i></i><i></i></span>`,
+      );
+    }
+    if (fx.from && !isDuelBoard) {
+      parts.push(`<span class="fx-impact" style="${styleAt(fx.from)}"></span>`);
+    }
+  }
+
+  // 大压：朝指定方向推出三道压力箭头，末端产生重压冲击。
+  if (fx.actionType === 'crush' && fx.from && fx.direction) {
+    const deg = { right: 0, down: 90, left: 180, up: -90 }[fx.direction];
+    parts.push(
+      `<span class="fx-crush-wave" style="${styleAt(fx.from)};--rot:${deg}deg"><i></i><i></i><i></i></span>`,
+    );
+    const last = fx.cells[fx.cells.length - 1];
+    if (last) {
+      parts.push(`<span class="fx-crush-impact" style="${styleAt(last)}"><i></i><i></i></span>`);
+    }
+  }
+
+  // 以行动者为中心的光环 / 呐喊 / 护盾 / 眩晕 / 领域 / 学习奖励 / 信息扫描。
   if (fx.from) {
     if (fx.actionType === 'shout') {
       parts.push(
@@ -228,16 +359,27 @@ export function renderBattleFxLayer(fx: BattleFx | null | undefined, size: numbe
       );
     }
     if (fx.actionType === 'invincible') {
-      parts.push(`<span class="fx-shield" style="${styleAt(fx.from)}"></span>`);
+      parts.push(
+        `<span class="fx-shield" style="${styleAt(fx.from)}"><i></i></span>`,
+        `<span class="fx-floating-label fx-floating-label--shield" style="${styleAt(fx.from)}">无敌！</span>`,
+      );
     }
     if (fx.actionType === 'stun') {
       parts.push(
         `<span class="fx-stun-ring" style="${styleAt(fx.from)}"></span>`,
+        `<span class="fx-stun-orbit" style="${styleAt(fx.from)}"><i>✦</i><i>✦</i><i>✦</i></span>`,
         `<span class="fx-floating-label fx-floating-label--stun" style="${styleAt(fx.from)}">眩晕！</span>`,
       );
     }
     if (fx.actionType === 'domain') {
-      parts.push(`<span class="fx-domain-ripple" style="${styleAt(fx.from)}"></span>`);
+      const zoneWidth = (3 / size) * 100;
+      const zoneLeft = ((fx.from.col - 1) / size) * 100;
+      const zoneTop = ((fx.from.row - 2) / size) * 100;
+      parts.push(
+        `<span class="fx-domain-zone" style="left:${zoneLeft}%;top:${zoneTop}%;width:${zoneWidth}%;height:${zoneWidth}%;"><i></i></span>`,
+        `<span class="fx-domain-ripple" style="${styleAt(fx.from)}"></span>`,
+        `<span class="fx-floating-label fx-floating-label--domain" style="${styleAt(fx.from)}">领域展开！</span>`,
+      );
     }
     if (fx.actionType === 'learnSkill' || fx.actionType === 'skipLearnSkill') {
       parts.push(
@@ -247,14 +389,18 @@ export function renderBattleFxLayer(fx: BattleFx | null | undefined, size: numbe
         }</span>`,
       );
     }
-    if (fx.actionType === 'curse' && fx.target) {
-      parts.push(`<span class="fx-curse-mark" style="${styleAt(fx.target)}">咒</span>`);
+    if (fx.actionType === 'searchArea' || fx.actionType === 'inspectLine') {
+      parts.push(
+        `<span class="fx-scan" style="${styleAt(fx.from)}"><i></i><i></i><i></i></span>`,
+        `<span class="fx-floating-label fx-floating-label--info" style="${styleAt(fx.from)}">${
+          fx.actionType === 'searchArea' ? '搜区！' : '查行列！'
+        }</span>`,
+      );
     }
-    if (
-      (fx.actionType === 'heavyStrike' || fx.actionType === 'spikes') &&
-      !isDuelBoard
-    ) {
-      parts.push(`<span class="fx-impact" style="${styleAt(fx.from)}"></span>`);
+    if (fx.actionType === 'declineFinisher') {
+      parts.push(
+        `<span class="fx-floating-label fx-floating-label--info" style="${styleAt(fx.from)}">放弃补刀</span>`,
+      );
     }
   }
 
@@ -262,7 +408,7 @@ export function renderBattleFxLayer(fx: BattleFx | null | undefined, size: numbe
     parts.push(`<span class="fx-kill-flash"></span>`);
   }
 
-  return `<div class="board-fx-layer" data-fx="${fx.actionType}" aria-hidden="true">${parts.join('')}</div>`;
+  return `<div class="board-fx-layer" data-fx="${fx.actionType}" style="--fx-size:${size};" aria-hidden="true">${parts.join('')}</div>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -523,9 +669,12 @@ export function replayMarksForSnapshot(
  * 并遵循与局内相同的显示原则：攻击格显示「×」、阵亡玩家位置公开显示一轮。
  * 死斗阶段（选位中出现死斗站位或死斗进行中）使用 2×2 棋盘；其余时候使用 N×N 主棋盘。
  */
-export function renderReplayBoard(snapshot: ReplaySnapshot, marks?: BoardPublicMarks): string {
-  const hasDuelPositions = snapshot.players.some((player) => player.inDuel && !!player.duelPosition);
-  const isDuel = !!snapshot.duel && (snapshot.duel.stage === 'active' || hasDuelPositions);
+export function renderReplayBoard(
+  snapshot: ReplaySnapshot,
+  marks?: BoardPublicMarks,
+  fx?: BattleFx | null,
+): string {
+  const isDuel = isReplayDuelSnapshot(snapshot);
   const size = isDuel ? DUEL_SIZE : snapshot.boardSize;
   const publicMarks = marks ?? replayMarksForSnapshot(snapshot, isDuel);
   const byCoord = new Map<string, Array<{ player: ReplayPlayerSnapshot; seatIndex: number }>>();
@@ -582,6 +731,7 @@ export function renderReplayBoard(snapshot: ReplaySnapshot, marks?: BoardPublicM
     'board-frame--referee board-frame--replay',
     '',
     isDuel ? '对局回放：死斗 2×2 真实站位' : '对局回放：全部存活玩家真实位置',
+    renderBattleFxLayer(fx, size),
   );
 }
 

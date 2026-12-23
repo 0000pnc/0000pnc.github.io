@@ -85,6 +85,85 @@ function demoBeamRow(row: number, delay: number): string {
   const y = ((row - 0.5) / DEMO_SIZE) * 100;
   return `<span class="demo-beam demo-beam--row" style="top:${y}%;--t:${delay}s"></span>`;
 }
+function demoAt(key: string, extra = ''): string {
+  const point = demoXY(key);
+  return `left:${point.x}%;top:${point.y}%;${extra}`;
+}
+function demoAngle(from: string, to: string): number {
+  const a = parseCoord(from);
+  const b = parseCoord(to);
+  if (!a || !b) return 0;
+  return Math.atan2(b.row - a.row, b.col - a.col);
+}
+/** v2.2 特化演示部件：与局内/回放使用同一套视觉语言（仅动画循环方式适配演示时间轴）。 */
+function demoSpikeCluster(delay: number): string {
+  return `<span class="demo-spike-cluster" style="--t:${delay}s"><i></i><i></i><i></i><i></i></span>`;
+}
+function demoCurseFill(delay: number): string {
+  return `<span class="demo-curse-fill demo-show" style="--t:${delay}s"><i></i></span><span class="demo-curse-glyph demo-pop" style="--t:${delay}s">咒</span>`;
+}
+function demoArrow(from: string, to: string, delay: number): string {
+  const a = demoXY(from);
+  const b = demoXY(to);
+  return `<span class="demo-arrow" style="--fx:${a.x}%;--fy:${a.y}%;--tx:${b.x}%;--ty:${b.y}%;--rot:${demoAngle(from, to)}rad;--t:${delay}s"><i class="demo-arrow-shaft"></i><i class="demo-arrow-head"></i><i class="demo-arrow-fletch"></i></span><span class="demo-arrow-hit" style="left:${b.x}%;top:${b.y}%;--t:${delay}s"><i></i><i></i></span>`;
+}
+function demoGoldArc(from: string, to: string, delay: number): string {
+  const b = demoXY(to);
+  return `<span class="demo-gold-arc" style="left:${b.x}%;top:${b.y}%;--rot:${demoAngle(from, to)}rad;--t:${delay}s"><i></i><i></i></span>`;
+}
+function demoDoubleSlash(key: string, delay: number): string {
+  return `<span class="demo-double-slash" style="${demoAt(key)}--t:${delay}s"><i></i><i></i></span>`;
+}
+function demoHitBurst(key: string, delay: number): string {
+  return `<span class="demo-hit-burst" style="${demoAt(key)}--t:${delay}s"><i></i><i></i><i></i><i></i><i></i><i></i></span>`;
+}
+function demoShockwave(key: string, delay: number): string {
+  return `<span class="demo-shockwave" style="${demoAt(key)}--t:${delay}s"><i></i><i></i><i></i></span>`;
+}
+function demoCrushWave(from: string, delay: number): string {
+  return `<span class="demo-crush-wave" style="${demoAt(from)}--t:${delay}s"><i></i><i></i><i></i></span>`;
+}
+function demoGhosts(from: string, to: string, delay: number): string {
+  const a = demoXY(from);
+  const b = demoXY(to);
+  return [1, 2, 3, 4]
+    .map((step) => {
+      const t = step / 5;
+      const x = a.x + (b.x - a.x) * t;
+      const y = a.y + (b.y - a.y) * t;
+      return `<span class="demo-ghost demo-pop" style="left:${x}%;top:${y}%;--t:${(delay + step * 0.04).toFixed(2)}s"></span>`;
+    })
+    .join('');
+}
+function demoFootprints(from: string, to: string, delay: number): string {
+  const a = demoXY(from);
+  const b = demoXY(to);
+  return [0.28, 0.56, 0.84]
+    .map((t, index) => {
+      const x = a.x + (b.x - a.x) * t;
+      const y = a.y + (b.y - a.y) * t;
+      return `<span class="demo-footprint demo-pop" style="left:${x}%;top:${y}%;--t:${(delay + index * 0.08).toFixed(2)}s"></span>`;
+    })
+    .join('');
+}
+function demoSpear(key: string, delay: number): string {
+  return `<span class="demo-spear" style="${demoAt(key)}--t:${delay}s"><i></i></span>`;
+}
+function demoWisp(key: string, delay: number): string {
+  return `<span class="demo-wisp" style="${demoAt(key)}--t:${delay}s"><i></i><i></i><i></i></span>`;
+}
+function demoHex(delay: number): string {
+  return `<span class="demo-hex demo-pop" style="--t:${delay}s"></span>`;
+}
+function demoDomainZone(key: string, delay: number): string {
+  const point = demoXY(key);
+  const cell = 100 / DEMO_SIZE;
+  const width = cell * 3;
+  return `<span class="demo-domain-zone demo-show" style="left:${point.x - width / 2}%;top:${point.y - width / 2}%;width:${width}%;height:${width}%;--t:${delay}s"><i></i></span>`;
+}
+function demoStunStars(): string {
+  return `<span class="demo-stun-stars"><i>✦</i><i>✦</i><i>✦</i></span>`;
+}
 function demoHp(value: string, showAt: number, hideAt?: number): string {
   const inner =
     hideAt !== undefined
@@ -142,12 +221,12 @@ function flashlightDemo(): SkillDemoSpec {
   const rowCells = ['3a', '3b', '3c', '3d', '3e', '3f'];
   const cells: Record<string, string> = {
     '1a': demoStaticHidden(),
-    '3c': demoActorLayer() + demoFx('info', 0.4),
-    '3e': demoHiddenOpponent(1.0) + demoFx('info', 0.4),
+    '3c': demoActorLayer() + demoFx('flashlight', 0.4),
+    '3e': demoHiddenOpponent(1.0) + demoFx('flashlight', 0.4),
   };
   for (const key of rowCells) {
     if (key === '3c' || key === '3e') continue;
-    cells[key] = demoFx('info', 0.4);
+    cells[key] = demoFx('flashlight', 0.4);
   }
   return {
     title: '照一行，公开整行所有存活玩家',
@@ -174,7 +253,7 @@ function heavyStrikeDemo(): SkillDemoSpec {
   return {
     title: '先公开自己，再攻击周围一圈 8 格',
     duration: 6.4,
-    stage: demoBoard(cells, demoSvg(ring)),
+    stage: demoBoard(cells, `${demoSvg(ring)}${demoShockwave('3c', 0.8)}`),
     steps: [
       { at: 0.2, text: '确认后先<b>公开自己的位置</b>：3c' },
       { at: 0.9, text: '攻击周围一圈 <b>8 格</b>（不含自己格）' },
@@ -194,7 +273,7 @@ function goldenBladeDemo(): SkillDemoSpec {
   return {
     title: '斜对角一刀：公开日志不显示技能名',
     duration: 6.4,
-    stage: demoBoard(cells, demoSvg(demoLine('3c', '2d', 0.9, 'gold'))),
+    stage: demoBoard(cells, `${demoSvg(demoLine('3c', '2d', 0.9, 'gold'))}${demoGoldArc('3c', '2d', 0.9)}`),
     steps: [
       { at: 0.2, text: '选择斜对角相邻 1 格（例：3c → <b>2d</b>）' },
       { at: 1.0, text: '命中并淘汰对手，该格显示「×」' },
@@ -211,7 +290,7 @@ function bowDemo(): SkillDemoSpec {
   return {
     title: '全场任意一格，一箭命中',
     duration: 6.4,
-    stage: demoBoard(cells, demoSvg(demoLine('3c', '1a', 0.5, 'gold'))),
+    stage: demoBoard(cells, `${demoSvg(demoLine('3c', '1a', 0.5, 'gold'))}${demoArrow('3c', '1a', 0.5)}`),
     steps: [
       { at: 0.2, text: '选择场上<b>任意一格</b>作为目标（这里是 1a）' },
       { at: 0.9, text: '箭矢飞向目标格，距离不限' },
@@ -227,6 +306,8 @@ function curseDemo(): SkillDemoSpec {
       demoOpponentDying(2.5) +
       demoFx('curse', 0.4) +
       demoFx('curse', 2.1) +
+      demoCurseFill(0.4) +
+      demoCurseFill(2.1) +
       demoX(2.5) +
       demoHp('1', 0, 0.9) +
       demoHp('0.5', 0.9, 2.5) +
@@ -253,7 +334,7 @@ function footStrengthDemo(): SkillDemoSpec {
   return {
     title: '「了」可以选择走 2 格（仍不公开位置）',
     duration: 6.4,
-    stage: demoBoard(cells, demoMover('3c', '3e', 0.8)),
+    stage: demoBoard(cells, `${demoMover('3c', '3e', 0.8)}${demoFootprints('3c', '3e', 0.8)}`),
     steps: [
       { at: 0.2, text: '选择普通操作「了」时启用足力健' },
       { at: 0.9, text: '本回合可走 <b>2 格</b>（可拐弯），仍然不公开位置' },
@@ -271,7 +352,7 @@ function sprintDemo(): SkillDemoSpec {
   return {
     title: '至多 6 格：出发位置与落点都不公开',
     duration: 6.4,
-    stage: demoBoard(cells, demoMover('3c', '1e', 0.6)),
+    stage: demoBoard(cells, `${demoMover('3c', '1e', 0.6)}${demoGhosts('3c', '1e', 0.55)}`),
     steps: [
       { at: 0.2, text: '本回合移动<b>至多 6 格</b>（可拐弯、可不走满）' },
       { at: 0.9, text: '3c → 1e：不公开出发位置，也不公开落点' },
@@ -298,13 +379,13 @@ function stunDemo(): SkillDemoSpec {
     <div class="demo-stun-stage">
       <div class="demo-stun-duelists">
         <div class="demo-stun-side demo-pop" style="--t:0.2s">
-          <span class="demo-stun-token">${actorToken()}</span>
+          <span class="demo-stun-token">${actorToken()}${demoStunStars()}</span>
           <b>你</b>
           <span class="demo-tag demo-tag--good">额外行动 +2</span>
         </div>
         <div class="demo-stun-mid demo-pop" style="--t:0.5s">仅双人模式</div>
         <div class="demo-stun-side demo-pop" style="--t:0.2s">
-          <span class="demo-stun-token">${opponentToken()}</span>
+          <span class="demo-stun-token">${opponentToken()}${demoStunStars()}</span>
           <b>对手</b>
           <span class="demo-tag demo-tag--danger">跳过回合 ×2</span>
         </div>
@@ -330,9 +411,9 @@ function spikesDemo(): SkillDemoSpec {
     '3c': demoActorLayer() + demoFx('reveal', 0.3),
   };
   for (const key of targets) {
-    cells[key] = demoFx('attack', 0.7);
+    cells[key] = demoFx('attack', 0.7) + demoSpikeCluster(0.7);
   }
-  cells['1c'] = demoOpponentDying(1.5) + demoX(1.5) + demoFx('attack', 0.7);
+  cells['1c'] = demoOpponentDying(1.5) + demoX(1.5) + demoFx('attack', 0.7) + demoSpikeCluster(0.7);
   return {
     title: '十字距离 1 与 2 的 8 格同时攻击',
     duration: 6.4,
@@ -355,7 +436,10 @@ function crushDemo(): SkillDemoSpec {
   return {
     title: '选一个方向，压制距离 1~3 的格子',
     duration: 6.4,
-    stage: demoBoard(cells, demoSvg(demoLine('3c', '3f', 0.5, 'attack'))),
+    stage: demoBoard(
+      cells,
+      `${demoSvg(demoLine('3c', '3f', 0.5, 'attack'))}${demoCrushWave('3c', 0.55)}`,
+    ),
     steps: [
       { at: 0.2, text: '选择上下左右一个方向（例：<b>→ 右</b>）' },
       { at: 0.9, text: '攻击该方向距离 <b>1~3</b> 的格子：3d、3e、3f' },
@@ -373,7 +457,7 @@ function finisherDemo(): SkillDemoSpec {
   return {
     title: '普通攻击未命中，立即追加一次普通攻击',
     duration: 7.0,
-    stage: demoBoard(cells),
+    stage: demoBoard(cells, `${demoDoubleSlash('3b', 1.55)}${demoHitBurst('3b', 1.55)}`),
     steps: [
       { at: 0.2, text: '普通攻击 3d：未命中任何其他玩家' },
       { at: 1.1, text: '触发「补刀」：可<b>立即追加一次普通攻击</b>' },
@@ -384,7 +468,12 @@ function finisherDemo(): SkillDemoSpec {
 
 function invincibleDemo(): SkillDemoSpec {
   const cells: Record<string, string> = {
-    '3c': demoActorLayer() + demoFx('shield', 0.3) + demoFx('shield', 1.2) + demoBadge('免疫', 1.2, 'good'),
+    '3c':
+      demoActorLayer() +
+      demoFx('shield', 0.3) +
+      demoFx('shield', 1.2) +
+      demoHex(1.2) +
+      demoBadge('免疫', 1.2, 'good'),
     '3d': demoOpponentLayer(),
   };
   const pips = [1, 2, 3, 4, 5]
@@ -423,7 +512,7 @@ function domainDemo(): SkillDemoSpec {
   cells['4d'] = demoOpponentLayer() + demoFx('info', 0.4);
   const main = demoBoard(
     cells,
-    demoSvg(`${demoLine('2b', '3c', 0.9, 'info')}${demoLine('4d', '3c', 0.9, 'info')}`),
+    `${demoSvg(`${demoLine('2b', '3c', 0.9, 'info')}${demoLine('4d', '3c', 0.9, 'info')}`)}${demoDomainZone('3c', 0.4)}`,
   );
   const stage = `
     <div class="demo-domain-stage">
@@ -459,7 +548,7 @@ function returnSpearDemo(): SkillDemoSpec {
   return {
     title: '「走 2 步」离开时，攻击出发点上的其他玩家',
     duration: 7.0,
-    stage: demoBoard(cells, demoMover('3c', '3e', 0.6)),
+    stage: demoBoard(cells, `${demoMover('3c', '3e', 0.6)}${demoSpear('3c', 1.1)}`),
     steps: [
       { at: 0.2, text: '你与对手同在 3c；选择普通操作「<b>走 2 步</b>」' },
       { at: 1.1, text: '离开时攻击出发点 3c 的其他玩家（<b>不伤自己</b>）' },
@@ -484,7 +573,7 @@ function stealthDemo(): SkillDemoSpec {
   return {
     title: '不能被搜区 / 查行列指定，但不免疫手电',
     duration: 7.2,
-    stage: demoBoard(cells, `${demoBeamRow(3, 2.5)}${badges}`),
+    stage: demoBoard(cells, `${demoBeamRow(3, 2.5)}${badges}${demoWisp('3c', 0.35)}`),
     steps: [
       { at: 0.2, text: '搜区与查行列都<b>不能指定你</b>为目标' },
       { at: 1.4, text: '对手只能换目标或改用其他方式' },
