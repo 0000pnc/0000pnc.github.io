@@ -33,17 +33,21 @@ function entryText(version: string): string {
 }
 
 describe('版本更新日志', () => {
-  it('当前版本为 v2.2，位于日志最上方，并保留 v2.1 / v2.0 / v1.5 / v1.4 / v1.3 ~ v1.0 历史记录', () => {
-    expect(CURRENT_VERSION).toBe('v2.2');
+  it('当前版本为 v3.0，位于日志最上方，并保留 v2.2 / v2.1 / v2.0 / v1.5 / v1.4 / v1.3 ~ v1.0 历史记录', () => {
+    expect(CURRENT_VERSION).toBe('v3.0');
     expect(RULES_VERSION).toBe('v1.0');
-    expect(CHANGELOG.length).toBeGreaterThanOrEqual(9);
-    expect(CHANGELOG[0].version).toBe('v2.2');
+    expect(CHANGELOG.length).toBeGreaterThanOrEqual(10);
+    expect(CHANGELOG[0].version).toBe('v3.0');
     expect(CHANGELOG[0].tag).toBe('当前版本');
     expect(latestChangelog()).toBe(CHANGELOG[0]);
 
+    const v22 = CHANGELOG.find((entry) => entry.version === 'v2.2');
+    expect(v22).toBeDefined();
+    expect(v22?.tag).toBe('上一版本');
+
     const v21 = CHANGELOG.find((entry) => entry.version === 'v2.1');
     expect(v21).toBeDefined();
-    expect(v21?.tag).toBe('上一版本');
+    expect(v21?.tag).toBe('历史版本');
 
     const v20 = CHANGELOG.find((entry) => entry.version === 'v2.0');
     expect(v20).toBeDefined();
@@ -96,6 +100,21 @@ describe('版本更新日志', () => {
   });
 
   it('各版本日志保留简洁的玩家向关键改动，不包含 AI 或技术实现条目', () => {
+    const v30Text = entryText('v3.0');
+    expect(v30Text).toContain('薛定谔模式');
+    expect(v30Text).toContain('可能位置集合');
+    expect(v30Text).toContain('缩圈');
+    expect(v30Text).toContain('4×4');
+    expect(v30Text).toContain('手动报告');
+    expect(v30Text).toContain('报告信息框');
+    expect(v30Text).toContain('分享');
+    expect(v30Text).toContain('#replay=');
+    expect(v30Text).toContain('性能优化');
+    expect(v30Text).toContain('滚动');
+    expect(v30Text).not.toContain('AI');
+    expect(v30Text).not.toContain('测试');
+    expect(v30Text).not.toContain('工程');
+
     const v22Text = entryText('v2.2');
     expect(v22Text).toContain('调试模式');
     expect(v22Text).toContain('裁判面板');

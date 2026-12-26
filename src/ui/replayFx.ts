@@ -53,14 +53,15 @@ export function buildReplayBattleFx(
 ): BattleFx | null {
   const snapshot = step.snapshot;
 
-  // 选位步骤：在落点上播放一次扩散涟漪，表示该玩家在此落子。
+  // 选位步骤：使用专用的 pick / duelPick 效果（选位光环 +「秘密选位 / 死斗选位」浮标），
+  // 不能复用「领域」效果，否则回放里会被误显示为「领域展开！」。
   if (step.kind === 'pick' || step.kind === 'duelPick') {
     const coord = snapshotPosition(snapshot, step.actorId);
     const isDuel = step.kind === 'duelPick' || isReplayDuelSnapshot(snapshot);
     const boardSize = isDuel ? DUEL_SIZE : snapshot.boardSize;
     if (!coord || !isInside(coord, boardSize)) return null;
     return {
-      actionType: 'domain',
+      actionType: step.kind === 'duelPick' ? 'duelPick' : 'pick',
       actorId: step.actorId,
       actorName: step.actorName,
       skillId: null,

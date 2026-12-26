@@ -14,6 +14,7 @@ import {
 } from '../src/engine/turnEngine';
 import { buildObservation } from '../src/ai/observation';
 import { chooseAction, chooseDuelStartPosition, chooseStartPosition } from '../src/ai/agent';
+import { renderReplayBoard } from '../src/ui/board';
 import { buildReplayBattleFx, isReplayDuelSnapshot } from '../src/ui/replayFx';
 import { FIXED_RNG, attempt, c, current, must, started } from './helpers';
 
@@ -35,11 +36,18 @@ describe('对局回放动态效果', () => {
     ]);
     // 选位步骤：在落点播放一次扩散涟漪。
     const pickFx = buildReplayBattleFx(state.replay[0], null)!;
-    expect(pickFx.actionType).toBe('domain');
+    expect(pickFx.actionType).toBe('pick');
     expect(pickFx.from).toEqual(c('1a'));
     expect(pickFx.cells).toEqual([c('1a')]);
     expect(pickFx.boardSize).toBe(6);
     expect(pickFx.inDuel).toBe(false);
+    // 选位特效不能误用领域：「秘密选位」而非「领域展开！」。
+    const pickHtml = renderReplayBoard(state.replay[0].snapshot, undefined, pickFx);
+    expect(pickHtml).toContain('秘密选位');
+    expect(pickHtml).toContain('fx-pick-ring');
+    expect(pickHtml).not.toContain('领域展开');
+    expect(pickHtml).not.toContain('fx-domain-zone');
+    expect(pickHtml).not.toContain('fx-domain-ripple');
 
     // 行动步骤保存真实 action 并据此还原起点与落点。
     const beforeSprint = state.replay.length;

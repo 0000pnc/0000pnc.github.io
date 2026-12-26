@@ -381,6 +381,14 @@ export function renderBattleFxLayer(fx: BattleFx | null | undefined, size: numbe
         `<span class="fx-floating-label fx-floating-label--domain" style="${styleAt(fx.from)}">领域展开！</span>`,
       );
     }
+    if (fx.actionType === 'pick' || fx.actionType === 'duelPick') {
+      parts.push(
+        `<span class="fx-pick-ring" style="${styleAt(fx.from)}"></span>`,
+        `<span class="fx-floating-label fx-floating-label--pick" style="${styleAt(fx.from)}">${
+          fx.actionType === 'duelPick' ? '死斗选位' : '秘密选位'
+        }</span>`,
+      );
+    }
     if (fx.actionType === 'learnSkill' || fx.actionType === 'skipLearnSkill') {
       parts.push(
         `<span class="fx-learn" style="${styleAt(fx.from)}"><i></i><i></i><i></i></span>`,

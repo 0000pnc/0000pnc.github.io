@@ -10668,3 +10668,1007 @@ body::after {
   color: #b8fff2;
   background: rgba(95, 214, 196, 0.12);
 }
+
+/* ---------- 回放选位专用特效（不再复用「领域展开」） ---------- */
+.board-fx-layer[data-fx="pick"] {
+  --fx-color: #8fe3ff;
+  --fx-color-soft: rgba(143, 227, 255, 0.28);
+}
+.board-fx-layer[data-fx="duelPick"] {
+  --fx-color: #cbb8ff;
+  --fx-color-soft: rgba(203, 184, 255, 0.3);
+}
+.fx-pick-ring {
+  position: absolute;
+  width: calc(100% / var(--fx-size, 6) * 1.18);
+  height: calc(100% / var(--fx-size, 6) * 1.18);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 2;
+}
+.fx-pick-ring::before,
+.fx-pick-ring::after {
+  content: "";
+  position: absolute;
+  inset: 18%;
+  border-radius: 50%;
+  border: 2px solid var(--fx-color);
+  box-shadow: 0 0 14px var(--fx-color), inset 0 0 10px var(--fx-color-soft);
+  opacity: 0;
+  animation: fxPickRing 0.95s ease-out both;
+}
+.fx-pick-ring::after {
+  inset: 32%;
+  border-style: dashed;
+  animation-delay: 0.12s;
+}
+@keyframes fxPickRing {
+  0% { opacity: 0; transform: scale(0.35) rotate(0deg); }
+  22% { opacity: 1; }
+  100% { opacity: 0; transform: scale(1.35) rotate(80deg); }
+}
+.fx-floating-label--pick {
+  color: #e8fbff;
+  border-color: rgba(143, 227, 255, 0.55);
+}
+
+/* ==========================================================================
+   v3.0：模式选择 / 薛定谔模式 / 回放分享弹窗
+   ========================================================================== */
+
+.mode-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(183, 166, 255, 0.5);
+  background: rgba(183, 166, 255, 0.14);
+  color: #e4dcff;
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.mode-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 12px 0 14px;
+  max-width: 520px;
+}
+.mode-btn {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 11px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: rgba(5, 9, 19, 0.45);
+  color: var(--text-soft);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease, transform 0.18s ease;
+}
+.mode-btn:hover {
+  border-color: rgba(245, 185, 66, 0.45);
+  transform: translateY(-1px);
+}
+.mode-btn.is-active {
+  border-color: rgba(245, 185, 66, 0.75);
+  background: linear-gradient(135deg, rgba(245, 185, 66, 0.2), rgba(95, 214, 196, 0.08));
+  box-shadow: 0 10px 26px -18px rgba(245, 185, 66, 0.9);
+}
+.mode-btn > span:last-child {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.mode-btn b {
+  color: var(--text);
+  font-size: 13.5px;
+}
+.mode-btn.is-active b {
+  color: #ffe4b0;
+}
+.mode-btn small {
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+.mode-btn-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  border: 1px solid rgba(158, 216, 207, 0.18);
+  background: rgba(158, 216, 207, 0.08);
+  color: #b8fff2;
+}
+.mode-btn-icon .icon {
+  width: 17px;
+  height: 17px;
+}
+
+.schro-skill-selects {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.schro-skill-select {
+  min-width: 0;
+  padding-left: 6px;
+  padding-right: 18px;
+  font-size: 11px;
+  background-position: right 4px center;
+}
+.schro-ai-fixed {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(183, 166, 255, 0.28);
+  background: rgba(183, 166, 255, 0.08);
+  color: var(--text-soft);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.schro-ai-fixed .icon {
+  flex: none;
+  margin-top: 2px;
+  width: 16px;
+  height: 16px;
+  color: #d8ccff;
+}
+
+/* ---------- 薛定谔模式：单屏布局 ---------- */
+.schro-grid {
+  display: grid;
+  grid-template-columns: 292px minmax(0, 1fr) 326px;
+  gap: 14px;
+  align-items: start;
+}
+.schro-main,
+.schro-side,
+.schro-action-column {
+  min-width: 0;
+}
+.schro-side {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.schro-players-card,
+.schro-log-card {
+  padding: 14px;
+}
+.schro-player-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.schro-player-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.025);
+}
+.schro-player-row.is-current {
+  border-color: rgba(245, 185, 66, 0.36);
+  background: color-mix(in srgb, var(--pc, var(--gold)) 12%, rgba(8, 20, 24, 0.6));
+}
+.schro-player-row.is-dead {
+  opacity: 0.5;
+}
+.schro-player-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.schro-player-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+.schro-player-skills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+.schro-skill-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 6px;
+  border: 1px solid rgba(158, 216, 207, 0.16);
+  background: rgba(158, 216, 207, 0.07);
+  color: var(--text-soft);
+  font-size: 10px;
+  white-space: nowrap;
+}
+.schro-skill-chip i {
+  font-style: normal;
+  color: var(--gold-strong);
+  font-family: var(--font-mono);
+}
+.schro-player-stats {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.schro-hp,
+.schro-vp {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--text-soft);
+}
+.schro-hp .icon,
+.schro-vp .icon {
+  width: 11px;
+  height: 11px;
+  color: var(--gold);
+}
+.schro-hp.is-zero {
+  color: #ff9b9b;
+}
+.schro-status {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 700;
+}
+.schro-status.is-current {
+  background: rgba(245, 185, 66, 0.18);
+  color: #ffe0a6;
+}
+.schro-status.is-alive {
+  background: rgba(95, 214, 196, 0.14);
+  color: #b8fff2;
+}
+.schro-status.is-out {
+  background: rgba(255, 125, 125, 0.12);
+  color: #ffb3b3;
+}
+.schro-log-scroll {
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.schro-main .turn-heading {
+  margin-bottom: 10px;
+}
+.schro-heading h1 {
+  margin-top: 4px;
+}
+
+.shrink-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  padding: 8px 11px;
+  border-radius: 13px;
+  border: 1px solid rgba(158, 216, 207, 0.18);
+  background: rgba(8, 22, 27, 0.6);
+  color: var(--text-soft);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.shrink-banner b {
+  color: #fff1d6;
+}
+.shrink-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 7px;
+  font-size: 10.5px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.shrink-badge .icon {
+  width: 12px;
+  height: 12px;
+}
+.shrink-banner--warning {
+  border-color: rgba(255, 176, 92, 0.46);
+  background: linear-gradient(120deg, rgba(255, 176, 92, 0.14), rgba(255, 176, 92, 0.03));
+  color: #ffe6c6;
+}
+.shrink-banner--warning .shrink-badge {
+  background: rgba(255, 176, 92, 0.2);
+  color: #ffd29a;
+}
+.shrink-banner--active {
+  border-color: rgba(255, 125, 125, 0.55);
+  background: linear-gradient(120deg, rgba(255, 125, 125, 0.16), rgba(255, 125, 125, 0.04));
+  color: #ffdada;
+}
+.shrink-banner--active .shrink-badge {
+  background: rgba(255, 125, 125, 0.22);
+  color: #ffc2c2;
+}
+.shrink-banner--done .shrink-badge {
+  background: rgba(95, 214, 196, 0.16);
+  color: #b8fff2;
+}
+
+/* ---------- 报告信息框（棋盘上方） ---------- */
+.schro-report-box {
+  margin-bottom: 10px;
+  padding: 11px 13px 12px;
+  border-radius: 16px;
+  border: 1px solid rgba(245, 185, 66, 0.42);
+  background:
+    radial-gradient(90% 120% at 12% 0%, color-mix(in srgb, var(--pc, var(--gold)) 15%, transparent), transparent 62%),
+    linear-gradient(180deg, rgba(14, 36, 40, 0.92), rgba(7, 21, 25, 0.94));
+  box-shadow: 0 14px 30px -24px rgba(0, 0, 0, 0.9);
+}
+.schro-report-box--idle {
+  border-color: rgba(158, 216, 207, 0.2);
+}
+.schro-report-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin-bottom: 7px;
+}
+.schro-report-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 7px;
+  border: 1px solid rgba(245, 185, 66, 0.35);
+  background: rgba(245, 185, 66, 0.12);
+  color: #ffe0a6;
+  font-size: 10.5px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.schro-report-badge .icon {
+  width: 12px;
+  height: 12px;
+}
+.schro-report-player {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  color: var(--text);
+}
+.schro-report-hint {
+  flex: 1 1 220px;
+  min-width: 0;
+  color: #ffd7a3;
+  font-size: 11px;
+  line-height: 1.45;
+  text-align: right;
+}
+.schro-report-box--idle .schro-report-hint {
+  color: var(--muted);
+}
+.schro-report-question {
+  margin: 0 0 9px;
+  color: #f2fbf8;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.6;
+}
+.schro-report-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.schro-answer-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.schro-report-controls .btn {
+  min-height: 32px;
+  padding: 6px 11px;
+  font-size: 12px;
+}
+.schro-player-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.schro-line-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.schro-line-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.schro-line-btn {
+  padding: 5px 9px;
+  border-radius: 9px;
+  border: 1px solid rgba(158, 216, 207, 0.24);
+  background: rgba(158, 216, 207, 0.08);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.schro-line-btn:hover {
+  border-color: rgba(245, 185, 66, 0.55);
+  background: rgba(245, 185, 66, 0.12);
+}
+.schro-coord-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--schro-size, 6), minmax(0, 1fr));
+  gap: 4px;
+  max-width: 560px;
+}
+.schro-coord-btn {
+  padding: 5px 2px;
+  border-radius: 8px;
+  border: 1px solid rgba(158, 216, 207, 0.2);
+  background: rgba(158, 216, 207, 0.06);
+  color: var(--text-soft);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.schro-coord-btn:hover:not(:disabled) {
+  border-color: rgba(245, 185, 66, 0.55);
+  color: #ffe4b0;
+  background: rgba(245, 185, 66, 0.1);
+}
+.schro-coord-btn.is-selected {
+  border-color: #ffe08a;
+  background: rgba(245, 185, 66, 0.24);
+  color: #fff7e3;
+  box-shadow: 0 0 14px -4px rgba(245, 185, 66, 0.8);
+}
+.schro-coord-btn:disabled {
+  opacity: 0.25;
+  cursor: not-allowed;
+}
+.schro-crush-actions {
+  justify-content: space-between;
+}
+.schro-report-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 7px 0 0;
+  color: #ffc5c5;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.schro-report-error .icon {
+  flex: none;
+  margin-top: 2px;
+  width: 14px;
+  height: 14px;
+}
+
+/* ---------- 薛定谔公开棋盘 ---------- */
+.schro-board-panel {
+  padding: 12px;
+}
+.schro-board-wrap {
+  width: min(100%, 560px);
+  margin: 0 auto;
+}
+.schro-board-top {
+  display: flex;
+  gap: 22px;
+  margin-bottom: 4px;
+}
+.schro-board-top > span {
+  width: 18px;
+  flex: none;
+}
+.schro-col-labels {
+  flex: 1;
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  text-align: center;
+}
+.schro-board-main {
+  display: flex;
+  gap: 4px;
+  align-items: stretch;
+}
+.schro-row-labels {
+  width: 18px;
+  flex: none;
+  display: grid;
+  grid-template-rows: repeat(auto-fit, 1fr);
+  align-items: center;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  text-align: center;
+}
+.schro-board {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+  aspect-ratio: 1;
+}
+.schro-cell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 0;
+  border-radius: 9px;
+  border: 1px solid rgba(158, 216, 207, 0.13);
+  background:
+    radial-gradient(circle at 30% 18%, rgba(158, 216, 207, 0.07), transparent 55%),
+    linear-gradient(150deg, rgba(20, 52, 54, 0.72), rgba(6, 22, 24, 0.9));
+  overflow: hidden;
+}
+.schro-cell-coord {
+  position: absolute;
+  right: 3px;
+  bottom: 2px;
+  color: rgba(158, 216, 207, 0.38);
+  font-family: var(--font-mono);
+  font-size: 8px;
+  pointer-events: none;
+}
+.schro-cell--removed {
+  border-color: rgba(255, 125, 125, 0.25);
+  background:
+    repeating-linear-gradient(135deg, rgba(255, 125, 125, 0.1) 0 5px, transparent 5px 10px),
+    rgba(8, 12, 16, 0.82);
+}
+.schro-cell--removed .schro-cell-coord {
+  opacity: 0.35;
+}
+.schro-cell--preview {
+  border-color: rgba(255, 176, 92, 0.65);
+  background:
+    repeating-linear-gradient(135deg, rgba(255, 176, 92, 0.16) 0 6px, transparent 6px 12px),
+    rgba(30, 20, 10, 0.7);
+  box-shadow: inset 0 0 14px -4px rgba(255, 176, 92, 0.65);
+}
+.schro-cell--attacked {
+  border-color: rgba(255, 125, 125, 0.55);
+  background: linear-gradient(145deg, rgba(84, 35, 46, 0.78), rgba(35, 17, 30, 0.92));
+}
+.schro-cell--revealed {
+  border-color: rgba(95, 214, 196, 0.55);
+  box-shadow: inset 0 0 16px -6px rgba(95, 214, 196, 0.65);
+}
+.schro-cell--death {
+  border-color: rgba(183, 166, 255, 0.42);
+}
+.schro-cell-attack {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #ff7d7d;
+  font-family: var(--font-mono);
+  font-size: clamp(18px, 3.2vw, 34px);
+  font-weight: 800;
+  text-shadow: 0 0 14px rgba(255, 125, 125, 0.75);
+  pointer-events: none;
+}
+.schro-cell-removed-mark {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: rgba(255, 125, 125, 0.35);
+  font-family: var(--font-mono);
+  font-size: 14px;
+  pointer-events: none;
+}
+.schro-cell-reveals {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  pointer-events: none;
+}
+.schro-reveal-tag {
+  display: inline-grid;
+  place-items: center;
+  width: clamp(18px, 2.4vw, 26px);
+  height: clamp(18px, 2.4vw, 26px);
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: radial-gradient(circle at 32% 26%, #9be9dd, #3aa99a);
+  color: #04211e;
+  font-size: clamp(9px, 1.2vw, 12px);
+  font-weight: 800;
+  box-shadow: 0 0 12px -3px rgba(95, 214, 196, 0.8);
+}
+.schro-cell-death {
+  position: absolute;
+  left: 3px;
+  top: 3px;
+  color: #cfc2ff;
+  opacity: 0.85;
+}
+.schro-cell-death .icon {
+  width: 13px;
+  height: 13px;
+}
+.schro-board-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 10px 2px 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+.schro-board-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.schro-board-legend i {
+  display: inline-grid;
+  place-items: center;
+  width: 13px;
+  height: 13px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 800;
+}
+.schro-board-legend .lg-attack {
+  color: #ff8b8b;
+}
+.schro-board-legend .lg-reveal {
+  background: #5fd6c4;
+  border-radius: 50%;
+}
+.schro-board-legend .lg-preview {
+  border: 1px dashed #ffb45c;
+  background: rgba(255, 176, 92, 0.2);
+}
+.schro-board-legend .lg-removed {
+  border: 1px solid rgba(255, 125, 125, 0.35);
+  background: repeating-linear-gradient(135deg, rgba(255, 125, 125, 0.25) 0 2px, transparent 2px 4px);
+  color: #ff9b9b;
+}
+
+/* ---------- 薛定谔行动面板 ---------- */
+.schro-action-panel {
+  padding: 14px;
+}
+.schro-action-section {
+  margin-top: 10px;
+}
+.schro-action-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+.schro-action-btn,
+.schro-passive-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 9px;
+  border-radius: 12px;
+  border: 1px solid rgba(158, 216, 207, 0.16);
+  background: rgba(8, 24, 28, 0.55);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+}
+.schro-action-btn {
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
+}
+.schro-action-btn:hover:not(:disabled) {
+  border-color: rgba(245, 185, 66, 0.55);
+  background: rgba(245, 185, 66, 0.09);
+  transform: translateY(-1px);
+}
+.schro-action-btn.is-disabled,
+.schro-action-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+.schro-passive-card {
+  opacity: 0.85;
+  border-style: dashed;
+}
+.schro-action-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  border: 1px solid rgba(242, 200, 121, 0.22);
+  background: rgba(242, 200, 121, 0.09);
+  color: var(--gold-strong);
+}
+.schro-action-icon .icon {
+  width: 15px;
+  height: 15px;
+}
+.schro-action-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.schro-action-text b {
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+.schro-action-text b small {
+  color: var(--gold-strong);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+}
+.schro-action-text em {
+  color: var(--muted);
+  font-size: 10.5px;
+  font-style: normal;
+  line-height: 1.45;
+}
+
+/* ---------- 薛定谔结算 / 回放 / 裁判 / 分享 ---------- */
+.schro-possible-line {
+  display: block;
+  margin-top: 2px;
+  color: #cfe6e1 !important;
+  font-family: var(--font-mono);
+  font-size: 10px !important;
+  line-height: 1.45;
+  word-break: break-word;
+}
+.schro-result-log {
+  max-height: 420px;
+}
+.schro-possible-text {
+  color: #d7ebe6;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+.schro-possible-set {
+  display: inline-block;
+  margin: 1px 2px 1px 0;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: rgba(158, 216, 207, 0.09);
+  color: var(--text-soft);
+  font-size: 10px;
+}
+.schro-referee-modal .modal-body {
+  overflow-y: auto;
+}
+.schro-replay-table td {
+  vertical-align: top;
+}
+.schro-replay-modal .replay-board-panel .schro-board-wrap {
+  max-width: 480px;
+}
+.schro-replay-modal .replay-foot-actions,
+.replay-foot-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.share-modal {
+  width: min(720px, 100%);
+}
+.share-link-input {
+  width: 100%;
+  margin: 6px 0 12px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: #dff7f2;
+}
+.share-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.share-modal .mini-note {
+  margin-top: 10px;
+}
+
+@media (max-width: 1260px) {
+  .schro-grid {
+    grid-template-columns: minmax(0, 1fr) 320px;
+  }
+  .schro-side {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+  }
+}
+@media (max-width: 880px) {
+  .schro-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .schro-side {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mode-switch {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .schro-report-hint {
+    text-align: left;
+  }
+}
+@media (max-width: 720px) {
+  .schro-skill-selects {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .schro-grid {
+    gap: 10px;
+  }
+  .schro-player-row {
+    padding: 6px;
+  }
+}
+
+/* ==========================================================================
+   v3.0 性能优化：移除大面积常驻重绘/合成开销，修复滚动卡顿与闪黑
+   - 取消全屏背景动画、星尘与模糊雾层（body 使用静态渐变背景）
+   - 移除全局 backdrop-filter（滚动时最昂贵的实时模糊）
+   - 停用面板/按钮/棋子/棋盘/标题等常驻无限动画；保留战斗一次性特效与规则手札演示动画
+   ========================================================================== */
+* {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+html {
+  scroll-behavior: auto;
+}
+body {
+  animation: none !important;
+  background-size: 100% 100%, 100% 100%, 100% 100%, 100% 100% !important;
+  background-attachment: scroll !important;
+}
+body::before,
+body::after {
+  display: none !important;
+  animation: none !important;
+  filter: none !important;
+}
+.topbar,
+.topbar::before,
+.topbar::after,
+.brand-sigil,
+.brand-name,
+.status-dot,
+.version-pill--action .version-pill-dot,
+.hero-title-glyph,
+.hero-title-accent,
+.hero-visual,
+.mv-cell,
+.mv-cell--unknown,
+.mv-cell--beam,
+.mv-cell--self,
+.rules-fab,
+.rules-fab-ring,
+.rules-foot,
+.log-item.is-latest,
+.badge-live,
+.skill-banner,
+.mode-notice,
+.btn-primary,
+.btn-primary::before,
+.op-btn.is-selected,
+.target-chip.is-selected,
+.action-placeholder .placeholder-glyph,
+.action-detail,
+.board-panel,
+.board-panel::before,
+.board-panel::after,
+.board-grid .cell::before,
+.board-grid .cell::after,
+.board-caption,
+.reveal-player .token,
+.result-title .token,
+.pick-selected.has-value .pick-selected-coord,
+.ai-card,
+.ai-avatar::before,
+.ai-avatar::after,
+.reveal-hero .result-icon,
+.release--current .release-card,
+.replay-step.is-current,
+.replay-progress-bar i,
+.turn-heading h1,
+.page {
+  animation: none !important;
+}
+/* 弹窗仅保留短暂的打开过渡（移除无限光晕动画） */
+.modal,
+.replay-modal {
+  animation: modalIn 0.18s ease both !important;
+}
+.modal-backdrop {
+  animation: fadeIn 0.14s ease both !important;
+}
+/* 滚动容器使用稳定的合成层，避免滚动时重排与重绘抖动 */
+.action-column,
+.side-column,
+.log-scroll,
+.ref-log-scroll,
+.table-scroll,
+.replay-main,
+.replay-side,
+.replay-timeline {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.table-scroll,
+.replay-table-scroll {
+  contain: layout paint;
+}
+/* 装饰性大阴影在低端设备上仍可能造成滚动掉帧：固定面板改为较轻阴影 */
+.panel,
+.board-panel,
+.modal {
+  box-shadow: 0 16px 36px -28px rgba(0, 0, 0, 0.85) !important;
+}
+.replay-modal,
+.referee-modal,
+.changelog-modal,
+.rules-modal {
+  box-shadow: 0 28px 70px -34px rgba(0, 0, 0, 0.92) !important;
+}
+/* 减少大面积持续渐变动画（英雄主视觉等装饰仍保持静态可见） */
+.hero-visual,
+.ai-card {
+  transform: none !important;
+}

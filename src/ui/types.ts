@@ -7,13 +7,17 @@ import type {
   PlayerController,
   SkillId,
 } from '../engine/state';
+import type { SharedReplay } from '../share/replayLink';
 
 export type Screen = 'setup' | 'handoff' | 'pick' | 'ai' | 'turn' | 'reveal' | 'result';
+export type GameMode = 'classic' | 'schrodinger';
 
 export type SetupEntry = {
   name: string;
   skillId: SkillId;
   controller: PlayerController;
+  /** 薛定谔模式：每位玩家的 3 个不同技能。 */
+  schroSkillIds: [SkillId, SkillId, SkillId];
 };
 
 export type AiStep = {
@@ -55,8 +59,11 @@ export type HandoffState = {
  */
 export type BattleFxTag = 'footStrength' | 'returnSpear' | 'stealth';
 
+/** 战斗/回放动态效果类型：真实行动类型，或选位步骤专用的 pick / duelPick。 */
+export type BattleFxActionType = GameAction['type'] | 'pick' | 'duelPick';
+
 export type BattleFx = {
-  actionType: GameAction['type'];
+  actionType: BattleFxActionType;
   actorId: string;
   actorName: string;
   skillId: SkillId | null;
@@ -77,6 +84,7 @@ export type BattleFx = {
 export type UiState = {
   screen: Screen;
   setup: {
+    mode: GameMode;
     count: number;
     /** 主棋盘尺寸 N×N（4~10，默认 6）；主界面输入框可定制。 */
     boardSize: number;
@@ -122,4 +130,12 @@ export type UiState = {
   replayStep: number;
   /** 回放是否正在自动播放。 */
   replayPlaying: boolean;
+  /** 通过分享链接打开的回放（无本地对局时使用只读回放）。 */
+  sharedReplay: SharedReplay | null;
+  /** 回放分享弹窗中的链接（null 表示未打开分享弹窗）。 */
+  shareLink: string | null;
+  /** 分享链接是否刚复制成功。 */
+  shareCopied: boolean;
+  /** 薛定谔模式「大压」多选中的攻击格。 */
+  schroCrushCells: Coord[];
 };

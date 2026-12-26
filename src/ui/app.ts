@@ -13,6 +13,7 @@ import {
   MIN_BOARD_SIZE,
   PlayerController,
   PlayerState,
+  Quadrant,
   SHOUT_NORMAL_ATTACKS_REQUIRED,
   SkillId,
   activePosition,
@@ -53,10 +54,54 @@ import {
   chooseStartPosition,
   emergencyActions,
 } from '../ai/agent';
-import type { BattleFx, BattleFxTag, HandoffPurpose, Selection, SetupEntry, UiState } from './types';
+import { chooseSchrodingerActionType, chooseSchrodingerPromptAnswer } from '../ai/schrodingerAi';
+import {
+  SCHRODINGER_SKILL_POOL,
+  confirmSchrodingerTurn,
+  createSchrodingerGame,
+  endSchrodingerDebugTurn,
+  getSchrodingerCurrentPlayer,
+  getSchrodingerPrompt,
+  getSchrodingerPlayer,
+  startSchrodingerAction,
+  submitSchrodingerAnswer,
+  validateSchrodingerConfig,
+  type SchrodingerActionType,
+  type SchrodingerAnswer,
+  type SchrodingerConfig,
+  type SchrodingerState,
+} from '../engine/schrodinger';
+import {
+  buildClassicSharePayload,
+  buildSchrodingerSharePayload,
+  buildShareUrl,
+  decodeSharedReplay,
+  encodeSharedReplay,
+  extractShareTokenFromHash,
+  type SharedReplay,
+} from '../share/replayLink';
+import type {
+  BattleFx,
+  BattleFxTag,
+  GameMode,
+  HandoffPurpose,
+  Selection,
+  SetupEntry,
+  UiState,
+} from './types';
 import { initialOf } from './theme';
 import { renderBattleFxLayer, sanitizeBattleFxForPublic } from './board';
 import { morphHtml } from './morph';
+import {
+  buildSchrodingerReplayViewFromShared,
+  buildSchrodingerReplayViewFromState,
+  renderSchrodingerRefereeModal,
+  renderSchrodingerReplayModal,
+  renderSchrodingerResultView,
+  renderSchrodingerRevealView,
+  renderSchrodingerTurnView,
+  renderShareModal,
+} from './schrodingerViews';
 import {
   isSinglePlayerGame,
   renderAiView,
@@ -82,8 +127,20 @@ const DEFAULT_SKILLS: SkillId[] = [
   'curse',
   'domain',
   'sprint',
+  'flashlight',
+  'heavyStrike',
 ];
-const DEFAULT_CONTROLLERS: PlayerController[] = ['human', 'ai', 'human', 'human', 'human', 'human'];
+const DEFAULT_CONTROLLERS: PlayerController[] = [
+  'human',
+  'ai',
+  'human',
+  'human',
+  'human',
+  'human',
+  'human',
+  'human',
+];
+const DEFAULT_SCHRO_POOL: SkillId[] = SCHRODINGER_SKILL_POOL.filter((id) => id !== 'stun');
 const DEFAULT_AI_DIFFICULTY: AiDifficulty = 'normal';
 
 /** AI 自动选位/行动的展示延迟（毫秒），让玩家能看清公开日志的推进。 */
@@ -100,19 +157,30 @@ const BATTLE_FX_DURATION_MS = 650;
 let root: HTMLElement;
 let game: GameState | null = null;
 let lastConfig: GameConfig | null = null;
+let schroGame: SchrodingerState | null = null;
+let lastSchroConfig: SchrodingerConfig | null = null;
 let ui: UiState = createInitialUiState();
 let aiTimer: number | null = null;
 let aiRunId = 0;
+let schroTimer: number | null = null;
+let schroRunId = 0;
 let noticeTimer: number | null = null;
 let replayTimer: number | null = null;
 let battleFxTimer: number | null = null;
 let battleFxLock = false;
+
+function defaultSchroSkills(index: number): [SkillId, SkillId, SkillId] {
+  const pool = DEFAULT_SCHRO_POOL;
+  const a = index % pool.length;
+  return [pool[a], pool[(a + 1) % pool.length], pool[(a + 2) % pool.length]];
+}
 
 function createDefaultEntries(): SetupEntry[] {
   return DEFAULT_SKILLS.map((skillId, index) => ({
     name: `玩家${index + 1}`,
     skillId,
     controller: DEFAULT_CONTROLLERS[index] ?? 'human',
+    schroSkillIds: defaultSchroSkills(index),
   }));
 }
 
@@ -120,6 +188,7 @@ function createInitialUiState(): UiState {
   return {
     screen: 'setup',
     setup: {
+      mode: 'classic',
       count: DEFAULT_COUNT,
       boardSize: BOARD_SIZE,
       difficulty: DEFAULT_AI_DIFFICULTY,
@@ -146,6 +215,10 @@ function createInitialUiState(): UiState {
     replayOpen: false,
     replayStep: 0,
     replayPlaying: false,
+    sharedReplay: null,
+    shareLink: null,
+    shareCopied: false,
+    schroCrushCells: [],
   };
 }
 
@@ -159,6 +232,7 @@ function resetTurnUi(): void {
   ui.crushDirection = null;
   ui.finisherTarget = null;
   ui.error = null;
+  ui.schroCrushCells = [];
 }
 
 function clonePlayerForFx(player: PlayerState): PlayerState {
@@ -336,14 +410,25 @@ function resetReplayState(): void {
   ui.replayStep = 0;
 }
 
+function replayStepCount(): number {
+  if (ui.sharedReplay) {
+    return ui.sharedReplay.mode === 'schrodinger'
+      ? (ui.sharedReplay.schrodinger?.replay.length ?? 0)
+      : (ui.sharedReplay.replay?.length ?? 0);
+  }
+  if (schroGame && ui.replayOpen) return schroGame.replay.length;
+  if (game && ui.replayOpen) return game.replay.length;
+  return 0;
+}
+
 /** 安排下一步自动播放；到达最后一步时自动停止。 */
 function scheduleReplayTick(): void {
   clearReplayTimer();
-  if (!game || !ui.replayOpen || !ui.replayPlaying) return;
+  if (!ui.replayOpen || !ui.replayPlaying) return;
   replayTimer = window.setTimeout(() => {
     replayTimer = null;
-    if (!game || !ui.replayOpen || !ui.replayPlaying) return;
-    const total = game.replay.length;
+    if (!ui.replayOpen || !ui.replayPlaying) return;
+    const total = replayStepCount();
     if (ui.replayStep >= total - 1) {
       ui.replayPlaying = false;
       refreshReplayModal();
@@ -363,21 +448,21 @@ function scheduleReplayTick(): void {
  * - 每一步新增的战斗动态效果层会被插入并播放一次。
  */
 function refreshReplayModal(): void {
-  if (!game || !ui.replayOpen) return;
+  if (!ui.replayOpen) return;
   render();
 }
 
 function setReplayStep(nextStep: number): void {
-  if (!game || !ui.replayOpen) return;
+  if (!ui.replayOpen) return;
   stopReplay();
-  const total = game.replay.length;
+  const total = replayStepCount();
   ui.replayStep = Math.min(Math.max(0, nextStep), Math.max(0, total - 1));
   refreshReplayModal();
 }
 
 function toggleReplayPlayback(): void {
-  if (!game || !ui.replayOpen) return;
-  const total = game.replay.length;
+  if (!ui.replayOpen) return;
+  const total = replayStepCount();
   if (total === 0) return;
   if (ui.replayPlaying) {
     stopReplay();
@@ -400,6 +485,112 @@ function clearAiPending(): void {
   ui.ai = null;
   clearNotice();
   resetReplayState();
+}
+
+function clearSchroTimer(): void {
+  schroRunId += 1;
+  if (schroTimer !== null) {
+    window.clearTimeout(schroTimer);
+    schroTimer = null;
+  }
+}
+
+function refreshSchroAfterChange(delay = 160): void {
+  if (!schroGame) return;
+  if (schroGame.phase === 'gameOver' && ui.screen === 'turn') {
+    ui.screen = 'reveal';
+    resetTurnUi();
+    ui.refereeOpen = false;
+  }
+  render();
+  if (schroGame.phase !== 'gameOver') scheduleSchroAuto(delay);
+}
+
+function scheduleSchroAuto(delay = 180): void {
+  if (!schroGame) return;
+  if (schroTimer !== null) {
+    window.clearTimeout(schroTimer);
+    schroTimer = null;
+  }
+  const runId = ++schroRunId;
+  schroTimer = window.setTimeout(() => {
+    schroTimer = null;
+    if (runId !== schroRunId || !schroGame) return;
+    schroAutoStep();
+  }, delay);
+}
+
+/** 薛定谔模式自动推进：AI 当前提示自动回答；轮到 AI 行动时自动选择行动。 */
+function schroAutoStep(): void {
+  if (!schroGame) return;
+  const state = schroGame;
+  if (state.phase === 'gameOver') {
+    if (ui.screen === 'turn') refreshSchroAfterChange();
+    return;
+  }
+  if (state.pending) {
+    const prompt = getSchrodingerPrompt(state);
+    if (!prompt) return;
+    const player = getSchrodingerPlayer(state, prompt.playerId);
+    if (!player.isAi) return; // 等待人类玩家在报告信息框回答
+    const answer = chooseSchrodingerPromptAnswer(state, prompt, Math.random);
+    const result = submitSchrodingerAnswer(state, answer);
+    if (!result.ok) {
+      console.error('薛定谔模式 AI 回答失败：', result.error);
+      return;
+    }
+    ui.error = null;
+    ui.schroCrushCells = [];
+    refreshSchroAfterChange(120);
+    return;
+  }
+  const actor = getSchrodingerCurrentPlayer(state);
+  if (state.pendingTurnEnd) return;
+  if (state.pendingFinisher && !actor.isAi) return; // 等待人类选择补刀 / 放弃
+  if (!actor.isAi) return;
+  const action = chooseSchrodingerActionType(state, Math.random);
+  if (!action) {
+    console.error('薛定谔模式 AI 没有可选行动');
+    return;
+  }
+  const result = startSchrodingerAction(state, action);
+  if (!result.ok) {
+    console.error('薛定谔模式 AI 行动失败：', result.error);
+    return;
+  }
+  ui.error = null;
+  refreshSchroAfterChange(160);
+}
+
+function startNewSchrodingerGame(config: SchrodingerConfig): void {
+  clearAiPending();
+  clearSchroTimer();
+  resetReplayState();
+  if (battleFxTimer !== null) {
+    window.clearTimeout(battleFxTimer);
+    battleFxTimer = null;
+  }
+  battleFxLock = false;
+  ui.rulesOpen = false;
+  ui.rulesSkillId = null;
+  ui.changelogOpen = false;
+  ui.refereeOpen = false;
+  ui.battleFx = null;
+  ui.shareLink = null;
+  ui.shareCopied = false;
+  ui.sharedReplay = null;
+  lastSchroConfig = {
+    boardSize: config.boardSize,
+    debugMode: config.debugMode,
+    players: config.players.map((p) => ({ ...p, skillIds: [...p.skillIds] })),
+  };
+  lastConfig = null;
+  game = null;
+  schroGame = createSchrodingerGame(config);
+  ui.screen = 'turn';
+  resetTurnUi();
+  scrollPageToTop();
+  refreshSchroAfterChange(220);
 }
 
 function gotoHandoff(playerId: string, purpose: HandoffPurpose): void {
@@ -439,6 +630,7 @@ function gotoHumanStep(playerId: string, purpose: HandoffPurpose, fromAi: boolea
 
 function startNewGame(config: GameConfig): void {
   clearAiPending();
+  clearSchroTimer();
   if (battleFxTimer !== null) {
     window.clearTimeout(battleFxTimer);
     battleFxTimer = null;
@@ -449,6 +641,11 @@ function startNewGame(config: GameConfig): void {
   ui.changelogOpen = false;
   ui.refereeOpen = false;
   ui.battleFx = null;
+  ui.shareLink = null;
+  ui.shareCopied = false;
+  ui.sharedReplay = null;
+  schroGame = null;
+  lastSchroConfig = null;
   lastConfig = {
     players: config.players.map((player) => ({ ...player })),
     boardSize: config.boardSize,
@@ -822,6 +1019,139 @@ function clearSetupErrorDom(): void {
   root.querySelector('.setup-card .inline-error')?.remove();
 }
 
+function clearShareHash(): void {
+  if (window.location.hash.startsWith('#replay=')) {
+    window.history.replaceState(null, '', window.location.href.split('#')[0]);
+  }
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // file:// 下剪贴板 API 可能不可用，回退到选中文本
+  }
+  const input = root.querySelector<HTMLInputElement>('[data-share-link]');
+  if (input) {
+    input.focus();
+    input.select();
+    try {
+      return document.execCommand('copy');
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+async function handleShareReplay(): Promise<void> {
+  let payload: SharedReplay | null = null;
+  if (ui.sharedReplay) {
+    payload = ui.sharedReplay;
+  } else if (schroGame) {
+    payload = buildSchrodingerSharePayload(schroGame);
+  } else if (game) {
+    payload = buildClassicSharePayload(game);
+  }
+  if (!payload) return;
+  try {
+    const encoded = await encodeSharedReplay(payload);
+    const link = buildShareUrl(encoded);
+    ui.shareLink = link;
+    ui.shareCopied = false;
+    render();
+    const copied = await copyTextToClipboard(link);
+    ui.shareCopied = copied;
+    render();
+  } catch (error) {
+    ui.error = error instanceof Error ? error.message : '生成分享链接失败。';
+    render();
+  }
+}
+
+function submitSchroAnswer(answer: SchrodingerAnswer): void {
+  if (!schroGame) return;
+  const result = submitSchrodingerAnswer(schroGame, answer);
+  if (!result.ok) {
+    ui.error = result.error;
+    render();
+    return;
+  }
+  ui.error = null;
+  ui.schroCrushCells = [];
+  refreshSchroAfterChange(80);
+}
+
+function schroAnswerFromElement(actionEl: HTMLElement): SchrodingerAnswer | null {
+  const kind = actionEl.dataset.kind;
+  switch (kind) {
+    case 'leMode':
+      return { kind: 'leMode', twoSteps: actionEl.dataset.two === '1' };
+    case 'targetPlayer':
+      return { kind: 'targetPlayer', targetId: actionEl.dataset.player ?? '' };
+    case 'lineType':
+      return {
+        kind: 'lineType',
+        lineType: actionEl.dataset.lineType === 'col' ? 'col' : 'row',
+      };
+    case 'lineChoice': {
+      const lineType: LineType = actionEl.dataset.lineType === 'col' ? 'col' : 'row';
+      return { kind: 'lineChoice', lineType, index: Number(actionEl.dataset.index) };
+    }
+    case 'originCoord':
+    case 'coord':
+      return { kind: 'coord', coord: parseCoord(actionEl.dataset.coord ?? '') ?? { row: 1, col: 0 } };
+    case 'targetCoord':
+      return {
+        kind: 'targetCoord',
+        coord: parseCoord(actionEl.dataset.coord ?? '') ?? { row: 1, col: 0 },
+      };
+    case 'presence': {
+      const inCells = actionEl.dataset.in === '1';
+      const coord = actionEl.dataset.coord
+        ? (parseCoord(actionEl.dataset.coord) ?? undefined)
+        : undefined;
+      return coord ? { kind: 'presence', inCells, coord } : { kind: 'presence', inCells };
+    }
+    case 'linePresence': {
+      const inLine = actionEl.dataset.in === '1';
+      const coord = actionEl.dataset.coord
+        ? (parseCoord(actionEl.dataset.coord) ?? undefined)
+        : undefined;
+      return coord ? { kind: 'linePresence', inLine, coord } : { kind: 'linePresence', inLine };
+    }
+    case 'lineAnswer':
+      return { kind: 'lineAnswer', index: Number(actionEl.dataset.index) };
+    case 'quadrant':
+      return { kind: 'quadrant', quadrant: (actionEl.dataset.quadrant ?? '左上') as Quadrant };
+    case 'shrinkSafe':
+      return { kind: 'shrinkSafe', safe: actionEl.dataset.safe === '1' };
+    default:
+      return null;
+  }
+}
+
+async function loadSharedReplayFromLocation(): Promise<void> {
+  const token = extractShareTokenFromHash(window.location.hash);
+  if (!token) return;
+  try {
+    const payload = await decodeSharedReplay(token);
+    ui.sharedReplay = payload;
+    ui.replayOpen = true;
+    ui.replayStep = 0;
+    ui.replayPlaying = false;
+    ui.screen = 'setup';
+    render();
+  } catch (error) {
+    ui.error = error instanceof Error ? error.message : '回放链接无效或已损坏。';
+    clearShareHash();
+    render();
+  }
+}
+
 function handleClick(event: MouseEvent): void {
   if (battleFxLock) return;
   const targetEl = event.target instanceof Element ? event.target : null;
@@ -865,21 +1195,82 @@ function handleClick(event: MouseEvent): void {
     if (targetEl === actionEl) {
       stopReplay();
       ui.replayOpen = false;
+      if (ui.sharedReplay) {
+        ui.sharedReplay = null;
+        clearShareHash();
+      }
       render();
-      focusReplayTrigger();
+      if (!ui.sharedReplay) focusReplayTrigger();
+    }
+    return;
+  }
+
+  if (action === 'share-backdrop') {
+    if (targetEl === actionEl) {
+      ui.shareLink = null;
+      ui.shareCopied = false;
+      render();
     }
     return;
   }
 
   switch (action) {
+    case 'set-mode': {
+      if (game || schroGame) return;
+      const mode = actionEl.dataset.mode;
+      if (mode !== 'classic' && mode !== 'schrodinger') return;
+      ui.setup.mode = mode as GameMode;
+      if (mode === 'schrodinger') {
+        // 保证每人 3 个不同技能且不包含领域/非双人局眩晕
+        for (const entry of ui.setup.entries) {
+          const fixed = entry.schroSkillIds.map((id) => {
+            if (id === 'domain') return 'bow';
+            if (id === 'stun' && ui.setup.count !== 2) return 'flashlight';
+            return id;
+          });
+          const used = new Set<SkillId>();
+          entry.schroSkillIds = fixed.map((id) => {
+            if (used.has(id)) {
+              const replacement = DEFAULT_SCHRO_POOL.find((sid) => !used.has(sid)) ?? 'bow';
+              used.add(replacement);
+              return replacement;
+            }
+            used.add(id);
+            return id;
+          }) as [SkillId, SkillId, SkillId];
+        }
+      } else if (ui.setup.count > 6) {
+        ui.setup.count = 6;
+      }
+      ui.error = null;
+      render();
+      return;
+    }
+
     case 'set-count': {
-      if (game) return;
+      if (game || schroGame) return;
       const nextCount = Number(actionEl.dataset.count);
-      if (!Number.isInteger(nextCount) || nextCount < 2 || nextCount > 6) return;
-      // 「眩晕」仅双人局可用：离开 2 人局时把已选的眩晕回退为手电，避免留下不可用的技能。
+      const isSchro = ui.setup.mode === 'schrodinger';
+      const max = isSchro ? 8 : 6;
+      if (!Number.isInteger(nextCount) || nextCount < 2 || nextCount > max) return;
       if (nextCount !== 2) {
         for (const entry of ui.setup.entries) {
           if (entry.skillId === 'stun') entry.skillId = 'flashlight';
+          entry.schroSkillIds = entry.schroSkillIds.map((id) =>
+            id === 'stun' ? 'flashlight' : id,
+          ) as [SkillId, SkillId, SkillId];
+          // 替换后若出现重复，修正为不同技能
+          const used = new Set<SkillId>();
+          entry.schroSkillIds = entry.schroSkillIds.map((id) => {
+            if (used.has(id)) {
+              const replacement =
+                DEFAULT_SCHRO_POOL.find((sid) => !used.has(sid) && sid !== 'stun') ?? 'bow';
+              used.add(replacement);
+              return replacement;
+            }
+            used.add(id);
+            return id;
+          }) as [SkillId, SkillId, SkillId];
         }
       }
       ui.setup.count = nextCount;
@@ -889,7 +1280,7 @@ function handleClick(event: MouseEvent): void {
     }
 
     case 'set-ai-difficulty': {
-      if (game) return;
+      if (game || schroGame || ui.setup.mode === 'schrodinger') return;
       const level = actionEl.dataset.difficulty;
       if (level !== 'easy' && level !== 'normal' && level !== 'hard') return;
       ui.setup.difficulty = level;
@@ -899,7 +1290,7 @@ function handleClick(event: MouseEvent): void {
     }
 
     case 'toggle-debug': {
-      if (game) return;
+      if (game || schroGame) return;
       ui.setup.debug = !ui.setup.debug;
       ui.error = null;
       render();
@@ -907,7 +1298,26 @@ function handleClick(event: MouseEvent): void {
     }
 
     case 'start-game': {
-      if (game) return;
+      if (game || schroGame) return;
+      if (ui.setup.mode === 'schrodinger') {
+        const schroConfig: SchrodingerConfig = {
+          boardSize: ui.setup.boardSize,
+          debugMode: ui.setup.debug,
+          players: ui.setup.entries.slice(0, ui.setup.count).map((entry) => ({
+            name: entry.name.trim(),
+            skillIds: [...entry.schroSkillIds],
+            controller: entry.controller,
+          })),
+        };
+        const schroError = validateSchrodingerConfig(schroConfig);
+        if (schroError) {
+          ui.error = schroError;
+          render();
+          return;
+        }
+        startNewSchrodingerGame(schroConfig);
+        return;
+      }
       const config: GameConfig = {
         boardSize: ui.setup.boardSize,
         debugMode: ui.setup.debug,
@@ -1202,7 +1612,7 @@ function handleClick(event: MouseEvent): void {
     }
 
     case 'open-changelog': {
-      if (game || ui.changelogOpen) return;
+      if (game || schroGame || ui.changelogOpen) return;
       ui.error = null;
       ui.changelogOpen = true;
       render();
@@ -1218,10 +1628,124 @@ function handleClick(event: MouseEvent): void {
       return;
     }
 
+    case 'schro-action': {
+      if (!schroGame || ui.screen !== 'turn') return;
+      const actionType = actionEl.dataset.actionType as SchrodingerActionType;
+      const result = startSchrodingerAction(schroGame, actionType);
+      if (!result.ok) {
+        ui.error = result.error;
+        render();
+        return;
+      }
+      ui.error = null;
+      ui.schroCrushCells = [];
+      refreshSchroAfterChange(90);
+      return;
+    }
+
+    case 'schro-answer': {
+      if (!schroGame || ui.screen !== 'turn') return;
+      const answer = schroAnswerFromElement(actionEl);
+      if (answer) submitSchroAnswer(answer);
+      return;
+    }
+
+    case 'schro-toggle-cell': {
+      if (!schroGame || ui.screen !== 'turn') return;
+      const coord = parseCoord(actionEl.dataset.coord ?? '');
+      if (!coord) return;
+      const existing = ui.schroCrushCells.findIndex(
+        (cell) => cell.row === coord.row && cell.col === coord.col,
+      );
+      if (existing >= 0) {
+        ui.schroCrushCells = ui.schroCrushCells.filter((_, i) => i !== existing);
+      } else if (ui.schroCrushCells.length < 3) {
+        ui.schroCrushCells = [...ui.schroCrushCells, coord];
+      }
+      render();
+      return;
+    }
+
+    case 'schro-clear-crush': {
+      ui.schroCrushCells = [];
+      render();
+      return;
+    }
+
+    case 'schro-answer-crush': {
+      if (!schroGame || ui.screen !== 'turn') return;
+      const prompt = getSchrodingerPrompt(schroGame);
+      if (!prompt || prompt.kind !== 'crushCells') return;
+      if (ui.schroCrushCells.length === 0) return;
+      submitSchroAnswer({
+        kind: 'crushCells',
+        cells: ui.schroCrushCells.map((cell) => ({ ...cell })),
+      });
+      return;
+    }
+
+    case 'schro-confirm-end-turn': {
+      if (!schroGame || ui.screen !== 'turn' || schroGame.debugMode) return;
+      clearSchroTimer();
+      const result = confirmSchrodingerTurn(schroGame);
+      if (!result.ok) {
+        ui.error = result.error;
+        render();
+        return;
+      }
+      resetTurnUi();
+      ui.error = null;
+      ui.refereeOpen = false;
+      refreshSchroAfterChange(120);
+      return;
+    }
+
+    case 'schro-debug-end-turn': {
+      if (!schroGame || ui.screen !== 'turn' || !schroGame.debugMode) return;
+      clearSchroTimer();
+      const result = endSchrodingerDebugTurn(schroGame);
+      if (!result.ok) {
+        ui.error = result.error;
+        render();
+        return;
+      }
+      resetTurnUi();
+      ui.error = null;
+      ui.refereeOpen = false;
+      refreshSchroAfterChange(120);
+      return;
+    }
+
+    case 'share-replay': {
+      void handleShareReplay();
+      return;
+    }
+
+    case 'copy-share-link': {
+      if (!ui.shareLink) return;
+      void copyTextToClipboard(ui.shareLink).then((copied) => {
+        ui.shareCopied = copied;
+        render();
+      });
+      return;
+    }
+
+    case 'close-share': {
+      ui.shareLink = null;
+      ui.shareCopied = false;
+      render();
+      return;
+    }
+
     case 'open-replay': {
-      if (!game || ui.screen !== 'result' || game.replay.length === 0) return;
+      const classicReady =
+        !!game && ui.screen === 'result' && game.replay.length > 0;
+      const schroReady =
+        !!schroGame && ui.screen === 'result' && schroGame.replay.length > 0;
+      if (!classicReady && !schroReady) return;
       stopReplay();
       ui.refereeOpen = false;
+      ui.sharedReplay = null;
       ui.replayOpen = true;
       ui.replayStep = 0;
       ui.replayPlaying = false;
@@ -1234,6 +1758,14 @@ function handleClick(event: MouseEvent): void {
       if (!ui.replayOpen) return;
       stopReplay();
       ui.replayOpen = false;
+      ui.shareLink = null;
+      ui.shareCopied = false;
+      if (ui.sharedReplay) {
+        ui.sharedReplay = null;
+        clearShareHash();
+        render();
+        return;
+      }
       render();
       focusReplayTrigger();
       return;
@@ -1255,8 +1787,8 @@ function handleClick(event: MouseEvent): void {
     }
 
     case 'replay-last': {
-      if (!game || !ui.replayOpen) return;
-      setReplayStep(game.replay.length - 1);
+      if (!ui.replayOpen) return;
+      setReplayStep(replayStepCount() - 1);
       return;
     }
 
@@ -1266,9 +1798,10 @@ function handleClick(event: MouseEvent): void {
     }
 
     case 'replay-step': {
-      if (!game || !ui.replayOpen) return;
+      if (!ui.replayOpen) return;
       const stepIndex = Number(actionEl.dataset.step);
-      if (!Number.isInteger(stepIndex) || stepIndex < 0 || stepIndex >= game.replay.length) return;
+      const total = replayStepCount();
+      if (!Number.isInteger(stepIndex) || stepIndex < 0 || stepIndex >= total) return;
       setReplayStep(stepIndex);
       return;
     }
@@ -1276,6 +1809,15 @@ function handleClick(event: MouseEvent): void {
     case 'open-referee': {
       // 普通对局：对局进行中不开放裁判面板，仅结算页可公开查看；
       // 调试模式：对局中公开裁判面板，可在选位、回合、雾散、结算页随时打开。
+      if (schroGame) {
+        const allowed =
+          ui.screen === 'result' || (schroGame.debugMode && ui.screen !== 'setup');
+        if (!allowed) return;
+        ui.refereeOpen = true;
+        render();
+        focusRefereeClose();
+        return;
+      }
       if (!game) return;
       const refereeAllowed = ui.screen === 'result' || (game.debugMode && ui.screen !== 'setup');
       if (!refereeAllowed) return;
@@ -1328,12 +1870,33 @@ function handleClick(event: MouseEvent): void {
     }
 
     case 'confirm-result': {
+      if (schroGame) {
+        if (ui.screen !== 'reveal' || schroGame.phase !== 'gameOver') return;
+        clearSchroTimer();
+        resetTurnUi();
+        ui.refereeOpen = false;
+        ui.screen = 'result';
+        scrollPageToTop();
+        render();
+        return;
+      }
       if (!game || ui.screen !== 'reveal' || game.phase !== 'gameOver') return;
       showResultScreen();
       return;
     }
 
     case 'play-again': {
+      if (lastSchroConfig) {
+        startNewSchrodingerGame({
+          boardSize: lastSchroConfig.boardSize,
+          debugMode: lastSchroConfig.debugMode,
+          players: lastSchroConfig.players.map((p) => ({
+            ...p,
+            skillIds: [...p.skillIds],
+          })),
+        });
+        return;
+      }
       if (!lastConfig) return;
       startNewGame({
         players: lastConfig.players.map((player) => ({ ...player })),
@@ -1346,6 +1909,7 @@ function handleClick(event: MouseEvent): void {
 
     case 'back-to-setup': {
       clearAiPending();
+      clearSchroTimer();
       if (battleFxTimer !== null) {
         window.clearTimeout(battleFxTimer);
         battleFxTimer = null;
@@ -1353,10 +1917,15 @@ function handleClick(event: MouseEvent): void {
       battleFxLock = false;
       game = null;
       lastConfig = null;
+      schroGame = null;
+      lastSchroConfig = null;
       ui.refereeOpen = false;
       ui.rulesOpen = false;
       ui.rulesSkillId = null;
       ui.changelogOpen = false;
+      ui.shareLink = null;
+      ui.shareCopied = false;
+      ui.sharedReplay = null;
       ui.handoff = null;
       ui.pickCoord = null;
       ui.battleFx = null;
@@ -1423,6 +1992,25 @@ function handleChange(event: Event): void {
     return;
   }
 
+  // 薛定谔模式：每位玩家 3 个不同技能
+  if (el.dataset.setupSchroSkillIndex !== undefined) {
+    const index = Number(el.dataset.setupSchroSkillIndex);
+    const slot = Number(el.dataset.setupSchroSkillSlot);
+    if (!Number.isInteger(index) || index < 0 || index >= ui.setup.entries.length) return;
+    if (!Number.isInteger(slot) || slot < 0 || slot > 2) return;
+    if (!isSkillId(el.value) || el.value === 'domain') return;
+    if (el.value === 'stun' && ui.setup.count !== 2) return;
+    const entry = ui.setup.entries[index];
+    const old = entry.schroSkillIds[slot];
+    if (old === el.value) return;
+    const otherSlot = entry.schroSkillIds.findIndex((id, i) => i !== slot && id === el.value);
+    if (otherSlot >= 0) entry.schroSkillIds[otherSlot] = old;
+    entry.schroSkillIds[slot] = el.value;
+    ui.error = null;
+    render();
+    return;
+  }
+
   // 技能选择
   const indexAttr = el.dataset.setupSkill;
   if (indexAttr === undefined) return;
@@ -1438,9 +2026,23 @@ function handleChange(event: Event): void {
 }
 
 function handleKeydown(event: KeyboardEvent): void {
-  if (!ui.refereeOpen && !ui.rulesOpen && !ui.changelogOpen && !ui.replayOpen) return;
+  if (
+    !ui.refereeOpen &&
+    !ui.rulesOpen &&
+    !ui.changelogOpen &&
+    !ui.replayOpen &&
+    !ui.shareLink
+  ) {
+    return;
+  }
 
   if (event.key === 'Escape') {
+    if (ui.shareLink) {
+      ui.shareLink = null;
+      ui.shareCopied = false;
+      render();
+      return;
+    }
     // 技能详情页内按 Esc：先返回技能列表（不直接关闭手札）。
     if (
       ui.rulesOpen &&
@@ -1463,7 +2065,13 @@ function handleKeydown(event: KeyboardEvent): void {
     ui.rulesSkillId = null;
     ui.changelogOpen = false;
     ui.replayOpen = false;
+    ui.shareLink = null;
+    ui.shareCopied = false;
     stopReplay();
+    if (ui.sharedReplay) {
+      ui.sharedReplay = null;
+      clearShareHash();
+    }
     render();
     if (wasRules) focusRulesTrigger();
     else if (wasChangelog) focusChangelogTrigger();
@@ -1477,7 +2085,8 @@ function handleKeydown(event: KeyboardEvent): void {
     !ui.refereeOpen &&
     !ui.rulesOpen &&
     !ui.changelogOpen &&
-    game
+    !ui.shareLink &&
+    (game || schroGame || ui.sharedReplay)
   ) {
     if (event.key === 'ArrowLeft') {
       event.preventDefault();
@@ -1498,7 +2107,9 @@ function handleKeydown(event: KeyboardEvent): void {
 
   // 简单的焦点陷阱：Tab 键只在当前打开的弹窗内循环。
   if (event.key === 'Tab') {
-    const modal = root.querySelector<HTMLElement>('.referee-modal, .rules-modal, .changelog-modal, .replay-modal');
+    const modal =
+      root.querySelector<HTMLElement>('.share-modal') ??
+      root.querySelector<HTMLElement>('.referee-modal, .rules-modal, .changelog-modal, .replay-modal');
     if (!modal) return;
     const focusables = Array.from(
       modal.querySelectorAll<HTMLElement>(
@@ -1552,6 +2163,32 @@ function restoreFocus(focusKey: string | undefined): void {
 }
 
 function renderAppShell(): string {
+  // 薛定谔模式（单屏共享）：专门的回合/缩圈/报告视图
+  if (schroGame && (ui.screen === 'turn' || ui.screen === 'reveal' || ui.screen === 'result')) {
+    let body = '';
+    if (ui.screen === 'turn') body = renderSchrodingerTurnView(schroGame, ui);
+    else if (ui.screen === 'reveal') body = renderSchrodingerRevealView(schroGame);
+    else body = renderSchrodingerResultView(schroGame);
+    const rulesModal = ui.rulesOpen ? renderRulesModal(ui.rulesSkillId) : '';
+    const changelogModal = ui.changelogOpen ? renderChangelogModal() : '';
+    const shareModal = ui.shareLink ? renderShareModal(ui.shareLink, ui.shareCopied) : '';
+    const replayModal = ui.replayOpen
+      ? renderSchrodingerReplayModal(buildSchrodingerReplayViewFromState(schroGame), ui)
+      : '';
+    const refereeModal = ui.refereeOpen ? renderSchrodingerRefereeModal(schroGame, ui) : '';
+    return `
+      <div class="app-shell">
+        ${renderTopbar(schroGame, ui)}
+        <main class="main${ui.screen === 'turn' ? ' main--turn main--schro' : ''}">${body}</main>
+      </div>
+      ${rulesModal}
+      ${changelogModal}
+      ${replayModal}
+      ${refereeModal}
+      ${shareModal}
+    `;
+  }
+
   if (ui.screen === 'handoff' && game && ui.handoff) {
     return renderHandoffView(game, ui);
   }
@@ -1573,9 +2210,27 @@ function renderAppShell(): string {
   }
 
   const modal = game && ui.refereeOpen ? renderRefereeModal(game, ui) : '';
-  const replayModal = game && ui.replayOpen ? renderReplayModal(game, ui) : '';
+  const classicReplayModal =
+    game && ui.replayOpen ? renderReplayModal(game, ui) : '';
+  const sharedSchroView = ui.sharedReplay
+    ? buildSchrodingerReplayViewFromShared(ui.sharedReplay)
+    : null;
+  const replayModal = ui.sharedReplay
+    ? ui.sharedReplay.mode === 'schrodinger' && sharedSchroView
+      ? renderSchrodingerReplayModal(sharedSchroView, ui)
+      : renderReplayModal(
+          {
+            replay: ui.sharedReplay.replay ?? [],
+            result: ui.sharedReplay.result,
+            winnerIds: ui.sharedReplay.winnerIds,
+            players: ui.sharedReplay.players,
+          },
+          ui,
+        )
+    : classicReplayModal;
   const rulesModal = ui.rulesOpen ? renderRulesModal(ui.rulesSkillId) : '';
   const changelogModal = ui.changelogOpen ? renderChangelogModal() : '';
+  const shareModal = ui.shareLink ? renderShareModal(ui.shareLink, ui.shareCopied) : '';
   const notice =
     ui.screen === 'pick' || ui.screen === 'turn' ? renderNotice(ui) : '';
   return `
@@ -1588,6 +2243,7 @@ function renderAppShell(): string {
     ${changelogModal}
     ${replayModal}
     ${modal}
+    ${shareModal}
   `;
 }
 
@@ -1630,9 +2286,17 @@ export function startApp(mount: HTMLElement): void {
     window.clearTimeout(aiTimer);
     aiTimer = null;
   }
+  if (schroTimer !== null) {
+    window.clearTimeout(schroTimer);
+    schroTimer = null;
+  }
   aiRunId += 1;
+  schroRunId += 1;
   game = null;
   lastConfig = null;
+  schroGame = null;
+  lastSchroConfig = null;
   ui = createInitialUiState();
   render();
+  void loadSharedReplayFromLocation();
 }

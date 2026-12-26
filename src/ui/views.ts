@@ -55,7 +55,9 @@ import {
   playerHasSkill,
   requiredVictoryPointsFor,
 } from '../engine/skillRules';
-import type { UiState } from './types';
+import type { GameMode, UiState } from './types';
+import type { SchrodingerState } from '../engine/schrodinger';
+import { SCHRODINGER_SKILL_POOL } from '../engine/schrodinger';
 import { CHANGELOG, CURRENT_VERSION, RULES_VERSION } from './changelog';
 import { escapeHtml, cx } from './dom';
 import { icon, SKILL_ICONS, type IconName } from './icons';
@@ -244,8 +246,9 @@ function debugRefereeButton(focusKey: string): string {
     </button>`;
 }
 
-export function renderTopbar(game: GameState | null, ui: UiState): string {
+export function renderTopbar(game: GameState | SchrodingerState | null, ui: UiState): string {
   let right = '';
+  const schro = !!game && 'mode' in game && game.mode === 'schrodinger';
 
   if (ui.screen === 'setup') {
     right = `
@@ -267,10 +270,15 @@ export function renderTopbar(game: GameState | null, ui: UiState): string {
     const status =
       ui.screen === 'result' || ui.screen === 'reveal'
         ? '对局结束'
-        : game.phase === 'duel'
-          ? `死斗 · 第 ${game.turnNumber} 回合`
-          : `第 ${game.turnNumber} 回合`;
-    const debugTag = game.debugMode ? `<span class="debug-chip" title="调试模式已开启">DEBUG</span>` : '';
+        : schro
+          ? `薛定谔模式 · 第 ${game.turnNumber} 回合`
+          : game.phase === 'duel'
+            ? `死斗 · 第 ${game.turnNumber} 回合`
+            : `第 ${game.turnNumber} 回合`;
+    const debugTag = game.debugMode
+      ? `<span class="debug-chip" title="调试模式已开启">DEBUG</span>`
+      : '';
+    const modeTag = schro ? '<span class="mode-chip">薛定谔</span>' : '';
     const replayButton =
       ui.screen === 'result'
         ? `
@@ -303,7 +311,7 @@ export function renderTopbar(game: GameState | null, ui: UiState): string {
       </button>`
       : '';
     right = `
-      <div class="topbar-status"><span class="status-dot"></span><span>${status}</span>${debugTag}</div>
+      <div class="topbar-status"><span class="status-dot"></span><span>${status}</span>${modeTag}${debugTag}</div>
       ${replayButton}
       ${refereeButton}
     `;
@@ -404,15 +412,18 @@ const AI_DIFFICULTY_ORDER: readonly AiDifficulty[] = ['easy', 'normal', 'hard'];
 
 export function renderSetupView(ui: UiState): string {
   const { count, entries } = ui.setup;
+  const mode: GameMode = ui.setup.mode;
+  const isSchro = mode === 'schrodinger';
   const difficulty = ui.setup.difficulty;
   const debugMode = ui.setup.debug;
   const boardSize = ui.setup.boardSize;
   const previewSize = isValidBoardSize(boardSize) ? boardSize : null;
   const boardSizeInputValue = Number.isFinite(boardSize) ? String(boardSize) : '';
   const boardSizeText = previewSize ? `${previewSize}×${previewSize}` : '?×?';
-  const availableSkills = SKILL_ORDER.filter(
-    (skillId) => count === 2 || skillId !== 'stun',
-  );
+  const availableSkills = isSchro
+    ? SCHRODINGER_SKILL_POOL.filter((skillId) => count === 2 || skillId !== 'stun')
+    : SKILL_ORDER.filter((skillId) => count === 2 || skillId !== 'stun');
+  const countChoices = isSchro ? [2, 3, 4, 5, 6, 7, 8] : [2, 3, 4, 5, 6];
 
   const playerRows = entries
     .slice(0, count)
@@ -438,27 +449,56 @@ export function renderSetupView(ui: UiState): string {
                 value="${escapeHtml(entry.name)}"
                 data-setup-name="${index}"
               />
-              <label class="sr-only" for="setup-skill-${index}">玩家 ${index + 1} 的技能</label>
-              <select id="setup-skill-${index}" class="input select skill-select" data-setup-skill="${index}">
-                ${availableSkills
-                  .map(
-                    (skillId) =>
-                      `<option value="${skillId}"${skillId === entry.skillId ? ' selected' : ''}>${SKILLS[skillId].name} · ${SKILLS[skillId].tagline}</option>`,
-                  )
-                  .join('')}
-              </select>
+              ${
+                isSchro
+                  ? `<span class="schro-skill-selects" aria-label="玩家 ${index + 1} 的三个技能">
+                      ${entry.schroSkillIds
+                        .map(
+                          (skillId, slot) => `
+                            <label class="sr-only" for="setup-schro-skill-${index}-${slot}">玩家 ${index + 1} 的技能 ${slot + 1}</label>
+                            <select
+                              id="setup-schro-skill-${index}-${slot}"
+                              class="input select skill-select schro-skill-select"
+                              data-setup-schro-skill-index="${index}"
+                              data-setup-schro-skill-slot="${slot}"
+                              title="技能 ${slot + 1}（三个技能必须互不相同）"
+                            >
+                              ${availableSkills
+                                .map(
+                                  (sid) =>
+                                    `<option value="${sid}"${sid === skillId ? ' selected' : ''}>${slot + 1}. ${SKILLS[sid].name}</option>`,
+                                )
+                                .join('')}
+                            </select>`,
+                        )
+                        .join('')}
+                    </span>`
+                  : `<label class="sr-only" for="setup-skill-${index}">玩家 ${index + 1} 的技能</label>
+                    <select id="setup-skill-${index}" class="input select skill-select" data-setup-skill="${index}">
+                      ${availableSkills
+                        .map(
+                          (skillId) =>
+                            `<option value="${skillId}"${skillId === entry.skillId ? ' selected' : ''}>${SKILLS[skillId].name} · ${SKILLS[skillId].tagline}</option>`,
+                        )
+                        .join('')}
+                    </select>`
+              }
               <label class="sr-only" for="setup-controller-${index}">玩家 ${index + 1} 的控制方式</label>
               <select
                 id="setup-controller-${index}"
                 class="input select controller-select${entry.controller === 'ai' ? ' is-ai' : ''}"
                 data-setup-controller="${index}"
-                title="控制方式：人类热座玩家或本地 AI"
+                title="控制方式：本地人类玩家或困难 AI"
               >
                 <option value="human"${entry.controller === 'human' ? ' selected' : ''}>人类</option>
                 <option value="ai"${entry.controller === 'ai' ? ' selected' : ''}>AI</option>
               </select>
             </div>
-            <p class="setup-skill-desc" data-skill-desc="${index}">${escapeHtml(skill.description)}</p>
+            <p class="setup-skill-desc" data-skill-desc="${index}">${
+              isSchro
+                ? '选择 3 个不同技能（可多被动；眩晕仅双人模式可选；薛定谔模式无领域与击杀奖励）。'
+                : escapeHtml(skill.description)
+            }</p>
           </div>
         </div>
       `;
@@ -469,12 +509,12 @@ export function renderSetupView(ui: UiState): string {
     <div class="page setup-page">
       <div class="setup-top">
         <section class="hero">
-          <div class="eyebrow">${icon('sparkles')} 2–6 人 · 本地热座 · 雾中藏子</div>
+          <div class="eyebrow">${icon('sparkles')} ${isSchro ? '2–8 人 · 单屏共享 · 薛定谔模式' : '2–6 人 · 本地热座 · 雾中藏子'}</div>
           <div class="hero-title-row">
             <h1 class="hero-title">
               <span class="hero-title-glyph hero-title-glyph--mist">雾</span>
               <span class="hero-title-glyph hero-title-glyph--mid">里</span>
-              <span class="hero-title-glyph hero-title-accent">棋</span>
+              <span class="hero-title-glyph hero-title-glyph--accent">棋</span>
             </h1>
             <button
               type="button"
@@ -489,28 +529,65 @@ export function renderSetupView(ui: UiState): string {
               <span class="rules-fab-mark" aria-hidden="true">?</span>
             </button>
           </div>
-          <p class="hero-lead">雾里看不见对手，也别让对手看见你。</p>
-          <p class="hero-desc">
-            在 ${boardSizeText} 的雾中棋盘上秘密选位、试探、出手。机器裁判替你守住每一格秘密，
-            直到雾散，只剩最后一名存活者。
-          </p>
-          <div class="hero-chips">
-            <span class="hero-chip">${icon('grid')} ${boardSizeText} 雾中棋盘（可定制）</span>
-            <span class="hero-chip">${icon('domain')} 2×2 死斗</span>
-            <span class="hero-chip">${icon('le')} 6 种普通操作</span>
-            <span class="hero-chip">${icon('sparkles')} 15 种可选技能</span>
-            <span class="hero-chip">${icon('users')} AI 对手 · 信息对称</span>
+          <div class="mode-switch" role="group" aria-label="选择游戏模式">
+            <button type="button" class="${cx('mode-btn', !isSchro && 'is-active')}" data-action="set-mode" data-mode="classic" data-focus-key="mode-classic" aria-pressed="${!isSchro}">
+              <span class="mode-btn-icon">${icon('sparkles')}</span>
+              <span><b>经典模式</b><small>秘密选位 · 击杀奖励 · 领域死斗</small></span>
+            </button>
+            <button type="button" class="${cx('mode-btn', isSchro && 'is-active')}" data-action="set-mode" data-mode="schrodinger" data-focus-key="mode-schrodinger" aria-pressed="${isSchro}">
+              <span class="mode-btn-icon">${icon('eye')}</span>
+              <span><b>薛定谔模式</b><small>无初始坐标 · 手动报告 · 缩圈</small></span>
+            </button>
           </div>
-          <div class="hero-points">
-            <div class="hero-point">
-              <span class="hero-point-icon">${icon('lock')}</span>
-              <div><b>位置隐于雾中，日志公开</b><p>选位与移动隐于雾中，只有规则要求的信息才进入公开日志。</p></div>
-            </div>
-            <div class="hero-point">
-              <span class="hero-point-icon">${icon('normalAttack')}</span>
-              <div><b>一回合，一次行动；击杀可学技再动</b><p>普通操作或技能二选一；击杀玩家后秘密新增一个技能或叠加已有技能次数，并再行动一次；进行 2 次普通攻击后可「呐喊」，连续呐喊攒满胜利点数（普通 3 点 / 眩晕 4 点）也能直接获胜。</p></div>
-            </div>
-          </div>
+          ${
+            isSchro
+              ? `
+                <p class="hero-lead">没有初始坐标，只有可能位置集合。</p>
+                <p class="hero-desc">
+                  在 ${boardSizeText} 的雾中棋盘上进行报告推理：开局不选点，每人选择 3 个不同技能；每次行动由信息所有者自己报告，
+                  系统检验报告是否自洽（不自洽扣 0.5 血并重报）；第 9 轮开始前开始缩圈，最终缩到中央 4×4。
+                </p>
+                <div class="hero-chips">
+                  <span class="hero-chip">${icon('grid')} ${boardSizeText} 棋盘（4/6/8/10）</span>
+                  <span class="hero-chip">${icon('users')} 2~8 人 · 单屏共享</span>
+                  <span class="hero-chip">${icon('sparkles')} 每人 3 个不同技能</span>
+                  <span class="hero-chip">${icon('eye')} 手动报告 · 自洽检验</span>
+                  <span class="hero-chip">${icon('domain')} 缩圈到 4×4</span>
+                </div>
+                <div class="hero-points">
+                  <div class="hero-point">
+                    <span class="hero-point-icon">${icon('eye')}</span>
+                    <div><b>没有真实坐标，只有可能集合</b><p>所有玩家看到同一屏幕；你的每句报告都必须与自己的可能位置集合自洽，由玩家自己计算与决策。</p></div>
+                  </div>
+                  <div class="hero-point">
+                    <span class="hero-point-icon">${icon('domain')}</span>
+                    <div><b>无领域 / 无击杀奖励；缩圈保证终局</b><p>击杀只淘汰对手；第 9 轮开始前首次缩圈，提前两轮预警；不在安全区则直接淘汰。</p></div>
+                  </div>
+                </div>`
+              : `
+                <p class="hero-lead">雾里看不见对手，也别让对手看见你。</p>
+                <p class="hero-desc">
+                  在 ${boardSizeText} 的雾中棋盘上秘密选位、试探、出手。机器裁判替你守住每一格秘密，
+                  直到雾散，只剩最后一名存活者。
+                </p>
+                <div class="hero-chips">
+                  <span class="hero-chip">${icon('grid')} ${boardSizeText} 雾中棋盘（可定制）</span>
+                  <span class="hero-chip">${icon('domain')} 2×2 死斗</span>
+                  <span class="hero-chip">${icon('le')} 6 种普通操作</span>
+                  <span class="hero-chip">${icon('sparkles')} 15 种可选技能</span>
+                  <span class="hero-chip">${icon('users')} AI 对手 · 信息对称</span>
+                </div>
+                <div class="hero-points">
+                  <div class="hero-point">
+                    <span class="hero-point-icon">${icon('lock')}</span>
+                    <div><b>位置隐于雾中，日志公开</b><p>选位与移动隐于雾中，只有规则要求的信息才进入公开日志。</p></div>
+                  </div>
+                  <div class="hero-point">
+                    <span class="hero-point-icon">${icon('normalAttack')}</span>
+                    <div><b>一回合，一次行动；击杀可学技再动</b><p>普通操作或技能二选一；击杀玩家后秘密新增一个技能或叠加已有技能次数，并再行动一次；进行 2 次普通攻击后可「呐喊」，连续呐喊攒满胜利点数（普通 3 点 / 眩晕 4 点）也能直接获胜。</p></div>
+                  </div>
+                </div>`
+          }
           ${renderHeroVisual()}
         </section>
 
@@ -520,13 +597,13 @@ export function renderSetupView(ui: UiState): string {
               <span class="eyebrow">雾起一局</span>
               <h2 id="setup-title">配置玩家与技能</h2>
             </div>
-            <span class="count-badge">${count} 人局</span>
+            <span class="count-badge">${count} 人局 · ${isSchro ? '薛定谔' : '经典'}</span>
           </div>
 
           <div class="field-block">
             <span class="field-label" id="count-label">玩家人数</span>
-            <div class="segmented segmented--count" role="group" aria-labelledby="count-label">
-              ${[2, 3, 4, 5, 6]
+            <div class="segmented segmented--count" role="group" aria-labelledby="count-label" style="grid-template-columns:repeat(${countChoices.length},1fr)">
+              ${countChoices
                 .map(
                   (n) => `
                     <button
@@ -566,29 +643,33 @@ export function renderSetupView(ui: UiState): string {
               <span class="board-size-x" aria-hidden="true">×</span>
               <span class="board-size-preview" id="board-size-preview" data-board-size-preview>${boardSizeText} 棋盘</span>
             </div>
-            <p class="field-hint board-size-note">仅支持偶数（${MIN_BOARD_SIZE}/${MIN_BOARD_SIZE + 2}/${MIN_BOARD_SIZE + 4}/${MAX_BOARD_SIZE}）；主棋盘按 N×N 生成，死斗地图固定 2×2。</p>
+            <p class="field-hint board-size-note">仅支持偶数（${MIN_BOARD_SIZE}/${MIN_BOARD_SIZE + 2}/${MIN_BOARD_SIZE + 4}/${MAX_BOARD_SIZE}）；${isSchro ? '薛定谔模式会逐层缩圈直到中央 4×4（4×4 不缩）。' : '主棋盘按 N×N 生成，死斗地图固定 2×2。'}</p>
           </div>
 
           <div class="field-block ai-difficulty-block">
             <div class="field-label-row">
               <span class="field-label" id="ai-difficulty-label">AI 难度</span>
-              <small class="field-hint">仅对 AI 座位生效</small>
+              <small class="field-hint">${isSchro ? '薛定谔模式固定为困难' : '仅对 AI 座位生效'}</small>
             </div>
-            <div class="segmented ai-difficulty-seg" role="group" aria-labelledby="ai-difficulty-label">
-              ${AI_DIFFICULTY_ORDER.map(
-                (level) => `
-                  <button
-                    type="button"
-                    class="${cx('seg-btn', 'ai-diff-btn', difficulty === level && 'is-active')}"
-                    data-action="set-ai-difficulty"
-                    data-difficulty="${level}"
-                    data-focus-key="ai-difficulty-${level}"
-                    aria-pressed="${difficulty === level}"
-                  >${AI_DIFFICULTY_META[level].label}</button>
-                `,
-              ).join('')}
-            </div>
-            <p class="ai-difficulty-desc">${AI_DIFFICULTY_META[difficulty].desc}</p>
+            ${
+              isSchro
+                ? `<div class="schro-ai-fixed">${icon('sparkles')} <span><b>困难 AI</b>（唯一难度）：与所有玩家掌握完全相同的信息，只依据公开报告推导可能位置集合，并自动选择自洽且有利的报告与行动。</span></div>`
+                : `<div class="segmented ai-difficulty-seg" role="group" aria-labelledby="ai-difficulty-label">
+                    ${AI_DIFFICULTY_ORDER.map(
+                      (level) => `
+                        <button
+                          type="button"
+                          class="${cx('seg-btn', 'ai-diff-btn', difficulty === level && 'is-active')}"
+                          data-action="set-ai-difficulty"
+                          data-difficulty="${level}"
+                          data-focus-key="ai-difficulty-${level}"
+                          aria-pressed="${difficulty === level}"
+                        >${AI_DIFFICULTY_META[level].label}</button>
+                      `,
+                    ).join('')}
+                  </div>
+                  <p class="ai-difficulty-desc">${AI_DIFFICULTY_META[difficulty].desc}</p>`
+            }
           </div>
 
           <div class="field-block debug-block">
@@ -617,16 +698,15 @@ export function renderSetupView(ui: UiState): string {
           ${errorHtml(ui.error)}
 
           <div class="setup-foot">
-            <p class="setup-note">
-              ${icon('info')}
-              <span>技能选择公开；初始位置按随机顺序秘密选择，可以重叠。选位顺序即行动顺序；「眩晕」仅双人局可选；棋盘大小可调（${MIN_BOARD_SIZE}~${MAX_BOARD_SIZE} 的偶数，默认 ${BOARD_SIZE}×${BOARD_SIZE}）。</span>
-            </p>
-            <p class="setup-note setup-note--ai">
-              ${icon('users')}
-              <span>AI 分为简单 / 普通 / 困难三档，均与人类信息对称：只读取公开日志、自己的位置与状态，不查看对手隐藏位置或裁判私记；轮到 AI 时会自动行动。</span>
-            </p>
+            ${
+              isSchro
+                ? `<p class="setup-note">${icon('info')}<span>薛定谔模式：没有初始坐标，只有公开报告约束下的可能位置集合；所有玩家同屏操作，没有热座交接。每人 3 个不同技能（可多被动，眩晕仅双人）；无领域、无击杀奖励。报告不自洽扣 0.5 血并重报；第 9 轮开始前首次缩圈，提前两轮预警，最终安全区 4×4。</span></p>
+                   <p class="setup-note setup-note--ai">${icon('users')}<span>AI 固定为困难难度，所有玩家信息完全相同；AI 填写 3 个技能仍由你在这里选择。</span></p>`
+                : `<p class="setup-note">${icon('info')}<span>技能选择公开；初始位置按随机顺序秘密选择，可以重叠。选位顺序即行动顺序；「眩晕」仅双人局可选；棋盘大小可调（${MIN_BOARD_SIZE}~${MAX_BOARD_SIZE} 的偶数，默认 ${BOARD_SIZE}×${BOARD_SIZE}）。</span></p>
+                   <p class="setup-note setup-note--ai">${icon('users')}<span>AI 分为简单 / 普通 / 困难三档，均与人类信息对称：只读取公开日志、自己的位置与状态，不查看对手隐藏位置或裁判私记；轮到 AI 时会自动行动。</span></p>`
+            }
             <button type="button" class="btn btn-primary btn-lg btn-block" data-action="start-game" data-focus-key="start-game">
-              ${icon('play')} 开始对局
+              ${icon('play')} ${isSchro ? '开始薛定谔对局' : '开始对局'}
             </button>
           </div>
         </section>
@@ -2420,6 +2500,15 @@ export function renderResultView(game: GameState): string {
           </button>
           <button
             type="button"
+            class="btn btn-secondary"
+            data-action="share-replay"
+            data-focus-key="result-share"
+            title="对局结束 · 生成加密分享回放链接"
+          >
+            ${icon('arrowRight')}<span>分享回放链接</span>
+          </button>
+          <button
+            type="button"
             class="btn btn-ghost"
             data-action="open-referee"
             data-focus-key="result-referee"
@@ -2854,7 +2943,14 @@ function replayPhaseLabel(snapshot: ReplaySnapshot): string {
   return snapshot.turnNumber > 0 ? `第 ${snapshot.turnNumber} 回合` : '正常回合';
 }
 
-export function renderReplayModal(game: GameState, ui: UiState): string {
+export type ClassicReplayView = {
+  replay: GameState['replay'];
+  result: GameState['result'];
+  winnerIds: string[];
+  players: Array<{ id: string; name: string }>;
+};
+
+export function renderReplayModal(game: ClassicReplayView, ui: UiState): string {
   if (!ui.replayOpen) return '';
   const steps = game.replay;
   if (steps.length === 0) return '';
@@ -2864,7 +2960,9 @@ export function renderReplayModal(game: GameState, ui: UiState): string {
   const step = steps[index];
   const snapshot = step.snapshot;
   const winner =
-    game.result === 'winner' ? getPlayer(game, game.winnerIds[0] ?? '') : undefined;
+    game.result === 'winner'
+      ? game.players.find((player) => player.id === (game.winnerIds[0] ?? ''))
+      : undefined;
   const resultText = game.result === 'winner' && winner ? `${winner.name} 获胜` : '平局';
   const atStart = index <= 0;
   const atEnd = index >= total - 1;
@@ -2932,7 +3030,7 @@ export function renderReplayModal(game: GameState, ui: UiState): string {
       <div class="modal replay-modal" role="dialog" aria-modal="true" aria-labelledby="replay-title">
         <header class="replay-head">
           <div class="replay-head-main">
-            <span class="eyebrow">${icon('history')} 对局回放 · 完整复盘</span>
+            <span class="eyebrow">${icon('history')} 对局回放 · ${ui.sharedReplay ? '分享链接' : '完整复盘'}</span>
             <h2 id="replay-title">《雾里棋》对局回放</h2>
             <p class="replay-lead">${escapeHtml(resultText)} · 共 ${total} 步。对局已经结束，回放公开显示每一步的真实操作、位置与死斗过程，并以动态效果逐步还原。</p>
           </div>
@@ -3019,7 +3117,10 @@ export function renderReplayModal(game: GameState, ui: UiState): string {
 
         <footer class="replay-foot">
           <span class="replay-foot-note">${icon('eye')} 对局结束后的完整公开复盘：包含每个人的选位、普通操作、技能与死斗行动</span>
-          <button type="button" class="btn btn-ghost" data-action="close-replay" data-focus-key="replay-close-primary">关闭回放 ${icon('close')}</button>
+          <span class="replay-foot-actions">
+            <button type="button" class="btn btn-secondary" data-action="share-replay" data-focus-key="replay-share">${icon('arrowRight')}<span>分享回放链接</span></button>
+            <button type="button" class="btn btn-ghost" data-action="close-replay" data-focus-key="replay-close-primary">关闭回放 ${icon('close')}</button>
+          </span>
         </footer>
       </div>
     </div>
