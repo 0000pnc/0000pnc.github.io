@@ -17,6 +17,7 @@ import {
   type SchrodingerState,
 } from '../src/engine/schrodinger';
 import {
+  _schrodingerAiHelpers,
   chooseSchrodingerActionType,
   chooseSchrodingerPromptAnswer,
 } from '../src/ai/schrodingerAi';
@@ -394,6 +395,66 @@ describe('v3.0 薛定谔模式：强化后的困难 AI', () => {
       FIXED_RNG,
     );
     expect(chooseSchrodingerActionType(state, FIXED_RNG)).toBe('stun');
+  });
+
+  it('回放复现：2a 已暴露且对手可能位置含 3a 时，不依赖搜区/查行列，而是先行动解除必杀威胁', () => {
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: '玩家1', skillIds: ['flashlight', 'heavyStrike', 'goldenBlade'], controller: 'ai' },
+          { name: '玩家2', skillIds: ['heavyStrike', 'goldenBlade', 'bow'], controller: 'ai' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    state.currentPlayerIndex = 1;
+    state.turnNumber = 8;
+    state.completedTurns = 7;
+    state.players[0].hp = 0.5;
+    state.players[0].possible = [c('3a'), c('3c'), c('4b'), c('4d'), c('5a'), c('5c')];
+    state.players[1].possible = [c('2a')];
+    // 行动前：玩家2 在 2a 被锁定，玩家1 的 3a 可用普通攻击保证击杀 2a
+    expect(_schrodingerAiHelpers.countOpponentKills(state, 'p2', state.players[1].possible)).toBe(1);
+
+    const action = chooseSchrodingerActionType(state, FIXED_RNG);
+    expect(action).not.toBeNull();
+    expect(['searchArea', 'inspectLine', 'flashlight']).not.toContain(action);
+    start(state, action);
+    let guard = 0;
+    while (state.pending && guard < 40) {
+      guard += 1;
+      answer(state, chooseSchrodingerPromptAnswer(state, getSchrodingerPrompt(state)!, FIXED_RNG));
+    }
+    if (!(state.phase === 'gameOver' && state.winnerIds.includes('p2'))) {
+      expect(
+        _schrodingerAiHelpers.countOpponentKills(state, 'p2', state.players[1].possible),
+      ).toBe(0);
+    }
+  });
+
+  it('对手在搜区/查行列报告时会保留能反杀的行动选择（不会配合性放弃击杀机会）', () => {
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: '玩家1', skillIds: ['flashlight', 'heavyStrike', 'goldenBlade'], controller: 'ai' },
+          { name: '玩家2', skillIds: ['heavyStrike', 'goldenBlade', 'bow'], controller: 'ai' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    state.currentPlayerIndex = 1;
+    state.players[0].possible = [c('3a'), c('3c'), c('4b'), c('4d'), c('5a'), c('5c')];
+    state.players[1].possible = [c('2a')];
+    const quadrantAnswer = chooseSchrodingerPromptAnswer(state, {
+      id: 'q-test-quadrant',
+      playerId: 'p1',
+      kind: 'quadrant',
+      question: '请报告所在分区',
+    });
+    // 左上分区 {3a, 3c} 虽更小，但保留 3a 相邻击杀 2a 的威胁
+    expect(quadrantAnswer).toEqual({ kind: 'quadrant', quadrant: '左上' });
   });
 
   it('报告回答：有其他可能位置时不承认在攻击格/手电线上，并保持自洽', () => {

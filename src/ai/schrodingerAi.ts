@@ -290,6 +290,26 @@ function subsetSafetyScore(state: SchrodingerState, playerId: string, subset: Co
   return score;
 }
 
+/**
+ * 选择报告答案（被查行列 / 搜区 / 走 2 步出发点等）时的综合评分：
+ * 在自身安全之外，也保留「下回合能确定击杀对手」的进攻威胁——对手在回答时同样会这样选择，
+ * 因此模拟中不会把对手当成会主动放弃击杀机会的「配合型」玩家。
+ */
+function subsetChoiceScore(state: SchrodingerState, playerId: string, subset: Coord[]): number {
+  const base = subsetSafetyScore(state, playerId, subset);
+  if (subset.length === 0) return base;
+  const player = getSchrodingerPlayer(state, playerId);
+  if (player.stunSkipTurns > 0) return base;
+  let offense = 0;
+  for (const opponent of getSchrodingerAlivePlayers(state)) {
+    if (opponent.id === playerId) continue;
+    if (canKillSet(state, player, opponent.possible, opponent.hp, opponent.invincibleTurns, subset)) {
+      offense += 1500 + threatWeight(state, opponent) * 400;
+    }
+  }
+  return base + offense;
+}
+
 /** 当可能位置被迫缩成单格时，该坐标的安全分：避免被对手下回合必杀，并尽量远离对手可能位置。 */
 function singletonSafetyScore(state: SchrodingerState, playerId: string, coord: Coord): number {
   let score = subsetSafetyScore(state, playerId, [coord]);
@@ -363,7 +383,7 @@ function bestBucketForPlayer(
   let bestScore = -Infinity;
   for (const bucket of buckets) {
     if (bucket.cells.length === 0) continue;
-    const score = subsetSafetyScore(state, player.id, bucket.cells);
+    const score = subsetChoiceScore(state, player.id, bucket.cells);
     if (score > bestScore || (score === bestScore && bucket.cells.length > best.length)) {
       bestScore = score;
       best = bucket.cells;
@@ -381,7 +401,7 @@ function bestLineChoiceForPlayer(
   let best = buckets[0] ?? { index: lineType === 'row' ? 1 : 0, cells: player.possible };
   let bestScore = -Infinity;
   for (const bucket of buckets) {
-    const score = subsetSafetyScore(state, player.id, bucket.cells);
+    const score = subsetChoiceScore(state, player.id, bucket.cells);
     if (score > bestScore) {
       bestScore = score;
       best = bucket;
@@ -491,7 +511,7 @@ function bestWalkTwoOrigin(state: SchrodingerState, actor: SchrodingerPlayer): C
       playable.has(coordKey(cell)),
     );
     if (destinations.length === 0) continue;
-    const safety = subsetSafetyScore(state, actor.id, destinations);
+    const safety = subsetChoiceScore(state, actor.id, destinations);
     const score = safety + destinations.length * 2;
     if (score > bestScore) {
       bestScore = score;
@@ -704,14 +724,17 @@ function evaluateSchrodingerState(state: SchrodingerState, actorId: string): num
   if (!actor.alive) return -900_000;
 
   let score = 0;
+  // 长局施加「进攻压力」：随着回合数增加，逐步降低纯避战/囤积不确定性的收益，
+  // 提高压缩对手可能位置与造成伤害的权重，避免双方无限规避导致对局无法收束。
+  const pressure = Math.min(1, Math.max(0, (state.turnNumber - 16) / 36));
   const opponents = state.players.filter((player) => player.id !== actorId);
   const deadOpponents = opponents.filter((player) => !player.alive).length;
   score += deadOpponents * 12_000;
 
   for (const opponent of opponents) {
     if (!opponent.alive) continue;
-    score += (1 - opponent.hp) * 3_600;
-    score += (60 - Math.min(60, opponent.possible.length)) * 34;
+    score += (1 - opponent.hp) * 3_600 * (1 + 0.8 * pressure);
+    score += (60 - Math.min(60, opponent.possible.length)) * (34 + 80 * pressure);
     if (opponent.invincibleTurns <= 0 && canKillSet(state, actor, opponent.possible, opponent.hp, 0)) {
       score += 2_600 + threatWeight(state, opponent) * 700;
     }
@@ -729,10 +752,10 @@ function evaluateSchrodingerState(state: SchrodingerState, actorId: string): num
   }
 
   // 自身可能集合越大越难被对手一次覆盖；但也要结合威胁与安全度
-  score += Math.min(actor.possible.length, 60) * 15;
-  score += subsetSafetyScore(state, actorId, actor.possible) * 0.35;
+  score += Math.min(actor.possible.length, 60) * (15 - 7 * pressure);
+  score += subsetSafetyScore(state, actorId, actor.possible) * (0.35 - 0.15 * pressure);
   if (actor.invincibleTurns <= 0) {
-    score -= countOpponentKills(state, actorId, actor.possible) * 1_100;
+    score -= countOpponentKills(state, actorId, actor.possible) * (1_100 - 500 * pressure);
   }
   if (actor.hp <= 0.5) score -= 300;
 
@@ -907,21 +930,8 @@ export function chooseSchrodingerPromptAnswer(
     }
     case 'lineAnswer': {
       const lineType = prompt.lineType ?? 'row';
-      const buckets = lineBuckets(state, player, lineType);
-      let best = buckets[0];
-      let bestScore = -Infinity;
-      for (const bucket of buckets) {
-        const score = subsetSafetyScore(state, player.id, bucket.cells);
-        if (
-          score > bestScore ||
-          (score === bestScore && best && bucket.cells.length > best.cells.length)
-        ) {
-          bestScore = score;
-          best = bucket;
-        }
-      }
-      const fallback = lineType === 'row' ? 1 : 0;
-      return { kind: 'lineAnswer', index: best?.index ?? fallback };
+      const best = bestLineChoiceForPlayer(state, player, lineType);
+      return { kind: 'lineAnswer', index: best.index };
     }
     case 'quadrant': {
       const buckets = quadrantBuckets(state, player);
@@ -929,7 +939,7 @@ export function chooseSchrodingerPromptAnswer(
       let bestScore = -Infinity;
       for (const bucket of buckets) {
         if (bucket.cells.length === 0) continue;
-        const score = subsetSafetyScore(state, player.id, bucket.cells);
+        const score = subsetChoiceScore(state, player.id, bucket.cells);
         if (score > bestScore) {
           bestScore = score;
           bestQuadrant = bucket.quadrant;
@@ -949,7 +959,36 @@ export function chooseSchrodingerPromptAnswer(
 // 行动选择（模拟推演）
 // ---------------------------------------------------------------------------
 
-/** 只在公开信息上评估当前局面，选择 AI 的行动类型。 */
+const SEARCH_ROOT_BEAM = 6;
+
+type ActionSearchNode = {
+  type: SchrodingerActionType;
+  simulated: SchrodingerState;
+  onePlyScore: number;
+};
+
+/** 在模拟状态上为下一行动者选择其最佳回应（使用与行动者相同规则与报告策略）。 */
+function simulateBestOpponentReply(
+  stateAfterActor: SchrodingerState,
+  opponentId: string,
+  rng: Rng,
+): SchrodingerState {
+  let best = stateAfterActor;
+  let bestScore = -Infinity;
+  for (const type of SCHRODINGER_ACTION_TYPES) {
+    if (canStartSchrodingerAction(stateAfterActor, type)) continue;
+    const simulated = simulateAction(stateAfterActor, type, rng);
+    if (!simulated) continue;
+    const score = evaluateSchrodingerState(simulated, opponentId) + rng() * 0.8;
+    if (score > bestScore) {
+      bestScore = score;
+      best = simulated;
+    }
+  }
+  return best;
+}
+
+/** 只在公开信息上评估当前局面，选择 AI 的行动类型（一步评分 + 对手最佳回应束搜索）。 */
 export function chooseSchrodingerActionType(
   state: SchrodingerState,
   rng: Rng = Math.random,
@@ -958,20 +997,59 @@ export function chooseSchrodingerActionType(
   const actor = getSchrodingerCurrentPlayer(state);
   if (!actor.alive || !actor.isAi) return null;
 
-  const chooseBest = (types: SchrodingerActionType[]): SchrodingerActionType | null => {
-    let best: SchrodingerActionType | null = null;
-    let bestScore = -Infinity;
+  const onePly = (types: SchrodingerActionType[], base: SchrodingerState): ActionSearchNode[] => {
+    const nodes: ActionSearchNode[] = [];
     for (const type of types) {
-      if (canStartSchrodingerAction(state, type)) continue;
-      const simulated = simulateAction(state, type, rng);
+      if (canStartSchrodingerAction(base, type)) continue;
+      const simulated = simulateAction(base, type, rng);
       if (!simulated) continue;
-      const score = evaluateSchrodingerState(simulated, actor.id) + rng() * 1.2;
-      if (score > bestScore) {
-        bestScore = score;
-        best = type;
-      }
+      nodes.push({
+        type,
+        simulated,
+        onePlyScore: evaluateSchrodingerState(simulated, actor.id),
+      });
     }
-    return best;
+    return nodes;
+  };
+
+  /** 根行动评分：自己一步收益 + 对手最佳回应后的局面（深度 2 极小极大束搜索）。 */
+  const scoreWithLookahead = (node: ActionSearchNode): number => {
+    const simulated = node.simulated;
+    if (simulated.phase === 'gameOver') return node.onePlyScore;
+    let nextActorId: string | null = null;
+    try {
+      nextActorId = getSchrodingerCurrentPlayer(simulated).id;
+    } catch {
+      nextActorId = null;
+    }
+    // 自己仍有额外行动回合 / 补刀待选择：对手暂时无法行动，使用一步评分即可。
+    if (!nextActorId || nextActorId === actor.id) return node.onePlyScore;
+    const replied = simulateBestOpponentReply(simulated, nextActorId, rng);
+    const afterReply = evaluateSchrodingerState(replied, actor.id);
+    // 极小极大：以对手最佳回应后的局面为主，同时保留一步行动的进攻/布局倾向。
+    return afterReply * 0.72 + node.onePlyScore * 0.28;
+  };
+
+  const chooseBest = (types: SchrodingerActionType[]): SchrodingerActionType | null => {
+    const nodes = onePly(types, state);
+    if (nodes.length === 0) return null;
+    // 能立即获胜的行动直接选择，不再进入回应搜索。
+    const winning = nodes.find(
+      (node) =>
+        node.simulated.phase === 'gameOver' &&
+        node.simulated.result === 'winner' &&
+        node.simulated.winnerIds.includes(actor.id),
+    );
+    if (winning) return winning.type;
+
+    nodes.sort((a, b) => b.onePlyScore - a.onePlyScore);
+    const beam = nodes.slice(0, Math.min(SEARCH_ROOT_BEAM, nodes.length));
+    const valued = beam.map((node) => ({
+      type: node.type,
+      score: scoreWithLookahead(node) + rng() * 1.0,
+    }));
+    valued.sort((a, b) => b.score - a.score);
+    return valued[0]?.type ?? null;
   };
 
   if (state.pendingFinisher) {

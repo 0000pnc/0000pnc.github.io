@@ -553,6 +553,19 @@ describe('v3.1 制杖模式：强化后的困难 AI', () => {
     expect(selfDismantle).toBe(false);
   });
 
+  it('二层搜索：下回合会被对手普通攻击必杀时，优先走位逃离而不是继续诅咒/制杖', () => {
+    const state = staffStarted([{ at: '2b' }, { at: '2c' }]);
+    state.staff['2c'] = ['p2']; // 对手站在自己的杖格（高度 1）
+    state.players[1].position = c('2c');
+    revealOpponent(state, 'p2', c('2c'));
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const action = chooseStaffAction(state, seededRng(seed));
+      // p1 在 2b 高度 0，若不离开，p2 下回合可从 2c 普通攻击 2b 必杀；
+      // 搜索应选择「了」/「走 2 步」到安全格，而不是留在原地诅咒或制杖。
+      expect(action === null ? null : action.type).toMatch(/^(le|walkTwo)$/);
+    }
+  });
+
   it('信息对称：只改变对手隐藏真实位置时，相同随机种子下 AI 的决定完全一致', () => {
     const a = staffStarted([{ at: '2b' }, { at: '1a' }]);
     const b = staffStarted([{ at: '2b' }, { at: '1a' }]);

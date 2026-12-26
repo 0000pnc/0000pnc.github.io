@@ -47,6 +47,9 @@ type Beliefs = Map<string, Set<string>>;
 
 const WORLD_COUNT = 24;
 const FORCED_LE_WORLDS = 18;
+/** 根行动束搜索：一步评分最高的若干行动 + 每个行动类别的最优行动（保证走位等防守行动进入搜索）。 */
+const SEARCH_TOP = 4;
+const SEARCH_WORLDS = 14;
 
 function staffCoords(): Coord[] {
   return allCoords(3);
@@ -407,7 +410,45 @@ export function chooseStaffForcedLe(
   return { ...best };
 }
 
-/** 困难 AI 选择一个合法行动：枚举全部合法行动，在信念采样世界上模拟并以平均局面评分选择。 */
+/**
+ * 在单个采样世界中模拟「下一名对手的最佳回应」：
+ * 对手只按自己的公开信息评估（evaluateStaffState 不读取其他玩家真实位置），
+ * 从全部合法行动中选择对自己最有利的一项。
+ */
+function simulateOpponentReplyInWorld(stateAfterActor: StaffState, rng: Rng): StaffState {
+  if (stateAfterActor.phase === 'gameOver') return stateAfterActor;
+  let next: StaffPlayer;
+  try {
+    next = getStaffCurrentPlayer(stateAfterActor);
+  } catch {
+    return stateAfterActor;
+  }
+  if (!next.alive || !next.position) return stateAfterActor;
+  const opponentActions = enumerateStaffActions(stateAfterActor, next);
+  if (opponentActions.length === 0) return stateAfterActor;
+
+  let bestState = stateAfterActor;
+  let bestScore = -Infinity;
+  for (const action of opponentActions) {
+    const sim = cloneWorld(stateAfterActor);
+    const result = applyStaffAction(sim, action);
+    if (!result.ok) continue;
+    resolveSimulatedForcedLe(sim);
+    const score = evaluateStaffState(sim, next.id) + rng() * 1.2;
+    if (score > bestScore) {
+      bestScore = score;
+      bestState = sim;
+    }
+  }
+  return bestState;
+}
+
+/**
+ * 困难 AI 选择一个合法行动：
+ * 1. 枚举全部合法行动，在信念采样世界上模拟并用公开局面评分做一步评估；
+ * 2. 取一步评分最高的若干行动进入二层束搜索：对每个采样世界模拟下一名对手的最佳回应，
+ *    再以对手回应后的局面评分作为该行动的主要价值（极小极大），避免走出让对手下回合必杀的棋。
+ */
 export function chooseStaffAction(state: StaffState, rng: Rng = Math.random): StaffAction | null {
   if (state.phase !== 'normal' || state.pendingForcedLe.length > 0) return null;
   const actor = getStaffCurrentPlayer(state);
@@ -421,8 +462,8 @@ export function chooseStaffAction(state: StaffState, rng: Rng = Math.random): St
     worlds.push(buildBeliefWorld(state, actor.id, beliefs, rng));
   }
 
-  let best: StaffAction | null = null;
-  let bestScore = -Infinity;
+  // 一步评估（全部合法行动）
+  const onePly: Array<{ action: StaffAction; score: number }> = [];
   for (const action of actions) {
     let total = 0;
     let count = 0;
@@ -435,13 +476,71 @@ export function chooseStaffAction(state: StaffState, rng: Rng = Math.random): St
       count += 1;
     }
     if (count === 0) continue;
-    const score = total / count + rng() * 2.2;
-    if (score > bestScore) {
-      bestScore = score;
-      best = action;
-    }
+    onePly.push({ action, score: total / count + rng() * 2.2 });
   }
-  return best ?? actions[0];
+  if (onePly.length === 0) return actions[0];
+  onePly.sort((a, b) => b.score - a.score);
+  // 已经能确定获胜的行动直接选择，无需进入回应搜索
+  if (onePly[0].score >= 900_000) return onePly[0].action;
+
+  // 二层束搜索：行动者行动 → 对手最佳回应 → 局面评估（从行动者视角）
+  // 束中同时保留整体一步评分最高的行动与每个类别的最优行动，避免纯避险/走位行动因一步评分偏低而被剪掉。
+  const actionKey = (action: StaffAction): string => {
+    if (action.type === 'le' || action.type === 'walkTwo') return `${action.type}:${coordKey(action.to)}`;
+    return `${action.type}:${coordKey(action.target)}`;
+  };
+  const beam: typeof onePly = [];
+  const picked = new Set<string>();
+  const addToBeam = (entry: (typeof onePly)[number]): void => {
+    const key = actionKey(entry.action);
+    if (picked.has(key)) return;
+    picked.add(key);
+    beam.push(entry);
+  };
+  for (const entry of onePly.slice(0, SEARCH_TOP)) addToBeam(entry);
+  for (const category of [
+    'le',
+    'walkTwo',
+    'normalAttack',
+    'curse',
+    'craftStaff',
+    'dismantleStaff',
+  ] as const) {
+    const bestOfCategory = onePly.find((entry) => entry.action.type === category);
+    if (bestOfCategory) addToBeam(bestOfCategory);
+  }
+  const searchWorlds = worlds.slice(0, Math.min(SEARCH_WORLDS, worlds.length));
+  const valued = beam.map((entry) => {
+    let total = 0;
+    let count = 0;
+    for (const world of searchWorlds) {
+      const sim = cloneWorld(world);
+      const result = applyStaffAction(sim, entry.action);
+      if (!result.ok) continue;
+      resolveSimulatedForcedLe(sim);
+      let finalState = sim;
+      if (sim.phase !== 'gameOver') {
+        let next: StaffPlayer | null = null;
+        try {
+          next = getStaffCurrentPlayer(sim);
+        } catch {
+          next = null;
+        }
+        if (next && next.id !== actor.id && next.alive) {
+          finalState = simulateOpponentReplyInWorld(sim, rng);
+        }
+      }
+      total += evaluateStaffState(finalState, actor.id);
+      count += 1;
+    }
+    const lookaheadScore = count > 0 ? total / count : entry.score;
+    return {
+      action: entry.action,
+      value: lookaheadScore * 0.72 + entry.score * 0.28 + rng() * 1.5,
+    };
+  });
+  valued.sort((a, b) => b.value - a.value);
+  return valued[0]?.action ?? onePly[0].action;
 }
 
 export const _staffAiHelpers = {
