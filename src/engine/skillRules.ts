@@ -74,7 +74,7 @@ export const SKILLS: Record<SkillId, SkillDef> = {
     kind: 'active',
     uses: 6,
     tagline: '6 次 · 主动',
-    description: '攻击斜对角相邻的 1 格。裁判内部扣除次数；公开日志只显示攻击目标与结果，不出现技能名。',
+    description: '攻击斜对角相邻的 1 格。裁判内部扣除次数；公开日志显示「使用金刀攻击目标格」与结果。',
   },
   bow: {
     id: 'bow',
@@ -183,7 +183,28 @@ export const SKILLS: Record<SkillId, SkillDef> = {
     tagline: '常驻 · 被动',
     description: '不能被「搜区」和「查行列」指定为目标；不免疫「手电」。死斗中无效。',
   },
+  craftStaff: {
+    id: 'craftStaff',
+    name: '制杖',
+    kind: 'active',
+    uses: null,
+    tagline: '无限制 · 主动',
+    description:
+      '在自己脚下或周围 8 格中的一格制 1 根属于自己的杖（该格高度 +1）。若目标格原本是空地且有其他玩家站立，他们公开坐标并立刻暗中「了」一次；没有合法落点则死亡。',
+  },
+  dismantleStaff: {
+    id: 'dismantleStaff',
+    name: '拆杖',
+    kind: 'active',
+    uses: null,
+    tagline: '无限制 · 主动',
+    description:
+      '选择任意一格高度至少为 2 的格子，清除该格全部杖，并杀死站在该格上的所有玩家（包括自己）。高度不足 2 的格子不能选择。',
+  },
 };
+
+/** 制杖模式固定拥有的 3 个技能（不计入经典/薛定谔模式的技能池 SKILL_ORDER）。 */
+export const STAFF_SKILL_IDS: readonly SkillId[] = ['curse', 'craftStaff', 'dismantleStaff'];
 
 export function isSkillId(value: string): value is SkillId {
   return (SKILL_ORDER as string[]).includes(value);

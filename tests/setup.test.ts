@@ -195,6 +195,8 @@ describe('开局与秘密选位', () => {
       domain: null,
       returnSpear: null,
       stealth: null,
+      craftStaff: null,
+      dismantleStaff: null,
     };
     for (const [skillId, uses] of Object.entries(expected)) {
       expect(initialSkillUses(skillId as SkillId)).toBe(uses);

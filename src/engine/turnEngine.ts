@@ -378,7 +378,7 @@ function describeReplayAction(state: GameState, action: GameAction): string {
     case 'heavyStrike':
       return '重击';
     case 'goldenBlade':
-      return `金刀 → ${formatCoord(action.target)}`;
+      return `使用金刀攻击 ${formatCoord(action.target)}`;
     case 'bow':
       return `弓箭 → ${formatCoord(action.target)}`;
     case 'curse':
@@ -1384,15 +1384,16 @@ function handleGoldenBlade(state: GameState, actor: PlayerState, target: Coord):
   if (targetError) return fail(targetError);
 
   resetLeStreak(actor);
+  publiclyRevealSkill(actor, 'goldenBlade');
   consumeSkillUse(state, actor, 'goldenBlade');
   const outcome = resolveCellAttack(state, actor, target);
   const resultText = describeAttackOutcome(state, outcome, actor.name);
 
-  // 公开日志：只记录攻击目标与结果，绝不出现「金刀」技能名。
+  // v3.1：金刀在所有模式中公开显示技能名与攻击目标。
   addPublicLog(
     state,
     attackOutcomeLogKind(outcome),
-    `${actor.name} 攻击 ${formatCoord(target)}：${resultText}`,
+    `${actor.name} 使用「金刀」攻击 ${formatCoord(target)}：${resultText}`,
     outcome.hit ? [] : attackEmptyEvents(actor, [target]),
   );
   markAttackCells(state, actor, [target]);

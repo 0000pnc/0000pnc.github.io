@@ -55,6 +55,23 @@ import {
   emergencyActions,
 } from '../ai/agent';
 import { chooseSchrodingerActionType, chooseSchrodingerPromptAnswer } from '../ai/schrodingerAi';
+import { chooseStaffAction, chooseStaffForcedLe, chooseStaffStartPosition } from '../ai/staffAi';
+import {
+  applyStaffAction,
+  confirmStaffTurn,
+  createStaffGame,
+  endStaffDebugTurn,
+  getStaffCurrentPicker,
+  getStaffCurrentPlayer,
+  getStaffPlayerSafe,
+  pickStaffStartPosition,
+  resolveStaffForcedLe,
+  validateStaffConfig,
+  type StaffAction,
+  type StaffActionType,
+  type StaffConfig,
+  type StaffState,
+} from '../engine/staff';
 import {
   SCHRODINGER_SKILL_POOL,
   confirmSchrodingerTurn,
@@ -74,6 +91,7 @@ import {
 import {
   buildClassicSharePayload,
   buildSchrodingerSharePayload,
+  buildStaffSharePayload,
   buildShareUrl,
   decodeSharedReplay,
   encodeSharedReplay,
@@ -85,6 +103,7 @@ import type {
   BattleFxTag,
   GameMode,
   HandoffPurpose,
+  Screen,
   Selection,
   SetupEntry,
   UiState,
@@ -102,6 +121,17 @@ import {
   renderSchrodingerTurnView,
   renderShareModal,
 } from './schrodingerViews';
+import {
+  buildStaffReplayViewFromShared,
+  buildStaffReplayViewFromState,
+  renderStaffHandoffView,
+  renderStaffPickView,
+  renderStaffRefereeModal,
+  renderStaffReplayModal,
+  renderStaffResultView,
+  renderStaffRevealView,
+  renderStaffTurnView,
+} from './staffViews';
 import {
   isSinglePlayerGame,
   renderAiView,
@@ -159,11 +189,17 @@ let game: GameState | null = null;
 let lastConfig: GameConfig | null = null;
 let schroGame: SchrodingerState | null = null;
 let lastSchroConfig: SchrodingerConfig | null = null;
+let staffGame: StaffState | null = null;
+let lastStaffConfig: StaffConfig | null = null;
 let ui: UiState = createInitialUiState();
 let aiTimer: number | null = null;
 let aiRunId = 0;
 let schroTimer: number | null = null;
 let schroRunId = 0;
+let staffTimer: number | null = null;
+let staffRunId = 0;
+/** 制杖模式：当前回合/选位/强制「了」页面正在展示其私密信息的玩家 id（AI 公开等待视图为 null）。 */
+let staffViewerId: string | null = null;
 let noticeTimer: number | null = null;
 let replayTimer: number | null = null;
 let battleFxTimer: number | null = null;
@@ -219,6 +255,8 @@ function createInitialUiState(): UiState {
     shareLink: null,
     shareCopied: false,
     schroCrushCells: [],
+    staffSelection: null,
+    staffTarget: null,
   };
 }
 
@@ -233,6 +271,8 @@ function resetTurnUi(): void {
   ui.finisherTarget = null;
   ui.error = null;
   ui.schroCrushCells = [];
+  ui.staffSelection = null;
+  ui.staffTarget = null;
 }
 
 function clonePlayerForFx(player: PlayerState): PlayerState {
@@ -412,11 +452,16 @@ function resetReplayState(): void {
 
 function replayStepCount(): number {
   if (ui.sharedReplay) {
-    return ui.sharedReplay.mode === 'schrodinger'
-      ? (ui.sharedReplay.schrodinger?.replay.length ?? 0)
-      : (ui.sharedReplay.replay?.length ?? 0);
+    if (ui.sharedReplay.mode === 'schrodinger') {
+      return ui.sharedReplay.schrodinger?.replay.length ?? 0;
+    }
+    if (ui.sharedReplay.mode === 'staff') {
+      return ui.sharedReplay.staff?.replay.length ?? 0;
+    }
+    return ui.sharedReplay.replay?.length ?? 0;
   }
   if (schroGame && ui.replayOpen) return schroGame.replay.length;
+  if (staffGame && ui.replayOpen) return staffGame.replay.length;
   if (game && ui.replayOpen) return game.replay.length;
   return 0;
 }
@@ -562,9 +607,214 @@ function schroAutoStep(): void {
   refreshSchroAfterChange(160);
 }
 
+// ---------------------------------------------------------------------------
+// 制杖模式（v3.1）：AI 自动推进、隐私路由、强制「了」交接
+// ---------------------------------------------------------------------------
+
+function clearStaffTimer(): void {
+  staffRunId += 1;
+  if (staffTimer !== null) {
+    window.clearTimeout(staffTimer);
+    staffTimer = null;
+  }
+}
+
+function isSingleStaffHuman(): boolean {
+  if (!staffGame) return false;
+  return staffGame.players.filter((player) => !player.isAi).length === 1;
+}
+
+function scheduleStaffAuto(delay = 180): void {
+  if (!staffGame) return;
+  if (staffTimer !== null) {
+    window.clearTimeout(staffTimer);
+    staffTimer = null;
+  }
+  const runId = ++staffRunId;
+  staffTimer = window.setTimeout(() => {
+    staffTimer = null;
+    if (runId !== staffRunId || !staffGame) return;
+    staffAutoStep();
+  }, delay);
+}
+
+/** 制杖模式自动推进：AI 选位、AI 行动与 AI 强制「了」落点选择。 */
+function staffAutoStep(): void {
+  if (!staffGame) return;
+  const state = staffGame;
+  if (state.phase === 'gameOver') {
+    staffAfterChange();
+    return;
+  }
+  if (state.pendingForcedLe.length > 0) {
+    const pending = state.pendingForcedLe[0];
+    const player = getStaffPlayerSafe(state, pending.playerId);
+    if (!player || !player.isAi) return; // 等待人类玩家交接后选择
+    const to = chooseStaffForcedLe(state, player.id);
+    if (!to) {
+      console.error('制杖模式 AI 强制「了」没有合法落点');
+      return;
+    }
+    const result = resolveStaffForcedLe(state, player.id, to);
+    if (!result.ok) {
+      console.error('制杖模式 AI 强制「了」失败：', result.error);
+      return;
+    }
+    resetTurnUi();
+    ui.error = null;
+    staffAfterChange(160);
+    return;
+  }
+  if (state.phase === 'picking') {
+    const picker = getStaffCurrentPicker(state);
+    if (!picker || !picker.isAi) return;
+    const coord = chooseStaffStartPosition(state, picker.id);
+    const result = pickStaffStartPosition(state, picker.id, coord);
+    if (!result.ok) {
+      console.error('制杖模式 AI 选位失败：', result.error);
+      return;
+    }
+    resetTurnUi();
+    ui.error = null;
+    staffAfterChange(160);
+    return;
+  }
+  if (state.pendingTurnEnd) return; // 等待人类确认结束回合
+  const actor = getStaffCurrentPlayer(state);
+  if (!actor.isAi) return;
+  const action = chooseStaffAction(state);
+  if (!action) {
+    console.error('制杖模式 AI 没有可选行动');
+    return;
+  }
+  const result = applyStaffAction(state, action);
+  if (!result.ok) {
+    console.error('制杖模式 AI 行动失败：', result.error);
+    return;
+  }
+  resetTurnUi();
+  ui.error = null;
+  staffAfterChange(160);
+}
+
+/**
+ * 根据制杖模式当前状态，把页面路由到正确的玩家：
+ * - AI 目标：显示不含私密信息的公开等待视图并安排自动行动；
+ * - 人类目标：单人模式直接进入对应页面；多人热座先进入隐私交接；
+ * - 已经在展示同一玩家的对应页面（如调试连续行动、等待确认结束回合）时原地重绘。
+ */
+function routeStaff(delay = 160): void {
+  if (!staffGame) return;
+  const state = staffGame;
+  clearStaffTimer();
+
+  const target = state.pendingForcedLe[0]
+    ? getStaffPlayerSafe(state, state.pendingForcedLe[0].playerId)
+    : state.phase === 'picking'
+      ? getStaffCurrentPicker(state)
+      : state.phase === 'normal'
+        ? getStaffCurrentPlayer(state)
+        : null;
+  if (!target) return;
+  const kind: 'pick' | 'forcedLe' | 'turn' =
+    state.pendingForcedLe.length > 0 ? 'forcedLe' : state.phase === 'picking' ? 'pick' : 'turn';
+  const screenFor: Screen = kind === 'pick' ? 'pick' : 'turn';
+
+  if (target.isAi) {
+    staffViewerId = null;
+    ui.handoff = null;
+    ui.pickCoord = null;
+    ui.refereeOpen = false;
+    ui.screen = 'turn';
+    render();
+    scheduleStaffAuto(delay);
+    return;
+  }
+
+  if (staffViewerId === target.id && ui.screen === screenFor && !ui.handoff) {
+    render();
+    return;
+  }
+
+  resetTurnUi();
+  ui.refereeOpen = false;
+  ui.pickCoord = null;
+
+  if (isSingleStaffHuman()) {
+    ui.handoff = null;
+    staffViewerId = target.id;
+    ui.screen = screenFor;
+    scrollPageToTop();
+    render();
+    return;
+  }
+
+  staffViewerId = null;
+  ui.handoff = { playerId: target.id, purpose: kind };
+  ui.screen = 'handoff';
+  scrollPageToTop();
+  render();
+}
+
+/** 制杖模式任何状态变化后的统一导航：对局结束进入雾散页，否则路由到当前应行动的玩家。 */
+function staffAfterChange(delay = 140): void {
+  if (!staffGame) return;
+  if (staffGame.phase === 'gameOver') {
+    clearStaffTimer();
+    if (ui.screen !== 'reveal' && ui.screen !== 'result') {
+      resetTurnUi();
+      ui.handoff = null;
+      ui.refereeOpen = false;
+      ui.pickCoord = null;
+      staffViewerId = null;
+      ui.screen = 'reveal';
+      scrollPageToTop();
+      render();
+    }
+    return;
+  }
+  routeStaff(delay);
+}
+
+function startNewStaffGame(config: StaffConfig): void {
+  clearAiPending();
+  clearSchroTimer();
+  clearStaffTimer();
+  resetReplayState();
+  if (battleFxTimer !== null) {
+    window.clearTimeout(battleFxTimer);
+    battleFxTimer = null;
+  }
+  battleFxLock = false;
+  ui.rulesOpen = false;
+  ui.rulesSkillId = null;
+  ui.changelogOpen = false;
+  ui.refereeOpen = false;
+  ui.battleFx = null;
+  ui.shareLink = null;
+  ui.shareCopied = false;
+  ui.sharedReplay = null;
+  staffViewerId = null;
+  lastStaffConfig = {
+    debugMode: config.debugMode,
+    confirmEndTurn: config.confirmEndTurn,
+    players: config.players.map((player) => ({ ...player })),
+  };
+  lastConfig = null;
+  lastSchroConfig = null;
+  game = null;
+  schroGame = null;
+  staffGame = createStaffGame(config);
+  ui.screen = 'turn';
+  resetTurnUi();
+  scrollPageToTop();
+  routeStaff(220);
+}
+
 function startNewSchrodingerGame(config: SchrodingerConfig): void {
   clearAiPending();
   clearSchroTimer();
+  clearStaffTimer();
   resetReplayState();
   if (battleFxTimer !== null) {
     window.clearTimeout(battleFxTimer);
@@ -585,7 +835,10 @@ function startNewSchrodingerGame(config: SchrodingerConfig): void {
     players: config.players.map((p) => ({ ...p, skillIds: [...p.skillIds] })),
   };
   lastConfig = null;
+  lastStaffConfig = null;
   game = null;
+  staffGame = null;
+  staffViewerId = null;
   schroGame = createSchrodingerGame(config);
   ui.screen = 'turn';
   resetTurnUi();
@@ -631,6 +884,7 @@ function gotoHumanStep(playerId: string, purpose: HandoffPurpose, fromAi: boolea
 function startNewGame(config: GameConfig): void {
   clearAiPending();
   clearSchroTimer();
+  clearStaffTimer();
   if (battleFxTimer !== null) {
     window.clearTimeout(battleFxTimer);
     battleFxTimer = null;
@@ -646,6 +900,9 @@ function startNewGame(config: GameConfig): void {
   ui.sharedReplay = null;
   schroGame = null;
   lastSchroConfig = null;
+  staffGame = null;
+  lastStaffConfig = null;
+  staffViewerId = null;
   lastConfig = {
     players: config.players.map((player) => ({ ...player })),
     boardSize: config.boardSize,
@@ -1053,6 +1310,8 @@ async function handleShareReplay(): Promise<void> {
     payload = ui.sharedReplay;
   } else if (schroGame) {
     payload = buildSchrodingerSharePayload(schroGame);
+  } else if (staffGame) {
+    payload = buildStaffSharePayload(staffGame);
   } else if (game) {
     payload = buildClassicSharePayload(game);
   }
@@ -1088,8 +1347,6 @@ function submitSchroAnswer(answer: SchrodingerAnswer): void {
 function schroAnswerFromElement(actionEl: HTMLElement): SchrodingerAnswer | null {
   const kind = actionEl.dataset.kind;
   switch (kind) {
-    case 'leMode':
-      return { kind: 'leMode', twoSteps: actionEl.dataset.two === '1' };
     case 'targetPlayer':
       return { kind: 'targetPlayer', targetId: actionEl.dataset.player ?? '' };
     case 'lineType':
@@ -1216,15 +1473,19 @@ function handleClick(event: MouseEvent): void {
 
   switch (action) {
     case 'set-mode': {
-      if (game || schroGame) return;
+      if (game || schroGame || staffGame) return;
       const mode = actionEl.dataset.mode;
-      if (mode !== 'classic' && mode !== 'schrodinger') return;
+      if (mode !== 'classic' && mode !== 'schrodinger' && mode !== 'staff') return;
       ui.setup.mode = mode as GameMode;
+      if (mode === 'staff' && ui.setup.count > 4) {
+        ui.setup.count = 4;
+      }
       if (mode === 'schrodinger') {
-        // 保证每人 3 个不同技能且不包含领域/非双人局眩晕
+        // 保证每人 3 个不同技能且不包含领域 / 足力健 / 非双人局眩晕
         for (const entry of ui.setup.entries) {
           const fixed = entry.schroSkillIds.map((id) => {
             if (id === 'domain') return 'bow';
+            if (id === 'footStrength') return 'flashlight';
             if (id === 'stun' && ui.setup.count !== 2) return 'flashlight';
             return id;
           });
@@ -1248,10 +1509,11 @@ function handleClick(event: MouseEvent): void {
     }
 
     case 'set-count': {
-      if (game || schroGame) return;
+      if (game || schroGame || staffGame) return;
       const nextCount = Number(actionEl.dataset.count);
       const isSchro = ui.setup.mode === 'schrodinger';
-      const max = isSchro ? 8 : 6;
+      const isStaff = ui.setup.mode === 'staff';
+      const max = isStaff ? 4 : isSchro ? 8 : 6;
       if (!Number.isInteger(nextCount) || nextCount < 2 || nextCount > max) return;
       if (nextCount !== 2) {
         for (const entry of ui.setup.entries) {
@@ -1280,7 +1542,7 @@ function handleClick(event: MouseEvent): void {
     }
 
     case 'set-ai-difficulty': {
-      if (game || schroGame || ui.setup.mode === 'schrodinger') return;
+      if (game || schroGame || staffGame || ui.setup.mode === 'schrodinger' || ui.setup.mode === 'staff') return;
       const level = actionEl.dataset.difficulty;
       if (level !== 'easy' && level !== 'normal' && level !== 'hard') return;
       ui.setup.difficulty = level;
@@ -1290,7 +1552,7 @@ function handleClick(event: MouseEvent): void {
     }
 
     case 'toggle-debug': {
-      if (game || schroGame) return;
+      if (game || schroGame || staffGame) return;
       ui.setup.debug = !ui.setup.debug;
       ui.error = null;
       render();
@@ -1298,7 +1560,25 @@ function handleClick(event: MouseEvent): void {
     }
 
     case 'start-game': {
-      if (game || schroGame) return;
+      if (game || schroGame || staffGame) return;
+      if (ui.setup.mode === 'staff') {
+        const staffConfig: StaffConfig = {
+          debugMode: ui.setup.debug,
+          confirmEndTurn: true,
+          players: ui.setup.entries.slice(0, ui.setup.count).map((entry) => ({
+            name: entry.name.trim(),
+            controller: entry.controller,
+          })),
+        };
+        const staffError = validateStaffConfig(staffConfig);
+        if (staffError) {
+          ui.error = staffError;
+          render();
+          return;
+        }
+        startNewStaffGame(staffConfig);
+        return;
+      }
       if (ui.setup.mode === 'schrodinger') {
         const schroConfig: SchrodingerConfig = {
           boardSize: ui.setup.boardSize,
@@ -1342,6 +1622,18 @@ function handleClick(event: MouseEvent): void {
     }
 
     case 'begin-handoff': {
+      if (staffGame) {
+        if (ui.screen !== 'handoff' || !ui.handoff) return;
+        const purpose = ui.handoff.purpose;
+        staffViewerId = ui.handoff.playerId;
+        ui.handoff = null;
+        ui.screen = purpose === 'pick' ? 'pick' : 'turn';
+        ui.pickCoord = null;
+        resetTurnUi();
+        scrollPageToTop();
+        render();
+        return;
+      }
       if (!game || ui.screen !== 'handoff' || !ui.handoff) return;
       clearNotice();
       ui.screen = ui.handoff.purpose === 'pick' ? 'pick' : 'turn';
@@ -1362,7 +1654,32 @@ function handleClick(event: MouseEvent): void {
       return;
     }
 
+    case 'staff-pick-cell': {
+      if (!staffGame || ui.screen !== 'pick') return;
+      const coord = parseCoord(actionEl.dataset.coord ?? '');
+      if (!coord) return;
+      ui.pickCoord = coord;
+      ui.error = null;
+      render();
+      return;
+    }
+
     case 'confirm-pick': {
+      if (staffGame) {
+        if (ui.screen !== 'pick' || !ui.pickCoord) return;
+        const picker = getStaffCurrentPicker(staffGame);
+        if (!picker) return;
+        const result = pickStaffStartPosition(staffGame, picker.id, ui.pickCoord);
+        if (!result.ok) {
+          ui.error = result.error;
+          render();
+          return;
+        }
+        ui.error = null;
+        ui.pickCoord = null;
+        staffAfterChange(140);
+        return;
+      }
       if (!game || ui.screen !== 'pick' || !ui.pickCoord) return;
       const picker = getCurrentPicker(game);
       if (!picker) return;
@@ -1375,6 +1692,120 @@ function handleClick(event: MouseEvent): void {
       ui.error = null;
       ui.pickCoord = null;
       proceedAfterStateChange();
+      return;
+    }
+
+    case 'staff-select-op': {
+      if (!staffGame || ui.screen !== 'turn' || staffGame.phase !== 'normal') return;
+      if (staffGame.pendingForcedLe.length > 0 || staffGame.pendingTurnEnd) return;
+      const actor = getStaffCurrentPlayer(staffGame);
+      if (actor.isAi) return;
+      const op = actionEl.dataset.op;
+      if (
+        op !== 'le' &&
+        op !== 'walkTwo' &&
+        op !== 'normalAttack' &&
+        op !== 'curse' &&
+        op !== 'craftStaff' &&
+        op !== 'dismantleStaff'
+      ) {
+        return;
+      }
+      ui.staffSelection = op as StaffActionType;
+      ui.staffTarget = null;
+      ui.error = null;
+      render();
+      return;
+    }
+
+    case 'staff-board-target': {
+      if (!staffGame || ui.screen !== 'turn' || !ui.staffSelection) return;
+      if (staffGame.pendingForcedLe.length > 0 || staffGame.pendingTurnEnd) return;
+      const coord = parseCoord(actionEl.dataset.coord ?? '');
+      if (!coord) return;
+      ui.staffTarget = coord;
+      ui.error = null;
+      render();
+      return;
+    }
+
+    case 'staff-cancel-selection': {
+      if (!staffGame) return;
+      ui.staffSelection = null;
+      ui.staffTarget = null;
+      ui.error = null;
+      render();
+      return;
+    }
+
+    case 'staff-confirm-action': {
+      if (!staffGame || ui.screen !== 'turn' || !ui.staffSelection || !ui.staffTarget) return;
+      const op = ui.staffSelection;
+      const target = { ...ui.staffTarget };
+      let action: StaffAction;
+      if (op === 'le') action = { type: 'le', to: target };
+      else if (op === 'walkTwo') action = { type: 'walkTwo', to: target };
+      else if (op === 'normalAttack') action = { type: 'normalAttack', target };
+      else if (op === 'curse') action = { type: 'curse', target };
+      else if (op === 'craftStaff') action = { type: 'craftStaff', target };
+      else action = { type: 'dismantleStaff', target };
+      const result = applyStaffAction(staffGame, action);
+      if (!result.ok) {
+        ui.error = result.error;
+        render();
+        return;
+      }
+      resetTurnUi();
+      staffAfterChange(140);
+      return;
+    }
+
+    case 'staff-forced-le': {
+      if (!staffGame || ui.screen !== 'turn') return;
+      const pending = staffGame.pendingForcedLe[0];
+      if (!pending) return;
+      const player = getStaffPlayerSafe(staffGame, pending.playerId);
+      if (!player || player.isAi) return;
+      const coord = parseCoord(actionEl.dataset.coord ?? '');
+      if (!coord) return;
+      const result = resolveStaffForcedLe(staffGame, pending.playerId, coord);
+      if (!result.ok) {
+        ui.error = result.error;
+        render();
+        return;
+      }
+      resetTurnUi();
+      staffAfterChange(140);
+      return;
+    }
+
+    case 'staff-confirm-end-turn': {
+      if (!staffGame || ui.screen !== 'turn' || staffGame.debugMode) return;
+      clearStaffTimer();
+      const result = confirmStaffTurn(staffGame);
+      if (!result.ok) {
+        ui.error = result.error;
+        render();
+        return;
+      }
+      resetTurnUi();
+      ui.refereeOpen = false;
+      staffAfterChange(140);
+      return;
+    }
+
+    case 'staff-debug-end-turn': {
+      if (!staffGame || ui.screen !== 'turn' || !staffGame.debugMode) return;
+      clearStaffTimer();
+      const result = endStaffDebugTurn(staffGame);
+      if (!result.ok) {
+        ui.error = result.error;
+        render();
+        return;
+      }
+      resetTurnUi();
+      ui.refereeOpen = false;
+      staffAfterChange(140);
       return;
     }
 
@@ -1553,7 +1984,7 @@ function handleClick(event: MouseEvent): void {
     }
 
     case 'open-rules': {
-      if (game || schroGame || ui.rulesOpen) return;
+      if (game || schroGame || staffGame || ui.rulesOpen) return;
       ui.error = null;
       ui.rulesOpen = true;
       ui.rulesSkillId = null;
@@ -1612,7 +2043,7 @@ function handleClick(event: MouseEvent): void {
     }
 
     case 'open-changelog': {
-      if (game || schroGame || ui.changelogOpen) return;
+      if (game || schroGame || staffGame || ui.changelogOpen) return;
       ui.error = null;
       ui.changelogOpen = true;
       render();
@@ -1742,7 +2173,9 @@ function handleClick(event: MouseEvent): void {
         !!game && ui.screen === 'result' && game.replay.length > 0;
       const schroReady =
         !!schroGame && ui.screen === 'result' && schroGame.replay.length > 0;
-      if (!classicReady && !schroReady) return;
+      const staffReady =
+        !!staffGame && ui.screen === 'result' && staffGame.replay.length > 0;
+      if (!classicReady && !schroReady && !staffReady) return;
       stopReplay();
       ui.refereeOpen = false;
       ui.sharedReplay = null;
@@ -1809,6 +2242,15 @@ function handleClick(event: MouseEvent): void {
     case 'open-referee': {
       // 普通对局：对局进行中不开放裁判面板，仅结算页可公开查看；
       // 调试模式：对局中公开裁判面板，可在选位、回合、雾散、结算页随时打开。
+      if (staffGame) {
+        const allowed =
+          ui.screen === 'result' || (staffGame.debugMode && ui.screen !== 'setup');
+        if (!allowed) return;
+        ui.refereeOpen = true;
+        render();
+        focusRefereeClose();
+        return;
+      }
       if (schroGame) {
         const allowed =
           ui.screen === 'result' || (schroGame.debugMode && ui.screen !== 'setup');
@@ -1870,6 +2312,16 @@ function handleClick(event: MouseEvent): void {
     }
 
     case 'confirm-result': {
+      if (staffGame) {
+        if (ui.screen !== 'reveal' || staffGame.phase !== 'gameOver') return;
+        clearStaffTimer();
+        resetTurnUi();
+        ui.refereeOpen = false;
+        ui.screen = 'result';
+        scrollPageToTop();
+        render();
+        return;
+      }
       if (schroGame) {
         if (ui.screen !== 'reveal' || schroGame.phase !== 'gameOver') return;
         clearSchroTimer();
@@ -1886,6 +2338,14 @@ function handleClick(event: MouseEvent): void {
     }
 
     case 'play-again': {
+      if (lastStaffConfig) {
+        startNewStaffGame({
+          debugMode: lastStaffConfig.debugMode,
+          confirmEndTurn: lastStaffConfig.confirmEndTurn,
+          players: lastStaffConfig.players.map((player) => ({ ...player })),
+        });
+        return;
+      }
       if (lastSchroConfig) {
         startNewSchrodingerGame({
           boardSize: lastSchroConfig.boardSize,
@@ -1910,6 +2370,7 @@ function handleClick(event: MouseEvent): void {
     case 'back-to-setup': {
       clearAiPending();
       clearSchroTimer();
+      clearStaffTimer();
       if (battleFxTimer !== null) {
         window.clearTimeout(battleFxTimer);
         battleFxTimer = null;
@@ -1919,6 +2380,9 @@ function handleClick(event: MouseEvent): void {
       lastConfig = null;
       schroGame = null;
       lastSchroConfig = null;
+      staffGame = null;
+      lastStaffConfig = null;
+      staffViewerId = null;
       ui.refereeOpen = false;
       ui.rulesOpen = false;
       ui.rulesSkillId = null;
@@ -1998,7 +2462,7 @@ function handleChange(event: Event): void {
     const slot = Number(el.dataset.setupSchroSkillSlot);
     if (!Number.isInteger(index) || index < 0 || index >= ui.setup.entries.length) return;
     if (!Number.isInteger(slot) || slot < 0 || slot > 2) return;
-    if (!isSkillId(el.value) || el.value === 'domain') return;
+    if (!isSkillId(el.value) || el.value === 'domain' || el.value === 'footStrength') return;
     if (el.value === 'stun' && ui.setup.count !== 2) return;
     const entry = ui.setup.entries[index];
     const old = entry.schroSkillIds[slot];
@@ -2086,7 +2550,7 @@ function handleKeydown(event: KeyboardEvent): void {
     !ui.rulesOpen &&
     !ui.changelogOpen &&
     !ui.shareLink &&
-    (game || schroGame || ui.sharedReplay)
+    (game || schroGame || staffGame || ui.sharedReplay)
   ) {
     if (event.key === 'ArrowLeft') {
       event.preventDefault();
@@ -2163,6 +2627,39 @@ function restoreFocus(focusKey: string | undefined): void {
 }
 
 function renderAppShell(): string {
+  // 制杖模式（v3.1）：3×3 高度棋盘、隐私交接、强制「了」与专属回放
+  if (staffGame) {
+    if (ui.screen === 'handoff' && ui.handoff) {
+      return renderStaffHandoffView(staffGame, ui);
+    }
+    let body = '';
+    if (ui.screen === 'pick') body = renderStaffPickView(staffGame, ui);
+    else if (ui.screen === 'turn') body = renderStaffTurnView(staffGame, ui);
+    else if (ui.screen === 'reveal') body = renderStaffRevealView(staffGame);
+    else if (ui.screen === 'result') body = renderStaffResultView(staffGame);
+    else body = renderStaffTurnView(staffGame, ui);
+    const rulesModal = ui.rulesOpen ? renderRulesModal(ui.rulesSkillId, 'staff') : '';
+    const changelogModal = ui.changelogOpen ? renderChangelogModal() : '';
+    const shareModal = ui.shareLink ? renderShareModal(ui.shareLink, ui.shareCopied) : '';
+    const replayModal = ui.replayOpen
+      ? renderStaffReplayModal(buildStaffReplayViewFromState(staffGame), ui)
+      : '';
+    const refereeModal = ui.refereeOpen ? renderStaffRefereeModal(staffGame, ui) : '';
+    const notice = ui.screen === 'pick' || ui.screen === 'turn' ? renderNotice(ui) : '';
+    return `
+      <div class="app-shell">
+        ${renderTopbar(staffGame, ui)}
+        <main class="main${ui.screen === 'turn' ? ' main--turn main--schro staff-mode' : ''}">${body}</main>
+      </div>
+      ${notice}
+      ${rulesModal}
+      ${changelogModal}
+      ${replayModal}
+      ${refereeModal}
+      ${shareModal}
+    `;
+  }
+
   // 薛定谔模式（单屏共享）：专门的回合/缩圈/报告视图
   if (schroGame && (ui.screen === 'turn' || ui.screen === 'reveal' || ui.screen === 'result')) {
     let body = '';
@@ -2215,18 +2712,23 @@ function renderAppShell(): string {
   const sharedSchroView = ui.sharedReplay
     ? buildSchrodingerReplayViewFromShared(ui.sharedReplay)
     : null;
+  const sharedStaffView = ui.sharedReplay
+    ? buildStaffReplayViewFromShared(ui.sharedReplay)
+    : null;
   const replayModal = ui.sharedReplay
     ? ui.sharedReplay.mode === 'schrodinger' && sharedSchroView
       ? renderSchrodingerReplayModal(sharedSchroView, ui)
-      : renderReplayModal(
-          {
-            replay: ui.sharedReplay.replay ?? [],
-            result: ui.sharedReplay.result,
-            winnerIds: ui.sharedReplay.winnerIds,
-            players: ui.sharedReplay.players,
-          },
-          ui,
-        )
+      : ui.sharedReplay.mode === 'staff' && sharedStaffView
+        ? renderStaffReplayModal(sharedStaffView, ui)
+        : renderReplayModal(
+            {
+              replay: ui.sharedReplay.replay ?? [],
+              result: ui.sharedReplay.result,
+              winnerIds: ui.sharedReplay.winnerIds,
+              players: ui.sharedReplay.players,
+            },
+            ui,
+          )
     : classicReplayModal;
   const rulesModal = ui.rulesOpen
     ? renderRulesModal(ui.rulesSkillId, ui.setup.mode)
@@ -2292,12 +2794,20 @@ export function startApp(mount: HTMLElement): void {
     window.clearTimeout(schroTimer);
     schroTimer = null;
   }
+  if (staffTimer !== null) {
+    window.clearTimeout(staffTimer);
+    staffTimer = null;
+  }
   aiRunId += 1;
   schroRunId += 1;
+  staffRunId += 1;
   game = null;
   lastConfig = null;
   schroGame = null;
   lastSchroConfig = null;
+  staffGame = null;
+  lastStaffConfig = null;
+  staffViewerId = null;
   ui = createInitialUiState();
   render();
   void loadSharedReplayFromLocation();

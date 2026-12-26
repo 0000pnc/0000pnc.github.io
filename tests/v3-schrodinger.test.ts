@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { allCoords } from '../src/engine/state';
 import {
   SCHRODINGER_MAX_PLAYERS,
+  SCHRODINGER_SKILL_POOL,
   type SchrodingerConfig,
   confirmSchrodingerTurn,
   createSchrodingerGame,
@@ -54,11 +55,14 @@ describe('v3.0 薛定谔模式：规则手札', () => {
     expect(schroRules).toContain('没有「领域」与 2×2 死斗');
     expect(schroRules).toContain('没有击杀奖励');
     expect(schroRules).toContain('大压');
+    expect(schroRules).not.toContain('footStrength');
+    expect(schroRules).not.toContain('足力健');
     expect(schroRules).not.toContain('data-action="open-skill-detail"');
     expect(schroRules).not.toContain('隐藏位置');
     expect(schroRules).not.toContain('秘密选位');
 
     const classicRules = renderRulesModal(null, 'classic');
+    expect(classicRules).toContain('足力健');
     expect(classicRules).toContain('秘密选位');
     expect(classicRules).not.toContain('建议先游玩普通模式后游玩该模式');
   });
@@ -75,6 +79,11 @@ describe('v3.0 薛定谔模式：配置与缩圈批次', () => {
     };
     expect(validateSchrodingerConfig(base)).toBeNull();
 
+    // 薛定谔模式技能池删除「足力健」与「领域」
+    expect(SCHRODINGER_SKILL_POOL).not.toContain('footStrength');
+    expect(SCHRODINGER_SKILL_POOL).not.toContain('domain');
+    expect(SCHRODINGER_SKILL_POOL).toHaveLength(13);
+
     const badDomain = {
       ...base,
       players: [
@@ -83,6 +92,15 @@ describe('v3.0 薛定谔模式：配置与缩圈批次', () => {
       ],
     } as unknown as SchrodingerConfig;
     expect(validateSchrodingerConfig(badDomain)).toContain('领域');
+
+    const badFoot = {
+      ...base,
+      players: [
+        { name: '甲', skillIds: ['footStrength', 'flashlight', 'curse'] },
+        { name: '乙', skillIds: ['goldenBlade', 'sprint', 'spikes'] },
+      ],
+    } as unknown as SchrodingerConfig;
+    expect(validateSchrodingerConfig(badFoot)).toContain('足力健');
 
     const dup = {
       ...base,
@@ -289,6 +307,30 @@ describe('v3.0 薛定谔模式：报告自洽、可能位置集合与错误惩�
     expect(replayHtml).toContain('公开位于 3c');
   });
 
+  it('手电报告阶段只高亮被照射的行/列，不显示其他内容', () => {
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: '甲', skillIds: ['flashlight', 'bow', 'sprint'], controller: 'human' },
+          { name: '乙', skillIds: ['flashlight', 'bow', 'sprint'], controller: 'human' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    start(state, 'flashlight');
+    expect(renderPublicBoard(state, null)).not.toContain('schro-cell--flashlight');
+    answer(state, { kind: 'lineChoice', lineType: 'row', index: 2 }); // 第 3 行
+    const html = renderPublicBoard(state, null);
+    const highlightedKeys = Array.from(
+      html.matchAll(/class="[^"]*schro-cell--flashlight[^"]*"\s+data-coord="([^"]+)"/g),
+      (match) => match[1],
+    ).sort();
+    expect(highlightedKeys).toEqual(['3a', '3b', '3c', '3d', '3e', '3f']);
+    expect(html).not.toContain('schro-reveal-tag');
+    expect(html).not.toContain('可能位置');
+  });
+
   it('缩圈：玩家自报不在安全区/无安全可能位置则直接死亡；安全区收缩并记入回放', () => {
     const state = createSchrodingerGame(
       {
@@ -320,6 +362,70 @@ describe('v3.0 薛定谔模式：报告自洽、可能位置集合与错误惩�
     expect(playableCells(state).some((x) => x.row === 1 && x.col === 0)).toBe(false);
     expect(state.replay[state.replay.length - 1].kind).toBe('shrink');
     expect(state.replay[state.replay.length - 1].label).toContain('1a');
+  });
+});
+
+describe('v3.0 薛定谔模式：强化后的困难 AI', () => {
+  it('对手可能位置收敛到单格且在射程内时，优先用弓箭确定击杀', () => {
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: 'AI-甲', skillIds: ['bow', 'flashlight', 'curse'], controller: 'ai' },
+          { name: 'AI-乙', skillIds: ['flashlight', 'sprint', 'curse'], controller: 'ai' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    state.players[0].possible = [c('3c')];
+    state.players[1].possible = [c('1a')];
+    expect(chooseSchrodingerActionType(state, FIXED_RNG)).toBe('bow');
+  });
+
+  it('双人局拥有眩晕时会主动使用眩晕建立额外回合与跳过回合优势', () => {
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: 'AI-甲', skillIds: ['stun', 'flashlight', 'curse'], controller: 'ai' },
+          { name: 'AI-乙', skillIds: ['flashlight', 'sprint', 'curse'], controller: 'ai' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    expect(chooseSchrodingerActionType(state, FIXED_RNG)).toBe('stun');
+  });
+
+  it('报告回答：有其他可能位置时不承认在攻击格/手电线上，并保持自洽', () => {
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: '甲', skillIds: ['bow', 'flashlight', 'curse'], controller: 'human' },
+          { name: '乙', skillIds: ['flashlight', 'sprint', 'curse'], controller: 'human' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    state.players[0].possible = [c('1a'), c('2b')];
+    state.players[1].possible = [c('1a'), c('2b')];
+    const cellAnswer = chooseSchrodingerPromptAnswer(state, {
+      id: 'q-test-1',
+      playerId: 'p1',
+      kind: 'cellPresence',
+      question: '是否在 1a？',
+      targets: [c('1a')],
+    });
+    expect(cellAnswer).toEqual({ kind: 'presence', inCells: false });
+    const lineAnswer = chooseSchrodingerPromptAnswer(state, {
+      id: 'q-test-2',
+      playerId: 'p1',
+      kind: 'linePresence',
+      question: '是否在 a 列？',
+      lineType: 'col',
+      targets: [c('1a')],
+    });
+    expect(lineAnswer).toEqual({ kind: 'linePresence', inLine: false });
   });
 });
 

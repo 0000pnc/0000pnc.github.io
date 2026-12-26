@@ -48,6 +48,7 @@ import { getActiveBoardMarks } from '../engine/turnEngine';
 import {
   SKILL_ORDER,
   SKILLS,
+  STAFF_SKILL_IDS,
   formatSkillUses,
   getPlayerSkillUses,
   hasPassiveSkill,
@@ -58,11 +59,13 @@ import {
 import type { GameMode, UiState } from './types';
 import type { SchrodingerState } from '../engine/schrodinger';
 import { SCHRODINGER_SKILL_POOL } from '../engine/schrodinger';
+import type { StaffState } from '../engine/staff';
 import { CHANGELOG, CURRENT_VERSION, RULES_VERSION } from './changelog';
 import { escapeHtml, cx } from './dom';
 import { icon, SKILL_ICONS, type IconName } from './icons';
 import { renderSkillGuideModal } from './skillGuide';
 import { renderSchrodingerRulesModal } from './schrodingerViews';
+import { renderStaffRulesModal, staffSkillDescription } from './staffViews';
 import { colorVars, tokenMarkup } from './theme';
 import {
   type BoardHighlight,
@@ -247,9 +250,13 @@ function debugRefereeButton(focusKey: string): string {
     </button>`;
 }
 
-export function renderTopbar(game: GameState | SchrodingerState | null, ui: UiState): string {
+export function renderTopbar(
+  game: GameState | SchrodingerState | StaffState | null,
+  ui: UiState,
+): string {
   let right = '';
   const schro = !!game && 'mode' in game && game.mode === 'schrodinger';
+  const staff = !!game && 'mode' in game && game.mode === 'staff';
 
   if (ui.screen === 'setup') {
     right = `
@@ -271,15 +278,21 @@ export function renderTopbar(game: GameState | SchrodingerState | null, ui: UiSt
     const status =
       ui.screen === 'result' || ui.screen === 'reveal'
         ? '对局结束'
-        : schro
-          ? `薛定谔模式 · 第 ${game.turnNumber} 回合`
-          : game.phase === 'duel'
-            ? `死斗 · 第 ${game.turnNumber} 回合`
-            : `第 ${game.turnNumber} 回合`;
+        : staff
+          ? `制杖模式 · 第 ${game.turnNumber} 回合`
+          : schro
+            ? `薛定谔模式 · 第 ${game.turnNumber} 回合`
+            : game.phase === 'duel'
+              ? `死斗 · 第 ${game.turnNumber} 回合`
+              : `第 ${game.turnNumber} 回合`;
     const debugTag = game.debugMode
       ? `<span class="debug-chip" title="调试模式已开启">DEBUG</span>`
       : '';
-    const modeTag = schro ? '<span class="mode-chip">薛定谔</span>' : '';
+    const modeTag = staff
+      ? '<span class="mode-chip">制杖</span>'
+      : schro
+        ? '<span class="mode-chip">薛定谔</span>'
+        : '';
     const replayButton =
       ui.screen === 'result'
         ? `
@@ -317,7 +330,7 @@ export function renderTopbar(game: GameState | SchrodingerState | null, ui: UiSt
       ${refereeButton}
     `;
   } else if (game && ui.screen === 'pick') {
-    const isDuelPick = game.phase === 'duel' && game.duel?.stage === 'picking';
+    const isDuelPick = !schro && !staff && game.phase === 'duel' && game.duel?.stage === 'picking';
     right = `
       <span class="topbar-phase">${icon('lock')} ${isDuelPick ? '死斗选位中' : '秘密选位中'}</span>
       ${game.debugMode ? debugRefereeButton('top-referee') : ''}
@@ -415,16 +428,21 @@ export function renderSetupView(ui: UiState): string {
   const { count, entries } = ui.setup;
   const mode: GameMode = ui.setup.mode;
   const isSchro = mode === 'schrodinger';
+  const isStaff = mode === 'staff';
+  const fixedHardAi = isSchro || isStaff;
+  const modeLabel = isStaff ? '制杖' : isSchro ? '薛定谔' : '经典';
   const difficulty = ui.setup.difficulty;
   const debugMode = ui.setup.debug;
   const boardSize = ui.setup.boardSize;
   const previewSize = isValidBoardSize(boardSize) ? boardSize : null;
   const boardSizeInputValue = Number.isFinite(boardSize) ? String(boardSize) : '';
-  const boardSizeText = previewSize ? `${previewSize}×${previewSize}` : '?×?';
-  const availableSkills = isSchro
-    ? SCHRODINGER_SKILL_POOL.filter((skillId) => count === 2 || skillId !== 'stun')
-    : SKILL_ORDER.filter((skillId) => count === 2 || skillId !== 'stun');
-  const countChoices = isSchro ? [2, 3, 4, 5, 6, 7, 8] : [2, 3, 4, 5, 6];
+  const boardSizeText = isStaff ? '3×3' : previewSize ? `${previewSize}×${previewSize}` : '?×?';
+  const availableSkills = isStaff
+    ? []
+    : isSchro
+      ? SCHRODINGER_SKILL_POOL.filter((skillId) => count === 2 || skillId !== 'stun')
+      : SKILL_ORDER.filter((skillId) => count === 2 || skillId !== 'stun');
+  const countChoices = isStaff ? [2, 3, 4] : isSchro ? [2, 3, 4, 5, 6, 7, 8] : [2, 3, 4, 5, 6];
 
   const playerRows = entries
     .slice(0, count)
@@ -451,54 +469,63 @@ export function renderSetupView(ui: UiState): string {
                 data-setup-name="${index}"
               />
               ${
-                isSchro
-                  ? `<span class="schro-skill-selects" aria-label="玩家 ${index + 1} 的三个技能">
-                      ${entry.schroSkillIds
-                        .map(
-                          (skillId, slot) => `
-                            <label class="sr-only" for="setup-schro-skill-${index}-${slot}">玩家 ${index + 1} 的技能 ${slot + 1}</label>
-                            <select
-                              id="setup-schro-skill-${index}-${slot}"
-                              class="input select skill-select schro-skill-select"
-                              data-setup-schro-skill-index="${index}"
-                              data-setup-schro-skill-slot="${slot}"
-                              title="技能 ${slot + 1}（三个技能必须互不相同）"
-                            >
-                              ${availableSkills
-                                .map(
-                                  (sid) =>
-                                    `<option value="${sid}"${sid === skillId ? ' selected' : ''}>${slot + 1}. ${SKILLS[sid].name}</option>`,
-                                )
-                                .join('')}
-                            </select>`,
-                        )
-                        .join('')}
+                isStaff
+                  ? `<span class="staff-fixed-skills" aria-label="玩家 ${index + 1} 的固定技能">
+                      ${STAFF_SKILL_IDS.map(
+                        (sid) =>
+                          `<span class="staff-fixed-skill" title="${escapeHtml(staffSkillDescription(sid))}">${icon(SKILL_ICONS[sid])}<span>${escapeHtml(SKILLS[sid].name)}</span><small>∞</small></span>`,
+                      ).join('')}
                     </span>`
-                  : `<label class="sr-only" for="setup-skill-${index}">玩家 ${index + 1} 的技能</label>
-                    <select id="setup-skill-${index}" class="input select skill-select" data-setup-skill="${index}">
-                      ${availableSkills
-                        .map(
-                          (skillId) =>
-                            `<option value="${skillId}"${skillId === entry.skillId ? ' selected' : ''}>${SKILLS[skillId].name} · ${SKILLS[skillId].tagline}</option>`,
-                        )
-                        .join('')}
-                    </select>`
+                  : isSchro
+                    ? `<span class="schro-skill-selects" aria-label="玩家 ${index + 1} 的三个技能">
+                        ${entry.schroSkillIds
+                          .map(
+                            (skillId, slot) => `
+                              <label class="sr-only" for="setup-schro-skill-${index}-${slot}">玩家 ${index + 1} 的技能 ${slot + 1}</label>
+                              <select
+                                id="setup-schro-skill-${index}-${slot}"
+                                class="input select skill-select schro-skill-select"
+                                data-setup-schro-skill-index="${index}"
+                                data-setup-schro-skill-slot="${slot}"
+                                title="技能 ${slot + 1}（三个技能必须互不相同）"
+                              >
+                                ${availableSkills
+                                  .map(
+                                    (sid) =>
+                                      `<option value="${sid}"${sid === skillId ? ' selected' : ''}>${slot + 1}. ${SKILLS[sid].name}</option>`,
+                                  )
+                                  .join('')}
+                              </select>`,
+                          )
+                          .join('')}
+                      </span>`
+                    : `<label class="sr-only" for="setup-skill-${index}">玩家 ${index + 1} 的技能</label>
+                      <select id="setup-skill-${index}" class="input select skill-select" data-setup-skill="${index}">
+                        ${availableSkills
+                          .map(
+                            (skillId) =>
+                              `<option value="${skillId}"${skillId === entry.skillId ? ' selected' : ''}>${SKILLS[skillId].name} · ${SKILLS[skillId].tagline}</option>`,
+                          )
+                          .join('')}
+                      </select>`
               }
               <label class="sr-only" for="setup-controller-${index}">玩家 ${index + 1} 的控制方式</label>
               <select
                 id="setup-controller-${index}"
                 class="input select controller-select${entry.controller === 'ai' ? ' is-ai' : ''}"
                 data-setup-controller="${index}"
-                title="控制方式：本地人类玩家或困难 AI"
+                title="控制方式：本地人类玩家或${fixedHardAi ? '困难' : ''} AI"
               >
                 <option value="human"${entry.controller === 'human' ? ' selected' : ''}>人类</option>
                 <option value="ai"${entry.controller === 'ai' ? ' selected' : ''}>AI</option>
               </select>
             </div>
             <p class="setup-skill-desc" data-skill-desc="${index}">${
-              isSchro
-                ? '选择 3 个不同技能（可多被动；眩晕仅双人模式可选；薛定谔模式无领域与击杀奖励）。'
-                : escapeHtml(skill.description)
+              isStaff
+                ? '固定技能：诅咒 / 制杖 / 拆杖（均无限制）。'
+                : isSchro
+                  ? '选择 3 个不同技能（可多被动；眩晕仅双人模式可选；薛定谔模式无领域与击杀奖励）。'
+                  : escapeHtml(skill.description)
             }</p>
           </div>
         </div>
@@ -510,7 +537,7 @@ export function renderSetupView(ui: UiState): string {
     <div class="page setup-page">
       <div class="setup-top">
         <section class="hero">
-          <div class="eyebrow">${icon('sparkles')} ${isSchro ? '2–8 人 · 单屏共享 · 薛定谔模式' : '2–6 人 · 本地热座 · 雾中藏子'}</div>
+          <div class="eyebrow">${icon(isStaff ? 'craftStaff' : 'sparkles')} ${isStaff ? '2–4 人 · 3×3 高度棋盘 · 制杖模式' : isSchro ? '2–8 人 · 单屏共享 · 薛定谔模式' : '2–6 人 · 本地热座 · 雾中藏子'}</div>
           <div class="hero-title-row">
             <h1 class="hero-title">
               <span class="hero-title-glyph hero-title-glyph--mist">雾</span>
@@ -530,8 +557,8 @@ export function renderSetupView(ui: UiState): string {
               <span class="rules-fab-mark" aria-hidden="true">?</span>
             </button>
           </div>
-          <div class="mode-switch" role="group" aria-label="选择游戏模式">
-            <button type="button" class="${cx('mode-btn', !isSchro && 'is-active')}" data-action="set-mode" data-mode="classic" data-focus-key="mode-classic" aria-pressed="${!isSchro}">
+          <div class="mode-switch mode-switch--three" role="group" aria-label="选择游戏模式">
+            <button type="button" class="${cx('mode-btn', !isSchro && !isStaff && 'is-active')}" data-action="set-mode" data-mode="classic" data-focus-key="mode-classic" aria-pressed="${!isSchro && !isStaff}">
               <span class="mode-btn-icon">${icon('sparkles')}</span>
               <span><b>经典模式</b><small>秘密选位 · 击杀奖励 · 领域死斗</small></span>
             </button>
@@ -539,9 +566,37 @@ export function renderSetupView(ui: UiState): string {
               <span class="mode-btn-icon">${icon('eye')}</span>
               <span><b>薛定谔模式</b><small>无初始坐标 · 手动报告 · 缩圈</small></span>
             </button>
+            <button type="button" class="${cx('mode-btn', isStaff && 'is-active')}" data-action="set-mode" data-mode="staff" data-focus-key="mode-staff" aria-pressed="${isStaff}">
+              <span class="mode-btn-icon">${icon('craftStaff')}</span>
+              <span><b>制杖模式</b><small>3×3 · 制杖拆杖 · 高度</small></span>
+            </button>
           </div>
           ${
-            isSchro
+            isStaff
+              ? `
+                <p class="hero-lead">在 3×3 的雾中棋盘上，用杖堆出高度，也埋下拆杖的杀机。</p>
+                <p class="hero-desc">
+                  2~4 人秘密选位；每人固定拥有「诅咒」「制杖」「拆杖」，全部无限制。每格的杖数与归属公开，高度决定移动与攻击：
+                  在空地制杖会暴露并逼出站在其上的其他玩家；拆杖能清空高度 ≥ 2 的整格并杀死站在上面的所有人。
+                </p>
+                <div class="hero-chips">
+                  <span class="hero-chip">${icon('grid')} 固定 3×3 棋盘</span>
+                  <span class="hero-chip">${icon('users')} 2~4 人 · 秘密选位</span>
+                  <span class="hero-chip">${icon('craftStaff')} 固定 3 技能 ∞</span>
+                  <span class="hero-chip">${icon('eye')} 高度与归属公开</span>
+                  <span class="hero-chip">${icon('sparkles')} 困难 AI · 信息对称</span>
+                </div>
+                <div class="hero-points">
+                  <div class="hero-point">
+                    <span class="hero-point-icon">${icon('craftStaff')}</span>
+                    <div><b>制杖堆高，拆杖清场</b><p>制杖在脚下或周围 8 格 +1 根自己的杖；空地上的其他玩家会被公开坐标并强制「了」；拆杖可选择任意高度 ≥ 2 的格子，清空全部杖并杀死站在上面的所有人（包括自己）。</p></div>
+                  </div>
+                  <div class="hero-point">
+                    <span class="hero-point-icon">${icon('normalAttack')}</span>
+                    <div><b>高度决定移动与攻击</b><p>只能停留在空地或拥有自己杖的格子上；每步至多把高度提升 1 格；普通攻击只能打自己或上下左右相邻且高度不高于自己的格子；活到最后者获胜。</p></div>
+                  </div>
+                </div>`
+              : isSchro
               ? `
                 <p class="hero-lead">没有初始坐标，只有可能位置集合。</p>
                 <p class="hero-desc">
@@ -596,9 +651,9 @@ export function renderSetupView(ui: UiState): string {
           <div class="panel-head">
             <div>
               <span class="eyebrow">雾起一局</span>
-              <h2 id="setup-title">配置玩家与技能</h2>
+              <h2 id="setup-title">${isStaff ? '配置玩家（技能固定）' : '配置玩家与技能'}</h2>
             </div>
-            <span class="count-badge">${count} 人局 · ${isSchro ? '薛定谔' : '经典'}</span>
+            <span class="count-badge">${count} 人局 · ${modeLabel}</span>
           </div>
 
           <div class="field-block">
@@ -623,38 +678,47 @@ export function renderSetupView(ui: UiState): string {
 
           <div class="field-block board-size-block">
             <div class="field-label-row">
-              <label class="field-label" for="setup-board-size">棋盘大小</label>
-              <small class="field-hint">${MIN_BOARD_SIZE} ~ ${MAX_BOARD_SIZE} 的偶数 · 默认 ${BOARD_SIZE}×${BOARD_SIZE}</small>
+              <label class="field-label" for="${isStaff ? 'staff-board-size-note' : 'setup-board-size'}">棋盘大小</label>
+              <small class="field-hint">${isStaff ? '制杖模式固定为 3×3' : `${MIN_BOARD_SIZE} ~ ${MAX_BOARD_SIZE} 的偶数 · 默认 ${BOARD_SIZE}×${BOARD_SIZE}`}</small>
             </div>
-            <div class="board-size-row">
-              <input
-                id="setup-board-size"
-                class="input board-size-input"
-                type="number"
-                min="${MIN_BOARD_SIZE}"
-                max="${MAX_BOARD_SIZE}"
-                step="2"
-                inputmode="numeric"
-                autocomplete="off"
-                value="${boardSizeInputValue}"
-                data-setup-board-size
-                data-focus-key="board-size"
-                aria-describedby="board-size-preview"
-              />
-              <span class="board-size-x" aria-hidden="true">×</span>
-              <span class="board-size-preview" id="board-size-preview" data-board-size-preview>${boardSizeText} 棋盘</span>
-            </div>
-            <p class="field-hint board-size-note">仅支持偶数（${MIN_BOARD_SIZE}/${MIN_BOARD_SIZE + 2}/${MIN_BOARD_SIZE + 4}/${MAX_BOARD_SIZE}）；${isSchro ? '薛定谔模式会逐层缩圈直到中央 4×4（4×4 不缩）。' : '主棋盘按 N×N 生成，死斗地图固定 2×2。'}</p>
+            ${
+              isStaff
+                ? `<div class="staff-fixed-board" id="staff-board-size-note"><b>3 × 3</b><span>固定棋盘，不可更改</span></div>
+                   <p class="field-hint board-size-note">每一格都可叠加任意玩家的杖，杖数即该格高度（高度公开）。</p>`
+                : `<div class="board-size-row">
+                    <input
+                      id="setup-board-size"
+                      class="input board-size-input"
+                      type="number"
+                      min="${MIN_BOARD_SIZE}"
+                      max="${MAX_BOARD_SIZE}"
+                      step="2"
+                      inputmode="numeric"
+                      autocomplete="off"
+                      value="${boardSizeInputValue}"
+                      data-setup-board-size
+                      data-focus-key="board-size"
+                      aria-describedby="board-size-preview"
+                    />
+                    <span class="board-size-x" aria-hidden="true">×</span>
+                    <span class="board-size-preview" id="board-size-preview" data-board-size-preview>${boardSizeText} 棋盘</span>
+                  </div>
+                  <p class="field-hint board-size-note">仅支持偶数（${MIN_BOARD_SIZE}/${MIN_BOARD_SIZE + 2}/${MIN_BOARD_SIZE + 4}/${MAX_BOARD_SIZE}）；${isSchro ? '薛定谔模式会逐层缩圈直到中央 4×4（4×4 不缩）。' : '主棋盘按 N×N 生成，死斗地图固定 2×2。'}</p>`
+            }
           </div>
 
           <div class="field-block ai-difficulty-block">
             <div class="field-label-row">
               <span class="field-label" id="ai-difficulty-label">AI 难度</span>
-              <small class="field-hint">${isSchro ? '薛定谔模式固定为困难' : '仅对 AI 座位生效'}</small>
+              <small class="field-hint">${isStaff ? '制杖模式固定为困难' : isSchro ? '薛定谔模式固定为困难' : '仅对 AI 座位生效'}</small>
             </div>
             ${
-              isSchro
-                ? `<div class="schro-ai-fixed">${icon('sparkles')} <span><b>困难 AI</b>（唯一难度）：与所有玩家掌握完全相同的信息，只依据公开报告推导可能位置集合，并自动选择自洽且有利的报告与行动。</span></div>`
+              fixedHardAi
+                ? `<div class="schro-ai-fixed">${icon('sparkles')} <span>${
+                    isStaff
+                      ? '<b>困难 AI</b>（唯一难度）：与人类信息对称，只依据公开的杖与归属、公开日志与公开事件维护的对手可能位置集合，以及自己的真实位置与血量行动。'
+                      : '<b>困难 AI</b>（唯一难度）：与所有玩家掌握完全相同的信息，只依据公开报告推导可能位置集合，并自动选择自洽且有利的报告与行动。'
+                  }</span></div>`
                 : `<div class="segmented ai-difficulty-seg" role="group" aria-labelledby="ai-difficulty-label">
                     ${AI_DIFFICULTY_ORDER.map(
                       (level) => `
@@ -700,14 +764,17 @@ export function renderSetupView(ui: UiState): string {
 
           <div class="setup-foot">
             ${
-              isSchro
-                ? `<p class="setup-note">${icon('info')}<span>薛定谔模式：没有初始坐标，只有公开报告约束下的可能位置集合；所有玩家同屏操作，没有热座交接。每人 3 个不同技能（可多被动，眩晕仅双人）；无领域、无击杀奖励。报告不自洽扣 0.5 血并重报；第 9 轮开始前首次缩圈，提前两轮预警，最终安全区 4×4。</span></p>
-                   <p class="setup-note setup-note--ai">${icon('users')}<span>AI 固定为困难难度，所有玩家信息完全相同；AI 填写 3 个技能仍由你在这里选择。</span></p>`
-                : `<p class="setup-note">${icon('info')}<span>技能选择公开；初始位置按随机顺序秘密选择，可以重叠。选位顺序即行动顺序；「眩晕」仅双人局可选；棋盘大小可调（${MIN_BOARD_SIZE}~${MAX_BOARD_SIZE} 的偶数，默认 ${BOARD_SIZE}×${BOARD_SIZE}）。</span></p>
-                   <p class="setup-note setup-note--ai">${icon('users')}<span>AI 分为简单 / 普通 / 困难三档，均与人类信息对称：只读取公开日志、自己的位置与状态，不查看对手隐藏位置或裁判私记；轮到 AI 时会自动行动。</span></p>`
+              isStaff
+                ? `<p class="setup-note">${icon('info')}<span>制杖模式：2~4 人、固定 3×3 棋盘；每人固定拥有诅咒 / 制杖 / 拆杖（均无限制）。只能停在空地或自己的杖格；每步至多 +1 高度；普通攻击只能打不高于自己的相邻格；制杖可在空地暴露并逼出其他玩家；拆杖清空高度 ≥ 2 的格子并杀死站在上面的所有人。</span></p>
+                   <p class="setup-note setup-note--ai">${icon('users')}<span>AI 固定为困难难度，与人类信息对称：只读取公开的杖与归属、公开日志、自己的真实位置与血量；初始位置按随机顺序秘密选择（AI 自动选位）。</span></p>`
+                : isSchro
+                  ? `<p class="setup-note">${icon('info')}<span>薛定谔模式：没有初始坐标，只有公开报告约束下的可能位置集合；所有玩家同屏操作，没有热座交接。每人 3 个不同技能（可多被动，眩晕仅双人）；无领域、无击杀奖励。报告不自洽扣 0.5 血并重报；第 9 轮开始前首次缩圈，提前两轮预警，最终安全区 4×4。</span></p>
+                     <p class="setup-note setup-note--ai">${icon('users')}<span>AI 固定为困难难度，所有玩家信息完全相同；AI 填写 3 个技能仍由你在这里选择。</span></p>`
+                  : `<p class="setup-note">${icon('info')}<span>技能选择公开；初始位置按随机顺序秘密选择，可以重叠。选位顺序即行动顺序；「眩晕」仅双人局可选；棋盘大小可调（${MIN_BOARD_SIZE}~${MAX_BOARD_SIZE} 的偶数，默认 ${BOARD_SIZE}×${BOARD_SIZE}）。</span></p>
+                     <p class="setup-note setup-note--ai">${icon('users')}<span>AI 分为简单 / 普通 / 困难三档，均与人类信息对称：只读取公开日志、自己的位置与状态，不查看对手隐藏位置或裁判私记；轮到 AI 时会自动行动。</span></p>`
             }
             <button type="button" class="btn btn-primary btn-lg btn-block" data-action="start-game" data-focus-key="start-game">
-              ${icon('play')} ${isSchro ? '开始薛定谔对局' : '开始对局'}
+              ${icon('play')} ${isStaff ? '开始制杖对局' : isSchro ? '开始薛定谔对局' : '开始对局'}
             </button>
           </div>
         </section>
@@ -1284,7 +1351,7 @@ function buildTurnVisual(game: GameState, actor: PlayerState, ui: UiState): Turn
     }
     case 'goldenBlade': {
       add(getGoldenBladeTargets(actor), 'attack', selectedKey);
-      caption = '金刀：选择斜对角相邻的 1 格；公开日志只显示目标与结果。';
+      caption = '金刀：选择斜对角相邻的 1 格；公开日志显示「使用金刀攻击目标格」与结果。';
       break;
     }
     case 'bow': {
@@ -1749,7 +1816,7 @@ function renderSelectionDetail(
     case 'goldenBlade': {
       title = '金刀';
       glyph = 'goldenBlade';
-      desc = '攻击斜对角相邻的 1 格。裁判内部扣除 1 次使用次数并在私密记录中保留技能名；公开日志只显示攻击目标与结果。';
+      desc = '攻击斜对角相邻的 1 格。裁判内部扣除 1 次使用次数；公开日志显示「使用金刀攻击目标格」与结果。';
       const remaining = getPlayerSkillUses(actor, 'goldenBlade') ?? 0;
       body = `<div class="callout callout-info">${icon('goldenBlade')}<span>本次消耗 1 次：剩余 ${remaining} → ${Math.max(0, remaining - 1)} 次。</span></div>`;
       confirmLabel = `确认金刀攻击${boardKey ? ` ${boardKey}` : ''}`;
@@ -2644,7 +2711,7 @@ const RULES_OPS: Array<{ index: string; name: string; text: string }> = [
 const RULES_SKILLS: Array<{ id: SkillId; uses: string; text: string }> = [
   { id: 'flashlight', uses: '无限制', text: '公开一行或一列上所有存活玩家的位置（包括自己）；隐秘无法免疫。' },
   { id: 'heavyStrike', uses: '1 次', text: '攻击周围一圈 8 格（不含自己格），并公开自己的位置；无敌可挡。' },
-  { id: 'goldenBlade', uses: '6 次', text: '攻击斜对角相邻 1 格；公开日志只显示攻击目标与结果，不出现技能名。' },
+  { id: 'goldenBlade', uses: '6 次', text: '攻击斜对角相邻 1 格；公开日志显示「使用金刀攻击目标格」与结果。' },
   { id: 'bow', uses: '1 次', text: '攻击场上任意一格；射击自己所在格按普通攻击规则结算。' },
   { id: 'curse', uses: '4 次', text: '目标格内其他存活玩家各扣 0.5；若目标是自己所在格且没有别人，则自己扣 0.5。' },
   { id: 'footStrength', uses: '被动', text: '使用「了」时可选择走 1 格或 2 格（2 格不能回到出发格；不能连续两回合走 2 格），仍计入连续「了」。' },
@@ -2661,6 +2728,7 @@ const RULES_SKILLS: Array<{ id: SkillId; uses: string; text: string }> = [
 
 export function renderRulesModal(skillId?: SkillId | null, mode: GameMode = 'classic'): string {
   if (mode === 'schrodinger') return renderSchrodingerRulesModal();
+  if (mode === 'staff') return renderStaffRulesModal();
   if (skillId) return renderSkillGuideModal(skillId);
 
   const opsHtml = RULES_OPS.map(
@@ -2901,7 +2969,7 @@ export function renderChangelogModal(): string {
         </div>
 
         <footer class="changelog-foot">
-          <span class="changelog-foot-note">${icon('lock')} 历史记录只追加、不删除 · 新版本将显示在最上方</span>
+          <span class="changelog-foot-note">${icon('lock')} 更新日志已整合为 ${CHANGELOG.length} 个里程碑 · 新版本始终显示在最上方</span>
           <button
             type="button"
             class="btn btn-primary"

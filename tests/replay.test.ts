@@ -171,7 +171,11 @@ describe('对局回放记录（引擎）', () => {
     must(bladeState, { type: 'goldenBlade', target: c('3c') });
     expect(bladeState.replay).toHaveLength(beforeBlade + 1);
     const bladeStep = bladeState.replay[bladeState.replay.length - 1];
-    expect(bladeStep).toMatchObject({ kind: 'action', actorId: 'p1', label: '金刀 → 3c' });
+    expect(bladeStep).toMatchObject({
+      kind: 'action',
+      actorId: 'p1',
+      label: '使用金刀攻击 3c',
+    });
     expect(bladeStep.detail).toContain('金刀');
     expect(bladeStep.detail).toContain('未命中');
     expect(bladeStep.snapshot.players.find((player) => player.id === 'p1')?.skillUsesLeft).toBe(5);

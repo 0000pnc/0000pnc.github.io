@@ -80,7 +80,10 @@ export const SCHRODINGER_ACTION_TYPES: SchrodingerActionType[] = [
   'declineFinisher',
 ];
 
-export const SCHRODINGER_SKILL_POOL: SkillId[] = SKILL_ORDER.filter((id) => id !== 'domain');
+/** 薛定谔模式可用技能池：不包含「领域」与「足力健」。 */
+export const SCHRODINGER_SKILL_POOL: SkillId[] = SKILL_ORDER.filter(
+  (id) => id !== 'domain' && id !== 'footStrength',
+);
 
 export type SchrodingerSkill = { skillId: SkillId; usesLeft: number | null };
 
@@ -94,7 +97,6 @@ export type SchrodingerPlayer = {
   /** 当前可能位置集合（始终非空，除非已死亡）。 */
   possible: Coord[];
   consecutiveLeCount: number;
-  footStrengthUsedLastTurn: boolean;
   invincibleTurns: number;
   extraTurns: number;
   stunSkipTurns: number;
@@ -153,7 +155,6 @@ export type SchrodingerReplayStep = {
 export type SchrodingerResult = { ok: true; state: SchrodingerState } | { ok: false; error: string };
 
 export type SchrodingerPromptKind =
-  | 'leMode'
   | 'targetPlayer'
   | 'lineType'
   | 'lineChoice'
@@ -178,7 +179,6 @@ export type SchrodingerPrompt = {
 };
 
 export type SchrodingerAnswer =
-  | { kind: 'leMode'; twoSteps: boolean }
   | { kind: 'targetPlayer'; targetId: string }
   | { kind: 'lineType'; lineType: LineType }
   | { kind: 'lineChoice'; lineType: LineType; index: number }
@@ -240,7 +240,6 @@ export type SchrodingerState = {
   shrinkBatchesApplied: number;
   publicMarks: SchrodingerMark[];
   replay: SchrodingerReplayStep[];
-  turnFootStrengthTriggered: boolean;
   nextPendingId: number;
 };
 
@@ -284,6 +283,7 @@ export function validateSchrodingerConfig(config: SchrodingerConfig): string | n
     for (const skillId of p.skillIds) {
       if (!isSkillId(skillId) || !SKILLS[skillId]) return `存在无效技能：${String(skillId)}`;
       if (skillId === 'domain') return '薛定谔模式不包含「领域」技能。';
+      if (skillId === 'footStrength') return '薛定谔模式不包含「足力健」技能。';
       if (seen.has(skillId)) return `${name} 不能重复选择同一个技能。`;
       seen.add(skillId);
       if (skillId === 'stun' && count !== 2) return '「眩晕」仅在双人模式下可选。';
@@ -385,7 +385,6 @@ export function createSchrodingerGame(config: SchrodingerConfig, rng: Rng = Math
     })),
     possible: baseCells.map(cloneCoord),
     consecutiveLeCount: 0,
-    footStrengthUsedLastTurn: false,
     invincibleTurns: 0,
     extraTurns: 0,
     stunSkipTurns: 0,
@@ -422,7 +421,6 @@ export function createSchrodingerGame(config: SchrodingerConfig, rng: Rng = Math
     shrinkBatchesApplied: 0,
     publicMarks: [],
     replay: [],
-    turnFootStrengthTriggered: false,
     nextPendingId: 1,
   };
   pushLog(state, 'system', `薛定谔模式开始：${players.length} 名玩家，${boardSize}×${boardSize} 棋盘。开局没有初始坐标，所有人的位置都是公开报告约束下的可能位置集合。`);
@@ -538,14 +536,6 @@ function oneStepExpansion(state: SchrodingerState, possible: Coord[]): Coord[] {
   const cells: Coord[] = [];
   for (const coord of possible) {
     for (const next of orthogonalNeighbors(coord, state.boardSize)) cells.push(next);
-  }
-  return keepPlayable(state, cells);
-}
-
-function twoStepExpansion(state: SchrodingerState, possible: Coord[]): Coord[] {
-  const cells: Coord[] = [];
-  for (const coord of possible) {
-    for (const next of getWalkTwoDestinations(coord, state.boardSize)) cells.push(next);
   }
   return keepPlayable(state, cells);
 }
@@ -947,9 +937,6 @@ export function startSchrodingerAction(
 
   switch (actionType) {
     case 'le':
-      if (schrodingerPlayerHasSkill(actor, 'footStrength') && !actor.footStrengthUsedLastTurn) {
-        addParam('leMode', '是否触发「足力健」让本次「了」走 2 格？（不会公开位置）');
-      }
       break;
     case 'walkTwo':
       addParam('originCoord', '请报告「走 2 步」的出发位置（必须是你当前的可能位置之一）。');
@@ -1093,17 +1080,6 @@ function handleParamAnswer(
   };
 
   switch (prompt.kind) {
-    case 'leMode': {
-      if (answer.kind !== 'leMode') return fail('回答类型不匹配。');
-      if (answer.twoSteps) {
-        if (!schrodingerPlayerHasSkill(actor, 'footStrength') || actor.footStrengthUsedLastTurn) {
-          return fail('当前无法触发足力健走 2 格。');
-        }
-      }
-      pending.params.twoSteps = answer.twoSteps;
-      removePrompt();
-      break;
-    }
     case 'targetPlayer': {
       if (answer.kind !== 'targetPlayer') return fail('回答类型不匹配。');
       const target = getSchrodingerPlayer(state, answer.targetId);
@@ -1285,16 +1261,11 @@ function afterSchrodingerParams(state: SchrodingerState, pending: SchrodingerPen
 
   switch (actionType) {
     case 'le': {
-      const twoSteps = pending.params.twoSteps === true;
-      actor.possible = twoSteps
-        ? twoStepExpansion(state, actor.possible)
-        : oneStepExpansion(state, actor.possible);
+      actor.possible = oneStepExpansion(state, actor.possible);
       if (actor.possible.length === 0) {
-        // 理论上不会发生（安全区至少 4x4 且移动至少有相邻格）
         actor.possible = sprintExpansion(state, actor.possible);
       }
       actor.consecutiveLeCount += 1;
-      if (twoSteps) state.turnFootStrengthTriggered = true;
       break;
     }
     case 'sprint': {
@@ -1730,10 +1701,9 @@ function finalizeAction(
 
   switch (actionType) {
     case 'le': {
-      const twoSteps = pending.params.twoSteps === true;
       hiddenMoverId = actor.id;
-      labelParts.push(twoSteps ? '足力健·了' : '了');
-      pushLog(state, 'action', `${actor.name} 执行了普通操作「了」${twoSteps ? '（触发足力健走 2 格）' : ''}。位置未公开。`);
+      labelParts.push('了');
+      pushLog(state, 'action', `${actor.name} 执行了普通操作「了」。位置未公开。`);
       break;
     }
     case 'walkTwo': {
@@ -1892,8 +1862,12 @@ function finalizeAction(
         }
         outcomeText = describeHitSummary(killed, blocked);
         if (actionType === 'goldenBlade') {
-          labelParts.push(`攻击 ${formatCoord(target)}`);
-          pushLog(state, 'action', `${actor.name} 攻击 ${formatCoord(target)}：${outcomeText}。`);
+          labelParts.push(`使用金刀攻击 ${formatCoord(target)}`);
+          pushLog(
+            state,
+            'action',
+            `${actor.name} 使用「金刀」攻击 ${formatCoord(target)}：${outcomeText}。`,
+          );
         } else if (actionType === 'normalAttack') {
           labelParts.push(`普通攻击 ${formatCoord(target)}`);
           pushLog(state, 'action', `${actor.name} 攻击 ${formatCoord(target)}：${outcomeText}。`);
@@ -2173,9 +2147,7 @@ function finishSchrodingerTurnAfterAction(
   const current = actor ?? getSchrodingerCurrentPlayer(state);
   if (current.alive) {
     if (current.invincibleTurns > 0) current.invincibleTurns -= 1;
-    current.footStrengthUsedLastTurn = state.turnFootStrengthTriggered;
   }
-  state.turnFootStrengthTriggered = false;
   state.turnNumber += 1;
   state.completedTurns += 1;
 

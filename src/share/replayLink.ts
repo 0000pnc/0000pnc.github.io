@@ -1,11 +1,12 @@
-/** 对局回放分享链接（v3.0）：纯前端压缩 + 加密，数据放在 URL #replay=... 片段中。 */
+/** 对局回放分享链接（v3.0 起）：纯前端压缩 + 加密，数据放在 URL #replay=... 片段中。 */
 
 import type { GameState, ReplayStep } from '../engine/state';
 import type { SchrodingerReplayStep, SchrodingerState } from '../engine/schrodinger';
+import type { StaffReplayStep, StaffState } from '../engine/staff';
 
 export type SharedReplay = {
   v: 3;
-  mode: 'classic' | 'schrodinger';
+  mode: 'classic' | 'schrodinger' | 'staff';
   createdAt: string;
   boardSize: number;
   result: 'winner' | 'draw';
@@ -18,6 +19,10 @@ export type SharedReplay = {
   schrodinger?: {
     replay: SchrodingerReplayStep[];
     initialPlayerCount: number;
+  };
+  /** 制杖模式（v3.1）回放步骤。 */
+  staff?: {
+    replay: StaffReplayStep[];
   };
 };
 
@@ -204,8 +209,14 @@ function validateSharedReplay(value: unknown): SharedReplay {
   if (!value || typeof value !== 'object') throw new Error('回放数据无效。');
   const obj = value as Partial<SharedReplay>;
   if (obj.v !== 3) throw new Error('回放数据版本不匹配。');
-  if (obj.mode !== 'classic' && obj.mode !== 'schrodinger') throw new Error('回放模式无效。');
-  if (typeof obj.boardSize !== 'number' || obj.boardSize < 4 || obj.boardSize > 10) {
+  if (obj.mode !== 'classic' && obj.mode !== 'schrodinger' && obj.mode !== 'staff') {
+    throw new Error('回放模式无效。');
+  }
+  const staffMode = obj.mode === 'staff';
+  if (
+    typeof obj.boardSize !== 'number' ||
+    (staffMode ? obj.boardSize !== 3 : obj.boardSize < 4 || obj.boardSize > 10)
+  ) {
     throw new Error('回放棋盘尺寸无效。');
   }
   if (obj.result !== 'winner' && obj.result !== 'draw') throw new Error('回放结果无效。');
@@ -228,6 +239,10 @@ function validateSharedReplay(value: unknown): SharedReplay {
   if (obj.mode === 'classic') {
     if (!obj.replay || !Array.isArray(obj.replay)) throw new Error('经典模式回放数据缺失。');
     return { ...base, replay: obj.replay };
+  }
+  if (obj.mode === 'staff') {
+    if (!obj.staff || !Array.isArray(obj.staff.replay)) throw new Error('制杖模式回放数据缺失。');
+    return { ...base, staff: { replay: obj.staff.replay } };
   }
   if (!obj.schrodinger || !Array.isArray(obj.schrodinger.replay)) {
     throw new Error('薛定谔模式回放数据缺失。');
@@ -271,6 +286,22 @@ export function buildSchrodingerSharePayload(state: SchrodingerState): SharedRep
     schrodinger: {
       replay: state.replay,
       initialPlayerCount: state.initialPlayerCount,
+    },
+  };
+}
+
+export function buildStaffSharePayload(state: StaffState): SharedReplay {
+  return {
+    v: 3,
+    mode: 'staff',
+    createdAt: new Date().toISOString(),
+    boardSize: state.boardSize,
+    result: state.result === 'winner' ? 'winner' : 'draw',
+    winnerIds: [...state.winnerIds],
+    winReason: state.winReason,
+    players: state.players.map((player) => ({ id: player.id, name: player.name })),
+    staff: {
+      replay: state.replay,
     },
   };
 }

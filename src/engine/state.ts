@@ -55,7 +55,9 @@ export type SkillId =
   | 'invincible'
   | 'domain'
   | 'returnSpear'
-  | 'stealth';
+  | 'stealth'
+  | 'craftStaff'
+  | 'dismantleStaff';
 
 export type Phase = 'picking' | 'normal' | 'duel' | 'gameOver';
 export type DuelStage = 'picking' | 'active';

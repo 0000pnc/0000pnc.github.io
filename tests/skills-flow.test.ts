@@ -133,7 +133,7 @@ describe('回合清理与日志隐私', () => {
     expect(walkLog).not.toContain('4e');
   });
 
-  it('金刀/补刀/足力健/隐秘相关文案不会泄露到公开日志', () => {
+  it('金刀公开显示技能名；补刀/足力健/隐秘相关文案不会泄露到公开日志', () => {
     const state = started([
       { skillId: 'footStrength', at: '1a' },
       { skillId: 'goldenBlade', at: '6a' },
@@ -145,7 +145,7 @@ describe('回合清理与日志隐私', () => {
     expect(allPublicText(state)).not.toContain('足力健');
 
     must(state, { type: 'goldenBlade', target: c('5b') }); // 玩家2 金刀，未命中
-    expect(allPublicText(state)).not.toContain('金刀');
+    expect(allPublicText(state)).toContain('玩家2 使用「金刀」攻击 5b');
 
     must(state, { type: 'inspectLine', targetId: 'p4', lineType: 'row' }); // 玩家3 隐秘，正常行动
     expect(allPublicText(state)).not.toContain('隐秘');
@@ -160,10 +160,10 @@ describe('回合清理与日志隐私', () => {
     expect(allPrivateText(state, 'p1')).toContain('足力健');
     expect(allPrivateText(state, 'p2')).toContain('金刀');
     expect(allPrivateText(state, 'p4')).toContain('补刀');
-    // 公开始终不会出现这三个技能名。
+    // 金刀改为公开显示；足力健与补刀仍不会出现在公开日志中。
     const publicText = allPublicText(state);
     expect(publicText).not.toContain('足力健');
-    expect(publicText).not.toContain('金刀');
+    expect(publicText).toContain('使用「金刀」攻击 5b');
     expect(publicText).not.toContain('补刀');
   });
 

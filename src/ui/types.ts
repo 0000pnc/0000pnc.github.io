@@ -8,9 +8,10 @@ import type {
   SkillId,
 } from '../engine/state';
 import type { SharedReplay } from '../share/replayLink';
+import type { StaffActionType } from '../engine/staff';
 
 export type Screen = 'setup' | 'handoff' | 'pick' | 'ai' | 'turn' | 'reveal' | 'result';
-export type GameMode = 'classic' | 'schrodinger';
+export type GameMode = 'classic' | 'schrodinger' | 'staff';
 
 export type SetupEntry = {
   name: string;
@@ -46,7 +47,7 @@ export type Selection =
 
 export type SelectionType = Selection['type'];
 
-export type HandoffPurpose = 'pick' | 'turn';
+export type HandoffPurpose = 'pick' | 'turn' | 'forcedLe';
 
 export type HandoffState = {
   playerId: string;
@@ -138,4 +139,8 @@ export type UiState = {
   shareCopied: boolean;
   /** 薛定谔模式「大压」多选中的攻击格。 */
   schroCrushCells: Coord[];
+  /** 制杖模式当前选择的行动类型。 */
+  staffSelection: StaffActionType | null;
+  /** 制杖模式当前选择的棋盘目标格。 */
+  staffTarget: Coord | null;
 };

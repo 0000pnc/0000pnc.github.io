@@ -271,13 +271,13 @@ function goldenBladeDemo(): SkillDemoSpec {
     cells[key] = demoFx('attack', 0.5);
   }
   return {
-    title: '斜对角一刀：公开日志不显示技能名',
+    title: '斜对角一刀：公开显示「使用金刀攻击」',
     duration: 6.4,
     stage: demoBoard(cells, `${demoSvg(demoLine('3c', '2d', 0.9, 'gold'))}${demoGoldArc('3c', '2d', 0.9)}`),
     steps: [
       { at: 0.2, text: '选择斜对角相邻 1 格（例：3c → <b>2d</b>）' },
       { at: 1.0, text: '命中并淘汰对手，该格显示「×」' },
-      { at: 2.4, text: '公开日志只写「攻击 2d」，<b>不出现技能名</b>；共 6 次' },
+      { at: 2.4, text: '公开日志显示「使用金刀攻击 2d」与结果；共 6 次' },
     ],
   };
 }
@@ -582,6 +582,41 @@ function stealthDemo(): SkillDemoSpec {
   };
 }
 
+function craftStaffDemo(): SkillDemoSpec {
+  const cells: Record<string, string> = {
+    '3c': demoActorLayer(),
+    '2c': `<span class="demo-staff" style="--t:0.6s">杖</span>`,
+    '3b': demoOpponentDying(1.4) + demoX(1.4),
+  };
+  return {
+    title: '在脚下或周围 8 格制 1 根自己的杖',
+    duration: 5.2,
+    stage: demoBoard(cells, ''),
+    steps: [
+      { at: 0.2, text: '制杖只能选择脚下或周围 <b>8 格</b>之一' },
+      { at: 0.8, text: '目标格高度 +1，并记下这根杖属于你' },
+      { at: 1.6, text: '若目标原本是空地，站在该格的其他玩家会公开坐标并强制「了」' },
+    ],
+  };
+}
+
+function dismantleStaffDemo(): SkillDemoSpec {
+  const cells: Record<string, string> = {
+    '3c': demoActorLayer(),
+    '2d': `<span class="demo-staff">杖</span><span class="demo-staff">杖</span>` + demoOpponentDying(1.2) + demoX(1.2),
+  };
+  return {
+    title: '清除高度 ≥ 2 的整格杖并杀死站在格上的人',
+    duration: 5.2,
+    stage: demoBoard(cells, ''),
+    steps: [
+      { at: 0.2, text: '只能选择高度至少为 <b>2</b> 的格子' },
+      { at: 0.9, text: '清除该格全部杖（无论属于谁），高度归 0' },
+      { at: 1.5, text: '站在该格上的所有玩家死亡（包括施放者自己）' },
+    ],
+  };
+}
+
 const SKILL_DEMOS: Record<SkillId, () => SkillDemoSpec> = {
   flashlight: flashlightDemo,
   heavyStrike: heavyStrikeDemo,
@@ -598,6 +633,8 @@ const SKILL_DEMOS: Record<SkillId, () => SkillDemoSpec> = {
   domain: domainDemo,
   returnSpear: returnSpearDemo,
   stealth: stealthDemo,
+  craftStaff: craftStaffDemo,
+  dismantleStaff: dismantleStaffDemo,
 };
 
 // ---------------------------------------------------------------------------
@@ -628,12 +665,12 @@ const SKILL_GUIDE_TEXTS: Record<SkillId, SkillGuideText> = {
     ],
   },
   goldenBlade: {
-    caseTitle: '案例：3c 斜切 2d，不暴露技能名',
+    caseTitle: '案例：3c 使用金刀斜切 2d',
     caseText:
-      '你在 <b>3c</b>，对手在斜对角的 <b>2d</b>。使用金刀攻击 2d：命中并淘汰对手；公开日志只显示「你 攻击 2d：命中：对手 死亡。」，不出现「金刀」二字，只有裁判私记会记录技能名与次数扣除。',
+      '你在 <b>3c</b>，对手在斜对角的 <b>2d</b>。使用金刀攻击 2d：命中并淘汰对手；公开日志显示「你 使用「金刀」攻击 2d：命中：对手 死亡。」，技能名、目标与结果均公开。',
     tips: [
       '只能攻击斜对角相邻 1 格（上下左右相邻打不到）。',
-      '共 6 次；公开日志不出现技能名。',
+      '共 6 次；使用时会公开显示「使用金刀攻击某格」。',
       '死斗中技能不可用。',
     ],
   },
@@ -756,6 +793,26 @@ const SKILL_GUIDE_TEXTS: Record<SkillId, SkillGuideText> = {
       '只免疫搜区与查行列，不免疫手电。',
       '主动技能、普通攻击、领域等仍可正常影响你。',
       '死斗中隐秘失效。',
+    ],
+  },
+  craftStaff: {
+    caseTitle: '案例：在脚下 3c 制杖，同时暴露同格的对手',
+    caseText:
+      '你在 <b>3c</b>（空地）使用制杖选择脚下：该格多出 1 根属于你的杖（高度 0 → 1）。若对手也站在 3c 的空地上，他会公开坐标并立刻暗中「了」一次；没有合法落点则当场死亡。',
+    tips: [
+      '只能选择自己脚下或周围 8 格中的一格。',
+      '在脚下制杖不会触发自己；同一格可以叠放多名玩家的杖，高度相加。',
+      '只能停留在空地或拥有自己杖的格子上；每步至多把高度提升 1 格。',
+    ],
+  },
+  dismantleStaff: {
+    caseTitle: '案例：拆掉 2d 高度 2 的杖，杀死格上对手',
+    caseText:
+      '2d 上叠了 2 根杖（无论属于谁）。你对 2d 使用拆杖：该格全部杖被清除（高度归 0），站在 2d 上的所有玩家死亡；如果你自己也站在 2d，同样会死亡。',
+    tips: [
+      '只能选择高度至少为 2 的格子；高度不足时不能选择。',
+      '清除的是该格全部杖，不区分归属。',
+      '站在该格上的所有人都会死亡（包括施放者自己）。',
     ],
   },
 };

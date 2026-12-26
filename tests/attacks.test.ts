@@ -164,7 +164,7 @@ describe('普通攻击', () => {
 });
 
 describe('技能「金刀」', () => {
-  it('只能攻击斜对角相邻 1 格；未命中时公开日志不出现技能名，裁判内部扣次数', () => {
+  it('只能攻击斜对角相邻 1 格；未命中时公开日志显示使用金刀攻击，裁判内部扣次数', () => {
     const state = started([
       { skillId: 'goldenBlade', at: '3c' },
       { skillId: 'flashlight', at: '6a' },
@@ -186,14 +186,14 @@ describe('技能「金刀」', () => {
     expect(current(state)).toBe('p2');
 
     const entry = state.publicLog[state.publicLog.length - 1];
-    expect(entry.text).toBe('玩家1 攻击 4d：未命中任何玩家。');
+    expect(entry.text).toBe('玩家1 使用「金刀」攻击 4d：未命中任何玩家。');
     expect(entry.kind).toBe('action');
-    expect(allPublicText(state)).not.toContain('金刀');
+    expect(allPublicText(state)).toContain('使用「金刀」攻击 4d');
     expect(allPrivateText(state, 'p1')).toContain('金刀');
     expect(allPrivateText(state, 'p1')).toContain('4d');
   });
 
-  it('斜对角相邻格内多名玩家全部死亡；公开日志仍不出现「金刀」', () => {
+  it('斜对角相邻格内多名玩家全部死亡；公开日志显示使用金刀攻击', () => {
     const state = started([
       { skillId: 'goldenBlade', at: '1a' },
       { skillId: 'flashlight', at: '2b' },
@@ -212,9 +212,9 @@ describe('技能「金刀」', () => {
     expect(state.result).toBe('winner');
     expect(state.winnerIds).toEqual(['p1']);
 
-    const entry = findLog(state, '攻击 2b');
-    expect(entry.text).toBe('玩家1 攻击 2b：命中：玩家2、玩家3、玩家4 死亡。');
-    expect(allPublicText(state)).not.toContain('金刀');
+    const entry = findLog(state, '使用「金刀」攻击 2b');
+    expect(entry.text).toBe('玩家1 使用「金刀」攻击 2b：命中：玩家2、玩家3、玩家4 死亡。');
+    expect(allPublicText(state)).toContain('使用「金刀」攻击 2b');
     expect(allPrivateText(state, 'p1')).toContain('使用「金刀」攻击 2b');
   });
 
@@ -240,7 +240,6 @@ describe('技能「金刀」', () => {
     expect(current(state)).toBe('p1');
     expect(p(state, 'p1').skillUsesLeft).toBe(0);
     expect(state.publicLog.length).toBe(logCount);
-    expect(allPublicText(state)).not.toContain('金刀');
   });
 
   it('只有拥有金刀的玩家才能使用该技能', () => {

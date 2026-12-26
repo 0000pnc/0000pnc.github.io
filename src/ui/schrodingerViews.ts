@@ -39,7 +39,7 @@ import type { UiState } from './types';
 const REPORT_HINT = '每个玩家分别报信息，其他玩家最好不要看（非强制遮挡）——一个玩家报的信息可能影响后续玩家报信息的决策。';
 
 const ACTION_META: Partial<Record<SchrodingerActionType, { name: string; glyph: IconName; desc: string }>> = {
-  le: { name: '了', glyph: 'le', desc: '走 1 格（或足力健 2 格）；不公开位置，仅按可能集合拓展。' },
+  le: { name: '了', glyph: 'le', desc: '走上下左右相邻的 1 格；不公开位置，仅按可能集合拓展。' },
   walkTwo: { name: '走 2 步', glyph: 'walkTwo', desc: '报告出发位置；新可能集合为从该格出发的走 2 步落点（不含原点）。' },
   searchArea: { name: '搜区', glyph: 'searchArea', desc: '目标玩家自己报告所在四分区；每局最多 5 次。' },
   normalAttack: { name: '普通攻击', glyph: 'normalAttack', desc: '报告目标格；所有玩家依次报告自己是否在该格。' },
@@ -118,6 +118,22 @@ function renderPublicBoard(
   const marks = snapshot?.publicMarks ?? state?.publicMarks ?? [];
   const attacks = new Set(marks.filter((m) => m.kind === 'attack').map((m) => coordKey(m.coord)));
   // 游戏内棋盘不显示“已公开坐标”标记（只在回放里显示，并以玩家编号与颜色标识）。
+  // 薛定谔模式手电报告阶段：仅高亮正在照射的那一行/列，不显示任何其他内容。
+  const flashlightCells = new Set<string>();
+  if (
+    !snapshot &&
+    state?.pending?.kind === 'action' &&
+    state.pending.actionType === 'flashlight'
+  ) {
+    const lineType = state.pending.params.lineType;
+    const lineIndex = state.pending.params.index;
+    if (lineType && typeof lineIndex === 'number') {
+      for (const coord of allCoords(boardSize)) {
+        const inLine = lineType === 'row' ? coord.row === lineIndex + 1 : coord.col === lineIndex;
+        if (inLine) flashlightCells.add(coordKey(coord));
+      }
+    }
+  }
   const deaths = new Map<string, string[]>();
   for (const mark of marks) {
     if (mark.kind !== 'death') continue;
@@ -141,6 +157,7 @@ function renderPublicBoard(
           isRemoved && 'schro-cell--removed',
           isPreview && 'schro-cell--preview',
           attacks.has(key) && 'schro-cell--attacked',
+          flashlightCells.has(key) && 'schro-cell--flashlight',
           deathNames.length > 0 && 'schro-cell--death',
         )}" data-coord="${key}">
           <span class="schro-cell-coord">${key}</span>
@@ -227,13 +244,6 @@ function renderReportBox(state: SchrodingerState, prompt: SchrodingerPrompt, ui:
   let controls = '';
 
   switch (prompt.kind) {
-    case 'leMode':
-      controls = `
-        <div class="schro-answer-row">
-          <button type="button" class="btn btn-secondary" data-action="schro-answer" data-kind="leMode" data-two="0" data-focus-key="schro-ans-no">只走 1 格</button>
-          <button type="button" class="btn btn-primary" data-action="schro-answer" data-kind="leMode" data-two="1" data-focus-key="schro-ans-yes">触发足力健走 2 格</button>
-        </div>`;
-      break;
     case 'targetPlayer': {
       const targets = getSchrodingerOrderedPlayers(state).filter(
         (p) => p.alive && p.id !== player.id && !p.skills.some((s) => s.skillId === 'stealth'),
@@ -1081,13 +1091,17 @@ export function renderSchrodingerRulesModal(): string {
           ? '无限制'
           : '常驻'
         : `${skill.uses} 次`;
+    const description =
+      skillId === 'returnSpear'
+        ? '进行普通操作 2「走 2 步」时，同时攻击出发点格内的其他玩家；死斗中无效。触发只记入裁判侧。'
+        : skill.description;
     return `
       <li class="rules-skill-item">
         <div class="rules-skill rules-skill--static">
           <span class="rules-skill-glyph" aria-hidden="true">${icon(SKILL_ICONS[skillId])}</span>
           <span class="rules-skill-text">
             <b>${escapeHtml(skill.name)}<em>${escapeHtml(uses)}</em></b>
-            <span class="rules-skill-desc">${escapeHtml(skill.description)}</span>
+            <span class="rules-skill-desc">${escapeHtml(description)}</span>
           </span>
         </div>
       </li>`;
@@ -1161,7 +1175,7 @@ export function renderSchrodingerRulesModal(): string {
               <li><b>人数</b>：支持 2~8 人。</li>
               <li><b>棋盘</b>：4~10 的偶数（4/6/8/10，默认 6×6）；4×4 不缩圈，8×8/10×10 逐层缩到中央 4×4。</li>
               <li><b>三个技能</b>：每名玩家开局选择 <b>3 个不同技能</b>；技能次数各自独立；允许多个被动技能同时存在；「眩晕」仅双人模式可选。</li>
-              <li><b>技能池</b>：不包含「领域」，其余技能仍可使用；补刀、足力健、回马枪、隐秘、眩晕刷新机制等与普通模式规则一致。</li>
+              <li><b>技能池</b>：不包含「领域」；补刀、回马枪、隐秘、眩晕刷新机制等与普通模式规则一致。</li>
               <li><b>机器对手</b>：固定为困难难度，初始 3 个技能仍由人类在设置页为 AI 选择；AI 与所有玩家信息相同，只依据公开报告推导出的可能位置集合行动与报告。</li>
               <li><b>调试与回放</b>：支持调试模式（公开裁判面板 + 连续行动 + 确认结束回合）；回放不播放技能/攻击/移动动画，棋盘只显示公开信息，公开坐标以玩家编号与对应颜色标记，文字显示可能位置集合。</li>
             </ul>
@@ -1187,7 +1201,7 @@ export function renderSchrodingerRulesModal(): string {
               <h3>各类行动需要报告的内容</h3>
             </div>
             <ul class="rules-list">
-              <li><b>了 / 足力健 / 疾跑</b>：无需报告坐标；按当前可能位置集合用原移动规则扩展（足力健 2 格同样不能回到出发格）。</li>
+              <li><b>了 / 疾跑</b>：无需报告坐标；按当前可能位置集合用原移动规则扩展。</li>
               <li><b>走 2 步</b>：行动者报告出发位置；新可能集合为从该格出发走 2 步可达且不含出发格的格子；有「回马枪」时还会询问所有玩家是否在出发点格。</li>
               <li><b>查行列</b>：目标玩家报告所在行或列；询问者同时报告自己对应的列或行；各自可能集合与所报行/列取交集。</li>
               <li><b>搜区</b>：目标玩家报告自己所在的四分区（左上/右上/左下/右下）；其可能集合与分区取交集；每局最多 5 次。</li>
@@ -1221,7 +1235,7 @@ export function renderSchrodingerRulesModal(): string {
             <ul class="rules-list">
               <li><b>胜负</b>：只剩 1 名存活者立即获胜；或连续「呐喊」使胜利点数达到所需值（普通玩家 3 点，拥有/选择「眩晕」的玩家 4 点）立即直接获胜；无存活者则平局。</li>
               <li><b>无击杀奖励</b>：击杀玩家只淘汰对方，不学习新技能、不叠加技能次数、不获得额外行动。</li>
-              <li><b>保留的规则</b>：初始血量 1、扣半 0.5、无敌 5 回合、补刀、连续「了」最多 2 次、足力健 2 格不能回原地、回马枪、隐秘不可被搜区/查行列指定但不免疫手电。</li>
+              <li><b>保留的规则</b>：初始血量 1、扣半 0.5、无敌 5 回合、补刀、连续「了」最多 2 次、回马枪、隐秘不可被搜区/查行列指定但不免疫手电。</li>
               <li><b>操作</b>：人类玩家每次行动与报告结算后需点击「确认结束回合」；调试模式下可连续行动并手动结束回合。游戏内棋盘不显示“已公开坐标”标记，也不显示可能位置集合。</li>
             </ul>
           </section>

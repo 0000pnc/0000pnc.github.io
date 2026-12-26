@@ -2066,6 +2066,8 @@ const SEARCH_SKILL_USES: Record<SkillId, number | null> = {
   domain: null,
   returnSpear: null,
   stealth: null,
+  craftStaff: null,
+  dismantleStaff: null,
 };
 
 type LookSkill = {

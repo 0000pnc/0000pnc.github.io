@@ -87,6 +87,14 @@ const ICON_PATHS = {
     <path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3 8 10 8a9.74 9.74 0 0 0 5.39-1.61"/>
     <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><path d="m2 2 20 20"/>
   `,
+  craftStaff: `
+    <path d="M7 21V8"/><path d="M5 8h4"/><path d="M7 8V4"/>
+    <circle cx="7" cy="3.2" r="1.4"/><path d="M13 21v-7l4-2"/><path d="M15 21h4"/>
+  `,
+  dismantleStaff: `
+    <path d="M7 21V8"/><path d="M5 8h4"/><path d="M7 8V4"/>
+    <circle cx="7" cy="3.2" r="1.4"/><path d="m14 13 6 6M20 13l-6 6"/><path d="M13 21h8"/>
+  `,
   lock: `
     <rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>
     <circle cx="12" cy="16" r="1.2" fill="currentColor" stroke="none"/>
@@ -143,4 +151,6 @@ export const SKILL_ICONS: Record<SkillId, IconName> = {
   domain: 'domain',
   returnSpear: 'returnSpear',
   stealth: 'stealth',
+  craftStaff: 'craftStaff',
+  dismantleStaff: 'dismantleStaff',
 };
