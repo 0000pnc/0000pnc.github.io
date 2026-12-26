@@ -1553,7 +1553,7 @@ function handleClick(event: MouseEvent): void {
     }
 
     case 'open-rules': {
-      if (game || ui.rulesOpen) return;
+      if (game || schroGame || ui.rulesOpen) return;
       ui.error = null;
       ui.rulesOpen = true;
       ui.rulesSkillId = null;
@@ -2169,7 +2169,7 @@ function renderAppShell(): string {
     if (ui.screen === 'turn') body = renderSchrodingerTurnView(schroGame, ui);
     else if (ui.screen === 'reveal') body = renderSchrodingerRevealView(schroGame);
     else body = renderSchrodingerResultView(schroGame);
-    const rulesModal = ui.rulesOpen ? renderRulesModal(ui.rulesSkillId) : '';
+    const rulesModal = ui.rulesOpen ? renderRulesModal(ui.rulesSkillId, 'schrodinger') : '';
     const changelogModal = ui.changelogOpen ? renderChangelogModal() : '';
     const shareModal = ui.shareLink ? renderShareModal(ui.shareLink, ui.shareCopied) : '';
     const replayModal = ui.replayOpen
@@ -2228,7 +2228,9 @@ function renderAppShell(): string {
           ui,
         )
     : classicReplayModal;
-  const rulesModal = ui.rulesOpen ? renderRulesModal(ui.rulesSkillId) : '';
+  const rulesModal = ui.rulesOpen
+    ? renderRulesModal(ui.rulesSkillId, ui.setup.mode)
+    : '';
   const changelogModal = ui.changelogOpen ? renderChangelogModal() : '';
   const shareModal = ui.shareLink ? renderShareModal(ui.shareLink, ui.shareCopied) : '';
   const notice =

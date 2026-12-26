@@ -108,6 +108,8 @@ export type SchrodingerMark = {
   kind: 'attack' | 'reveal' | 'death';
   coord: Coord;
   label?: string;
+  /** reveal 标记对应的玩家（用于回放按玩家编号/颜色显示，并在隐藏移动后清除旧的公开坐标）。 */
+  playerId?: string;
 };
 
 export type SchrodingerReplayPlayer = {
@@ -1655,13 +1657,35 @@ function playersReportingInCells(
 function addAttackMarks(
   state: SchrodingerState,
   attacked: Coord[],
-  reveals: Array<{ coord: Coord; label?: string }> = [],
+  reveals: Array<{ coord: Coord; label?: string; playerId?: string }> = [],
+  hiddenMoverId?: string,
 ): void {
+  const newRevealPlayerIds = new Set(
+    reveals.map((item) => item.playerId).filter((id): id is string => !!id),
+  );
+  // 公开坐标（已公开坐标）在同一玩家再次被公开时更新，其他人保持有效；
+  // 当玩家进行不公开落点的移动（了 / 疾跑 / 走 2 步）后，其旧公开坐标失效。
+  const keptReveals = state.publicMarks.filter((mark) => {
+    if (mark.kind !== 'reveal') return false;
+    if (mark.playerId && newRevealPlayerIds.has(mark.playerId)) return false;
+    if (mark.playerId && hiddenMoverId && mark.playerId === hiddenMoverId) return false;
+    return true;
+  });
   const deaths = state.publicMarks.filter((mark) => mark.kind === 'death');
+  const keptAttacks =
+    attacked.length > 0 || reveals.length > 0
+      ? []
+      : state.publicMarks.filter((mark) => mark.kind === 'attack');
   state.publicMarks = [
-    ...state.publicMarks.filter((mark) => mark.kind !== 'attack' && mark.kind !== 'reveal'),
+    ...keptAttacks,
     ...uniqueSortedCoords(attacked).map((coord) => ({ kind: 'attack' as const, coord: cloneCoord(coord) })),
-    ...reveals.map((item) => ({ kind: 'reveal' as const, coord: cloneCoord(item.coord), label: item.label })),
+    ...keptReveals,
+    ...reveals.map((item) => ({
+      kind: 'reveal' as const,
+      coord: cloneCoord(item.coord),
+      ...(item.label ? { label: item.label } : {}),
+      ...(item.playerId ? { playerId: item.playerId } : {}),
+    })),
     ...deaths,
   ];
 }
@@ -1685,7 +1709,8 @@ function finalizeAction(
   const blocked: SchrodingerPlayer[] = [];
   let outcomeText = '';
   let attacked: Coord[] = [];
-  let reveals: Array<{ coord: Coord; label?: string }> = [];
+  let reveals: Array<{ coord: Coord; label?: string; playerId?: string }> = [];
+  let hiddenMoverId: string | undefined;
 
   const hitOne = (target: SchrodingerPlayer, cause: string, lethal: boolean): void => {
     if (!target.alive) return;
@@ -1706,12 +1731,14 @@ function finalizeAction(
   switch (actionType) {
     case 'le': {
       const twoSteps = pending.params.twoSteps === true;
+      hiddenMoverId = actor.id;
       labelParts.push(twoSteps ? '足力健·了' : '了');
       pushLog(state, 'action', `${actor.name} 执行了普通操作「了」${twoSteps ? '（触发足力健走 2 格）' : ''}。位置未公开。`);
       break;
     }
     case 'walkTwo': {
       const origin = pending.params.origin!;
+      hiddenMoverId = actor.id;
       labelParts.push(`走 2 步 出发 ${formatCoord(origin)}`);
       pushLog(
         state,
@@ -1725,7 +1752,7 @@ function finalizeAction(
         .filter((item) => item.answer!.kind === 'presence' && (item.answer as { inCells: boolean }).inCells)
         .map((item) => {
           const ans = item.answer as { inCells: boolean; coord?: Coord };
-          return { coord: ans.coord ?? origin, label: item.p.name };
+          return { coord: ans.coord ?? origin, label: item.p.name, playerId: item.p.id };
         });
       reveals = revealsList;
       if (schrodingerPlayerHasSkill(actor, 'returnSpear')) {
@@ -1745,6 +1772,7 @@ function finalizeAction(
       break;
     }
     case 'sprint': {
+      hiddenMoverId = actor.id;
       labelParts.push('疾跑');
       pushLog(state, 'skill', `${actor.name} 使用「疾跑」。出发位置与落点均未公开。`);
       break;
@@ -1767,7 +1795,7 @@ function finalizeAction(
           gains ? `获得 1 个胜利点数（当前 ${actor.victoryPoints}/${schrodingerRequiredVictoryPoints(actor)}）` : '暂不得分'
         }。`,
       );
-      reveals = [{ coord, label: actor.name }];
+      reveals = [{ coord, label: actor.name, playerId: actor.id }];
       actor.possible = [cloneCoord(coord)];
       break;
     }
@@ -1811,7 +1839,7 @@ function finalizeAction(
         const answer = resolved[player.id];
         if (answer && answer.kind === 'linePresence' && answer.inLine && answer.coord) {
           revealed.push(`${player.name}@${formatCoord(answer.coord)}`);
-          reveals.push({ coord: answer.coord, label: player.name });
+          reveals.push({ coord: answer.coord, label: player.name, playerId: player.id });
         }
       }
       pushLog(
@@ -1831,6 +1859,7 @@ function finalizeAction(
       const target = pending.params.target!;
       attacked = [target];
       const occupants = playersReportingInCell(state, resolved, target);
+      reveals = occupants.map((p) => ({ coord: target, label: p.name, playerId: p.id }));
       if (actionType === 'curse') {
         const others = occupants.filter((p) => p.id !== actor.id);
         labelParts.push(`诅咒 ${formatCoord(target)}`);
@@ -1902,6 +1931,16 @@ function finalizeAction(
             : (pending.params.cells ?? []);
       attacked = targets;
       const occupants = playersReportingInCells(state, resolved, targets);
+      reveals = occupants.map((item) => ({
+        coord: item.coord,
+        label: item.player.name,
+        playerId: item.player.id,
+      }));
+      if (actionType === 'heavyStrike' || actionType === 'spikes') {
+        // 重击 / 尖刺会公开行动者自己的位置
+        const selfCoord = pending.params.coord!;
+        reveals.push({ coord: selfCoord, label: actor.name, playerId: actor.id });
+      }
       for (const item of occupants) hitOne(item.player, '范围攻击命中', true);
       outcomeText = describeHitSummary(killed, blocked);
       const name = actionType === 'heavyStrike' ? '重击' : actionType === 'spikes' ? '尖刺' : '大压';
@@ -1971,10 +2010,8 @@ function finalizeAction(
   if (actionType !== 'shout' && actor.alive) actor.shoutStreak = 0;
   if (actionType !== 'le' && actor.alive) actor.consecutiveLeCount = 0;
 
-  if (attacked.length > 0 || reveals.length > 0) {
-    addAttackMarks(state, attacked, reveals);
-  } else if (reveals.length > 0) {
-    addAttackMarks(state, [], reveals);
+  if (attacked.length > 0 || reveals.length > 0 || hiddenMoverId) {
+    addAttackMarks(state, attacked, reveals, hiddenMoverId);
   }
 
   const label = labelParts.join(' · ') || describeActionName(actionType);

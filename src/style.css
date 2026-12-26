@@ -11672,3 +11672,57 @@ body::after {
 .ai-card {
   transform: none !important;
 }
+
+/* v3.0 修正：回放中“公开坐标”标记按玩家颜色与编号显示；游戏内不显示该标记 */
+.schro-reveal-tag {
+  border: 1px solid color-mix(in srgb, var(--pc, #5fd6c4) 64%, white);
+  background: radial-gradient(
+    circle at 32% 26%,
+    color-mix(in srgb, var(--pc, #5fd6c4) 78%, white) 0%,
+    var(--pc, #5fd6c4) 52%,
+    color-mix(in srgb, var(--pc, #5fd6c4) 72%, black) 100%
+  );
+  color: var(--pc-ink, #06211e);
+  box-shadow: 0 0 12px -3px var(--pc-glow, rgba(95, 214, 196, 0.8));
+  font-family: var(--font-mono);
+  font-weight: 800;
+}
+.schro-cell--revealed {
+  border-color: rgba(255, 255, 255, 0.24);
+  box-shadow: inset 0 0 14px -6px rgba(255, 255, 255, 0.22);
+}
+
+/* 薛定谔模式规则手札 */
+.rules-modal--schro {
+  border-color: rgba(183, 166, 255, 0.32);
+}
+.rules-modal--schro .rules-head {
+  background:
+    radial-gradient(90% 120% at 0% 0%, rgba(183, 166, 255, 0.12), transparent 60%),
+    transparent;
+}
+.schro-rules-advice {
+  margin: 0 0 14px;
+  border-color: rgba(245, 185, 66, 0.38);
+  background: rgba(245, 185, 66, 0.1);
+  color: #ffe7c2;
+}
+.schro-rules-advice .icon {
+  color: var(--gold-strong);
+}
+.rules-skill--static {
+  width: 100%;
+  cursor: default;
+}
+.rules-skill--static:hover {
+  transform: none;
+  border-color: rgba(158, 216, 207, 0.14);
+  background: rgba(6, 22, 26, 0.5);
+  box-shadow: none;
+}
+.rules-modal--schro .rules-skill-item .rules-skill-glyph {
+  flex: none;
+}
+.schro-rules-skills {
+  margin-top: 10px;
+}

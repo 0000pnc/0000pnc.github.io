@@ -22,7 +22,7 @@
 ```bash
 npm install       # 安装依赖
 npm run dev       # 启动开发服务器：http://127.0.0.1:5173
-npm test          # 运行 Vitest 测试（17 个文件、200 个用例）
+npm test          # 运行 Vitest 测试（17 个文件、202 个用例）
 npm run typecheck # TypeScript 严格类型检查（含 tests）
 npm run build     # 重新生成根目录的自包含单文件 index.html（无 dist/）
 ```
@@ -215,7 +215,7 @@ vitest.config.ts           测试配置（tests/**/*.test.ts）
 
 ## 测试说明
 
-`npm test` 当前为 **17 个测试文件、200 个用例，全部通过**。覆盖情况对照 `rules-v1.0.md` 第 15 节（并包含 v2.0 / v2.1 / v2.2 / v3.0 新增与修订内容）：
+`npm test` 当前为 **17 个测试文件、202 个用例，全部通过**。覆盖情况对照 `rules-v1.0.md` 第 15 节（并包含 v2.0 / v2.1 / v2.2 / v3.0 新增与修订内容）：
 
 | 规格用例 | 状态 | 位置（tests/） |
 |---|---|---|

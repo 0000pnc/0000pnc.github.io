@@ -117,14 +117,7 @@ function renderPublicBoard(
         : new Set<string>();
   const marks = snapshot?.publicMarks ?? state?.publicMarks ?? [];
   const attacks = new Set(marks.filter((m) => m.kind === 'attack').map((m) => coordKey(m.coord)));
-  const reveals = new Map<string, string[]>();
-  for (const mark of marks) {
-    if (mark.kind !== 'reveal') continue;
-    const key = coordKey(mark.coord);
-    const list = reveals.get(key) ?? [];
-    list.push(mark.label ?? '?');
-    reveals.set(key, list);
-  }
+  // 游戏内棋盘不显示“已公开坐标”标记（只在回放里显示，并以玩家编号与颜色标识）。
   const deaths = new Map<string, string[]>();
   for (const mark of marks) {
     if (mark.kind !== 'death') continue;
@@ -141,27 +134,18 @@ function renderPublicBoard(
       const key = coordKey(coord);
       const isRemoved = removed.has(key);
       const isPreview = previewCells.has(key) && !isRemoved;
-      const revealNames = reveals.get(key) ?? [];
       const deathNames = deaths.get(key) ?? [];
-      const revealHtml = revealNames
-        .map(
-          (name) =>
-            `<span class="schro-reveal-tag" title="${escapeHtml(name)} 公开位于 ${key}">${escapeHtml(name.slice(0, 1))}</span>`,
-        )
-        .join('');
       return `
         <div class="${cx(
           'schro-cell',
           isRemoved && 'schro-cell--removed',
           isPreview && 'schro-cell--preview',
           attacks.has(key) && 'schro-cell--attacked',
-          revealNames.length > 0 && 'schro-cell--revealed',
           deathNames.length > 0 && 'schro-cell--death',
         )}" data-coord="${key}">
           <span class="schro-cell-coord">${key}</span>
           ${attacks.has(key) ? '<span class="schro-cell-attack" title="被攻击的格子">×</span>' : ''}
           ${isRemoved ? '<span class="schro-cell-removed-mark" title="已缩掉的格子">✕</span>' : ''}
-          ${revealHtml ? `<span class="schro-cell-reveals">${revealHtml}</span>` : ''}
           ${deathNames.length > 0 ? `<span class="schro-cell-death" title="阵亡公开位置：${escapeHtml(deathNames.join('、'))}">${icon('close')}</span>` : ''}
         </div>`;
     })
@@ -645,13 +629,12 @@ export function renderSchrodingerTurnView(state: SchrodingerState, ui: UiState):
             ${boardHtml}
             <div class="schro-board-legend">
               <span><i class="lg-attack">×</i> 被攻击格</span>
-              <span><i class="lg-reveal"></i> 已公开坐标</span>
               <span><i class="lg-preview"></i> 即将缩掉</span>
               <span><i class="lg-removed">✕</i> 已缩掉</span>
             </div>
             <div class="board-caption">
               ${icon('info')}
-              <span>棋盘只显示公开信息（被攻击格、已公开坐标、缩圈区域与阵亡公开标记）；可能位置集合不直接显示，由玩家自行计算。</span>
+              <span>棋盘只显示公开信息（被攻击格、缩圈区域与阵亡公开标记）；可能位置集合不直接显示，由玩家自行计算。</span>
             </div>
           </div>
         </section>
@@ -1026,11 +1009,19 @@ function renderReplayPublicBoard(snapshot: SchrodingerReplaySnapshot, boardSize:
   const attacks = new Set(
     snapshot.publicMarks.filter((m) => m.kind === 'attack').map((m) => coordKey(m.coord)),
   );
-  const reveals = new Map<string, string[]>();
+  const reveals = new Map<string, Array<{ seat: number; name: string }>>();
   for (const mark of snapshot.publicMarks) {
     if (mark.kind !== 'reveal') continue;
     const key = coordKey(mark.coord);
-    reveals.set(key, [...(reveals.get(key) ?? []), mark.label ?? '?']);
+    let seat = mark.playerId
+      ? snapshot.players.findIndex((player) => player.id === mark.playerId)
+      : -1;
+    if (seat < 0 && mark.label) {
+      seat = snapshot.players.findIndex((player) => player.name === mark.label);
+    }
+    if (seat < 0) seat = 0;
+    const name = mark.label ?? snapshot.players[seat]?.name ?? `玩家${seat + 1}`;
+    reveals.set(key, [...(reveals.get(key) ?? []), { seat, name }]);
   }
   const deaths = new Map<string, string[]>();
   for (const mark of snapshot.publicMarks) {
@@ -1043,12 +1034,12 @@ function renderReplayPublicBoard(snapshot: SchrodingerReplaySnapshot, boardSize:
   const cells = allCoords(boardSize)
     .map((coord) => {
       const key = coordKey(coord);
-      const revealNames = reveals.get(key) ?? [];
-      return `<div class="${cx('schro-cell', removed.has(key) && 'schro-cell--removed', preview.has(key) && !removed.has(key) && 'schro-cell--preview', attacks.has(key) && 'schro-cell--attacked', revealNames.length > 0 && 'schro-cell--revealed', (deaths.get(key) ?? []).length > 0 && 'schro-cell--death')}" data-coord="${key}">
+      const revealPlayers = reveals.get(key) ?? [];
+      return `<div class="${cx('schro-cell', removed.has(key) && 'schro-cell--removed', preview.has(key) && !removed.has(key) && 'schro-cell--preview', attacks.has(key) && 'schro-cell--attacked', revealPlayers.length > 0 && 'schro-cell--revealed', (deaths.get(key) ?? []).length > 0 && 'schro-cell--death')}" data-coord="${key}">
         <span class="schro-cell-coord">${key}</span>
         ${attacks.has(key) ? '<span class="schro-cell-attack">×</span>' : ''}
         ${removed.has(key) ? '<span class="schro-cell-removed-mark">✕</span>' : ''}
-        ${revealNames.length ? `<span class="schro-cell-reveals">${revealNames.map((n) => `<span class="schro-reveal-tag" title="${escapeHtml(n)} 公开位于 ${key}">${escapeHtml(n.slice(0, 1))}</span>`).join('')}</span>` : ''}
+        ${revealPlayers.length ? `<span class="schro-cell-reveals">${revealPlayers.map((item) => `<span class="schro-reveal-tag" style="${colorVars(item.seat)}" title="${escapeHtml(item.name)} 公开位于 ${key}">${item.seat + 1}</span>`).join('')}</span>` : ''}
       </div>`;
     })
     .join('');
@@ -1078,6 +1069,184 @@ export function buildSchrodingerReplayViewFromShared(shared: SharedReplay): Schr
     initialPlayerCount: shared.schrodinger.initialPlayerCount,
     createdAt: shared.createdAt,
   };
+}
+
+/** 薛定谔模式专属规则手札（主界面 ? 按钮）。 */
+export function renderSchrodingerRulesModal(): string {
+  const skillCards = SCHRODINGER_SKILL_POOL.map((skillId) => {
+    const skill = SKILLS[skillId];
+    const uses =
+      skill.uses === null
+        ? skill.kind === 'active'
+          ? '无限制'
+          : '常驻'
+        : `${skill.uses} 次`;
+    return `
+      <li class="rules-skill-item">
+        <div class="rules-skill rules-skill--static">
+          <span class="rules-skill-glyph" aria-hidden="true">${icon(SKILL_ICONS[skillId])}</span>
+          <span class="rules-skill-text">
+            <b>${escapeHtml(skill.name)}<em>${escapeHtml(uses)}</em></b>
+            <span class="rules-skill-desc">${escapeHtml(skill.description)}</span>
+          </span>
+        </div>
+      </li>`;
+  }).join('');
+
+  return `
+    <div class="modal-backdrop rules-backdrop" data-action="rules-backdrop">
+      <div class="modal rules-modal rules-modal--schro" role="dialog" aria-modal="true" aria-labelledby="rules-title">
+        <header class="rules-head">
+          <div class="rules-head-main">
+            <span class="eyebrow">${icon('eye')} 雾中手札 · 薛定谔模式规则</span>
+            <h2 id="rules-title">《雾里棋》薛定谔模式怎么玩</h2>
+            <p class="rules-lead">没有初始坐标，只有可能位置集合；每次涉及信息的行动都由信息所有者本人手动报告，所有报告必须自洽；第 9 轮开始前开始缩圈，最终安全区为中央 4×4。</p>
+          </div>
+          <button
+            type="button"
+            class="icon-btn rules-close"
+            data-action="close-rules"
+            data-focus-key="rules-close"
+            aria-label="关闭规则介绍"
+            title="关闭（Esc）"
+          >${icon('close')}</button>
+        </header>
+
+        <div class="rules-body">
+          <div class="callout callout-info schro-rules-advice" role="note">
+            ${icon('sparkles')}
+            <span><b>建议先游玩普通模式后游玩该模式。</b> 薛定谔模式需要玩家自己维护和计算每名玩家的可能位置集合，并手动报告信息、检验自洽，规则与普通模式有较大差异。</span>
+          </div>
+
+          <div class="rules-flow" aria-label="薛定谔模式流程速览">
+            <div class="rules-flow-step">
+              <span aria-hidden="true">壹</span>
+              <b>没有初始坐标</b>
+              <p>开局不选点；每名玩家的位置是一个可能位置集合。</p>
+            </div>
+            <div class="rules-flow-arrow" aria-hidden="true">${icon('chevronRight')}</div>
+            <div class="rules-flow-step">
+              <span aria-hidden="true">贰</span>
+              <b>信息所有者手动报告</b>
+              <p>在棋盘上方报告信息框依次回答；所有玩家报完后统一检验自洽。</p>
+            </div>
+            <div class="rules-flow-arrow" aria-hidden="true">${icon('chevronRight')}</div>
+            <div class="rules-flow-step">
+              <span aria-hidden="true">叁</span>
+              <b>缩圈与胜负</b>
+              <p>第 9 轮开始前首次缩圈；活到最后或连续呐喊攒满胜利点数获胜。</p>
+            </div>
+          </div>
+
+          <section class="rules-section">
+            <div class="rules-section-head">
+              <span class="rules-num">01</span>
+              <h3>核心概念：只有可能位置集合</h3>
+            </div>
+            <ul class="rules-list">
+              <li><b>没有真实初始坐标</b>：开局不选点，也不存在隐藏的真实坐标；每名玩家初始可能位于棋盘任意一格。</li>
+              <li><b>可能位置集合</b>：你的每一次报告都会约束自己的可能位置集合；只要还存在至少一个初始位置（或当前时点位置）满足你报过的全部信息，该报告就自洽。</li>
+              <li><b>单屏共享</b>：该模式不需要热座交接，也不需要 AI 遮罩；所有玩家盯着同一个屏幕，掌握的信息完全相同。</li>
+              <li><b>自己计算</b>：棋盘只显示公开信息（被攻击格、缩圈区域、阵亡公开标记）；可能位置集合需要玩家自行计算。回放文字会显示每一步后所有玩家的可能位置集合。</li>
+              <li><b>移除内容</b>：该模式没有「领域」与 2×2 死斗，没有击杀奖励；击杀只淘汰对手，不会学习新技能或获得额外行动。</li>
+            </ul>
+          </section>
+
+          <section class="rules-section">
+            <div class="rules-section-head">
+              <span class="rules-num">02</span>
+              <h3>设置、人数与技能</h3>
+            </div>
+            <ul class="rules-list">
+              <li><b>人数</b>：支持 2~8 人。</li>
+              <li><b>棋盘</b>：4~10 的偶数（4/6/8/10，默认 6×6）；4×4 不缩圈，8×8/10×10 逐层缩到中央 4×4。</li>
+              <li><b>三个技能</b>：每名玩家开局选择 <b>3 个不同技能</b>；技能次数各自独立；允许多个被动技能同时存在；「眩晕」仅双人模式可选。</li>
+              <li><b>技能池</b>：不包含「领域」，其余技能仍可使用；补刀、足力健、回马枪、隐秘、眩晕刷新机制等与普通模式规则一致。</li>
+              <li><b>机器对手</b>：固定为困难难度，初始 3 个技能仍由人类在设置页为 AI 选择；AI 与所有玩家信息相同，只依据公开报告推导出的可能位置集合行动与报告。</li>
+              <li><b>调试与回放</b>：支持调试模式（公开裁判面板 + 连续行动 + 确认结束回合）；回放不播放技能/攻击/移动动画，棋盘只显示公开信息，公开坐标以玩家编号与对应颜色标记，文字显示可能位置集合。</li>
+            </ul>
+          </section>
+
+          <section class="rules-section">
+            <div class="rules-section-head">
+              <span class="rules-num">03</span>
+              <h3>手动报告与自洽检验</h3>
+            </div>
+            <ul class="rules-list">
+              <li><b>报告信息框</b>：每次行动后，棋盘上方会出现报告信息框，按顺序向需要报告信息的玩家提问；<b>每个玩家分别报信息，其他玩家最好不要看（非强制遮挡）</b>，因为一个玩家报的信息可能影响后续玩家报信息的决策。</li>
+              <li><b>所有者本人报告</b>：任何涉及信息的报告必须由信息所有者自己完成（例如走 2 步由走的人报出发点；手电由每位玩家报自己是否在这一行/列，若在则报坐标；攻击由所有玩家逐一报自己是否在被攻击格）。</li>
+              <li><b>统一检验</b>：一个行动内全部玩家报完后系统统一检验；不自洽的玩家扣 0.5 血并公开错误，只重新报告自己的问题；其余玩家的有效回答保留。</li>
+              <li><b>扣血可致死</b>：反复报错会反复扣 0.5 血直到淘汰；若行动者因报错扣血死亡，则本次行动取消（不产生效果、不扣技能次数），直接进入下一位玩家。重报本身不消耗额外回合。</li>
+              <li><b>自洽示例</b>：若你在开局使用「大压」报告攻击 2a、3a、4a，则能正好打出这些格子的起点只有 1a 与 5a，你的可能位置集合缩小为 {1a, 5a}；之后若你在被查行列时报告自己位于第 6 行，就与 {1a, 5a} 矛盾，扣 0.5 血并重新报告。</li>
+            </ul>
+          </section>
+
+          <section class="rules-section">
+            <div class="rules-section-head">
+              <span class="rules-num">04</span>
+              <h3>各类行动需要报告的内容</h3>
+            </div>
+            <ul class="rules-list">
+              <li><b>了 / 足力健 / 疾跑</b>：无需报告坐标；按当前可能位置集合用原移动规则扩展（足力健 2 格同样不能回到出发格）。</li>
+              <li><b>走 2 步</b>：行动者报告出发位置；新可能集合为从该格出发走 2 步可达且不含出发格的格子；有「回马枪」时还会询问所有玩家是否在出发点格。</li>
+              <li><b>查行列</b>：目标玩家报告所在行或列；询问者同时报告自己对应的列或行；各自可能集合与所报行/列取交集。</li>
+              <li><b>搜区</b>：目标玩家报告自己所在的四分区（左上/右上/左下/右下）；其可能集合与分区取交集；每局最多 5 次。</li>
+              <li><b>手电</b>：施放者选择一行或一列；所有玩家逐一报告“不在该行/列”或“在，并报告坐标”；在则可能集合缩为该坐标，不在则从集合中移除该行/列。</li>
+              <li><b>普通攻击 / 补刀 / 金刀 / 弓箭 / 诅咒</b>：行动者选择目标格并受攻击几何约束（普通攻击/补刀=目标格及正交相邻；金刀=斜对角；弓箭/诅咒=任意格）；所有玩家逐一报告是否在目标格；按原规则结算命中、无敌、击杀、补刀与诅咒扣血。</li>
+              <li><b>重击 / 尖刺</b>：行动者报告自己公开的坐标；系统生成攻击范围；所有玩家报告是否在范围内，在则报告具体坐标，不在则移除全部被攻击格。</li>
+              <li><b>大压</b>：行动者报告被攻击的格子（1~3 个同方向连续格）；行动者可能集合缩小为能正好打出这些格子的起点集合；所有玩家报告是否在任一被攻击格。</li>
+              <li><b>呐喊</b>：必须先进行过 2 次普通攻击；行动者报告一个公开坐标，可能集合缩为该坐标；连续使用从第 2 次起每次获得 1 个胜利点数。</li>
+              <li><b>无敌 / 眩晕</b>：无需报告坐标；眩晕仍仅双人，刷新双方 2 回合额度而非叠加。</li>
+            </ul>
+          </section>
+
+          <section class="rules-section">
+            <div class="rules-section-head">
+              <span class="rules-num">05</span>
+              <h3>缩圈规则</h3>
+            </div>
+            <ul class="rules-list">
+              <li><b>时机</b>：第 9 轮开始前首次缩圈（即完成 8 × 玩家数 个回合后，第一个仍存活玩家按初始顺序开始其第 9 回合前）；之后每 2 轮缩一批。被跳过的回合与眩晕额外回合都计入回合数。</li>
+              <li><b>提前两轮预警</b>：缩圈前两轮显示预警，标出下一次缩圈的回合（例如“玩家 X 的第 N 回合开始前”）以及即将缩掉的格子，并在棋盘上高亮预览。</li>
+              <li><b>缩圈顺序</b>：逐层从外向内：先缩 4 个角 → 再缩与角正交相邻的 8 格 → 再每次缩当前外圈剩余的 8 格，直到该层缩完，再进入下一层；最终保留中央 4×4。6×6 为 4+8+8 三批；4×4 不缩；8×8、10×10 逐层缩到中央 4×4。</li>
+              <li><b>安全区自报</b>：缩圈时所有存活玩家依次在报告信息框中确认自己是否在缩圈后的安全区内；回答“不在安全区”直接淘汰；回答“在安全区”但可能位置集合与安全区无交集也直接淘汰；否则存活并把可能位置集合与安全区取交集。</li>
+            </ul>
+          </section>
+
+          <section class="rules-section">
+            <div class="rules-section-head">
+              <span class="rules-num">06</span>
+              <h3>胜负与其它规则</h3>
+            </div>
+            <ul class="rules-list">
+              <li><b>胜负</b>：只剩 1 名存活者立即获胜；或连续「呐喊」使胜利点数达到所需值（普通玩家 3 点，拥有/选择「眩晕」的玩家 4 点）立即直接获胜；无存活者则平局。</li>
+              <li><b>无击杀奖励</b>：击杀玩家只淘汰对方，不学习新技能、不叠加技能次数、不获得额外行动。</li>
+              <li><b>保留的规则</b>：初始血量 1、扣半 0.5、无敌 5 回合、补刀、连续「了」最多 2 次、足力健 2 格不能回原地、回马枪、隐秘不可被搜区/查行列指定但不免疫手电。</li>
+              <li><b>操作</b>：人类玩家每次行动与报告结算后需点击「确认结束回合」；调试模式下可连续行动并手动结束回合。游戏内棋盘不显示“已公开坐标”标记，也不显示可能位置集合。</li>
+            </ul>
+          </section>
+
+          <section class="rules-section">
+            <div class="rules-section-head">
+              <span class="rules-num">07</span>
+              <h3>${icon('sparkles')} 可用技能一览（不含领域）</h3>
+            </div>
+            <p class="rules-p">每名玩家从中选择 3 个不同技能；「眩晕」仅双人模式可选。</p>
+            <ul class="rules-skills schro-rules-skills">${skillCards}</ul>
+          </section>
+        </div>
+
+        <footer class="rules-foot">
+          <span class="rules-foot-note">${icon('eye')} 单屏同乐 · 手动报告 · 自洽检验 · 缩圈</span>
+          <button
+            type="button"
+            class="btn btn-primary"
+            data-action="close-rules"
+            data-focus-key="rules-close-primary"
+          >知道了，开始薛定谔模式 ${icon('arrowRight')}</button>
+        </footer>
+      </div>
+    </div>`;
 }
 
 export function renderShareModal(link: string, copied: boolean): string {

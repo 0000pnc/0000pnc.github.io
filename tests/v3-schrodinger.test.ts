@@ -19,6 +19,13 @@ import {
   chooseSchrodingerActionType,
   chooseSchrodingerPromptAnswer,
 } from '../src/ai/schrodingerAi';
+import {
+  buildSchrodingerReplayViewFromState,
+  renderPublicBoard,
+  renderSchrodingerReplayModal,
+} from '../src/ui/schrodingerViews';
+import type { UiState } from '../src/ui/types';
+import { renderRulesModal } from '../src/ui/views';
 import { c } from './helpers';
 
 const FIXED_RNG = () => 0.999999999;
@@ -33,6 +40,29 @@ function start(state: SchrodingerState, action: ReturnType<typeof chooseSchrodin
   const res = startSchrodingerAction(state, action);
   if (!res.ok) throw new Error(`开始行动失败：${res.error}`);
 }
+
+describe('v3.0 薛定谔模式：规则手札', () => {
+  it('选择薛定谔模式时规则描述完全切换为该模式规则，并包含开篇提示', () => {
+    const schroRules = renderRulesModal(null, 'schrodinger');
+    expect(schroRules).toContain('建议先游玩普通模式后游玩该模式');
+    expect(schroRules).toContain('薛定谔模式');
+    expect(schroRules).toContain('可能位置集合');
+    expect(schroRules).toContain('报告信息框');
+    expect(schroRules).toContain('缩圈');
+    expect(schroRules).toContain('3 个不同技能');
+    expect(schroRules).toContain('2~8 人');
+    expect(schroRules).toContain('没有「领域」与 2×2 死斗');
+    expect(schroRules).toContain('没有击杀奖励');
+    expect(schroRules).toContain('大压');
+    expect(schroRules).not.toContain('data-action="open-skill-detail"');
+    expect(schroRules).not.toContain('隐藏位置');
+    expect(schroRules).not.toContain('秘密选位');
+
+    const classicRules = renderRulesModal(null, 'classic');
+    expect(classicRules).toContain('秘密选位');
+    expect(classicRules).not.toContain('建议先游玩普通模式后游玩该模式');
+  });
+});
 
 describe('v3.0 薛定谔模式：配置与缩圈批次', () => {
   it('配置校验：2~8 人、每人 3 个不同技能、无领域、眩晕仅双人', () => {
@@ -217,6 +247,46 @@ describe('v3.0 薛定谔模式：报告自洽、可能位置集合与错误惩�
     expect(state.pending).toBeNull();
     expect(getSchrodingerCurrentPlayer(state).id).toBe('p2');
     expect(state.publicLog.some((entry) => entry.text.includes('行动取消'))).toBe(true);
+  });
+
+  it('游戏内不显示“已公开坐标”标记；回放里以玩家编号与对应颜色显示', () => {
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: '甲', skillIds: ['heavyStrike', 'flashlight', 'bow'], controller: 'human' },
+          { name: '乙', skillIds: ['sprint', 'flashlight', 'bow'], controller: 'human' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    start(state, 'heavyStrike');
+    answer(state, { kind: 'coord', coord: c('3c') });
+    answer(state, { kind: 'presence', inCells: false });
+    answer(state, { kind: 'presence', inCells: false });
+    expect(
+      state.publicMarks.some(
+        (mark) =>
+          mark.kind === 'reveal' &&
+          mark.playerId === 'p1' &&
+          mark.coord.row === 3 &&
+          mark.coord.col === 2,
+      ),
+    ).toBe(true);
+    // 游戏内公开棋盘不渲染公开坐标标记
+    const liveBoard = renderPublicBoard(state, null);
+    expect(liveBoard).not.toContain('schro-reveal-tag');
+    // 回放里显示玩家编号（p1 → 1）与玩家对应颜色变量
+    const replayHtml = renderSchrodingerReplayModal(buildSchrodingerReplayViewFromState(state), {
+      replayOpen: true,
+      replayStep: state.replay.length - 1,
+      replayPlaying: false,
+      sharedReplay: null,
+    } as unknown as UiState);
+    expect(replayHtml).toContain('schro-reveal-tag');
+    expect(replayHtml).toContain('>1<');
+    expect(replayHtml).toContain('--pc');
+    expect(replayHtml).toContain('公开位于 3c');
   });
 
   it('缩圈：玩家自报不在安全区/无安全可能位置则直接死亡；安全区收缩并记入回放', () => {

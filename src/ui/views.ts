@@ -62,6 +62,7 @@ import { CHANGELOG, CURRENT_VERSION, RULES_VERSION } from './changelog';
 import { escapeHtml, cx } from './dom';
 import { icon, SKILL_ICONS, type IconName } from './icons';
 import { renderSkillGuideModal } from './skillGuide';
+import { renderSchrodingerRulesModal } from './schrodingerViews';
 import { colorVars, tokenMarkup } from './theme';
 import {
   type BoardHighlight,
@@ -2658,7 +2659,8 @@ const RULES_SKILLS: Array<{ id: SkillId; uses: string; text: string }> = [
   { id: 'stealth', uses: '被动', text: '不能被「搜区」与「查行列」指定为目标；不免疫「手电」；死斗中失效。' },
 ];
 
-export function renderRulesModal(skillId?: SkillId | null): string {
+export function renderRulesModal(skillId?: SkillId | null, mode: GameMode = 'classic'): string {
+  if (mode === 'schrodinger') return renderSchrodingerRulesModal();
   if (skillId) return renderSkillGuideModal(skillId);
 
   const opsHtml = RULES_OPS.map(
