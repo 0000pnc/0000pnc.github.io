@@ -117,8 +117,22 @@ export type StaffPlayer = {
 export type StaffPublicEvent =
   | { type: 'staff_le'; actorId: string }
   | { type: 'staff_walkTwo'; actorId: string; origin: Coord; destinations: Coord[] }
-  | { type: 'staff_cell_empty'; actorId: string; target: Coord; actorAtTarget: boolean }
-  | { type: 'staff_hit'; actorId: string; target: Coord; hitIds: string[] }
+  | {
+      type: 'staff_cell_empty';
+      actorId: string;
+      target: Coord;
+      actorAtTarget: boolean;
+      /** 产生该事件的行动类型：普通攻击只有相邻/自身且高度足够才能选中目标，可据此反推行动者位置；旧回放可缺省。 */
+      via?: 'normalAttack' | 'curse';
+    }
+  | {
+      type: 'staff_hit';
+      actorId: string;
+      target: Coord;
+      hitIds: string[];
+      /** 产生该事件的行动类型（同 `staff_cell_empty.via`；旧回放可缺省）。 */
+      via?: 'normalAttack' | 'curse';
+    }
   | { type: 'staff_reveal'; playerId: string; coord: Coord }
   | { type: 'staff_forced_le'; playerId: string; destinations: Coord[]; died: boolean }
   | {
@@ -972,17 +986,35 @@ export function applyStaffAction(state: StaffState, action: StaffAction): StaffE
       if (occupants.length > 0) {
         outcomeText = `命中：${occupants.map((p) => p.name).join('、')} 死亡。`;
         events = [
-          { type: 'staff_hit', actorId: actor.id, target, hitIds: occupants.map((p) => p.id) },
+          {
+            type: 'staff_hit',
+            actorId: actor.id,
+            target,
+            hitIds: occupants.map((p) => p.id),
+            via: 'normalAttack',
+          },
         ];
       } else if (selfKilled) {
         outcomeText = `未命中其他玩家；${actor.name} 死亡。`;
         events = [
-          { type: 'staff_cell_empty', actorId: actor.id, target, actorAtTarget: true },
+          {
+            type: 'staff_cell_empty',
+            actorId: actor.id,
+            target,
+            actorAtTarget: true,
+            via: 'normalAttack',
+          },
         ];
       } else {
         outcomeText = '未命中任何玩家。';
         events = [
-          { type: 'staff_cell_empty', actorId: actor.id, target, actorAtTarget: false },
+          {
+            type: 'staff_cell_empty',
+            actorId: actor.id,
+            target,
+            actorAtTarget: false,
+            via: 'normalAttack',
+          },
         ];
       }
       pushStaffLog(
@@ -1065,6 +1097,7 @@ export function applyStaffAction(state: StaffState, action: StaffAction): StaffE
                 actorId: actor.id,
                 target,
                 hitIds: affected.map((p) => p.id),
+                via: 'curse',
               },
             ]
           : [
@@ -1073,6 +1106,7 @@ export function applyStaffAction(state: StaffState, action: StaffAction): StaffE
                 actorId: actor.id,
                 target,
                 actorAtTarget: targetWasOwnCell,
+                via: 'curse',
               },
             ];
       pushStaffLog(

@@ -1097,6 +1097,103 @@ describe('v3.1 制杖模式：强化后的困难 AI', () => {
     expect(craft2b).toBeGreaterThanOrEqual(18);
   }, 30000);
 
+  /**
+   * 复现玩家反馈的第三局（回放 #0~#11 / #0~#17）：玩家1 与玩家2 均为 AI。
+   * 选位顺序 p2 → p1：p2 在 1a，p1 在 3b；#11 玩家2 在 2a 普通攻击 3a 未命中。
+   */
+  function userReplay3At(decision: 12 | 18): StaffState {
+    const state = createStaffGame(
+      {
+        players: [
+          { name: '玩家1', controller: 'ai' },
+          { name: '玩家2', controller: 'ai' },
+        ],
+      },
+      () => 0.25, // Fisher-Yates 交换 p1/p2 → 选位顺序 p2 → p1（与回放一致）
+    );
+    expect(state.turnOrder).toEqual(['p2', 'p1']);
+    expect(pickStaffStartPosition(state, 'p2', c('1a')).ok).toBe(true);
+    expect(pickStaffStartPosition(state, 'p1', c('3b')).ok).toBe(true);
+    const opening: Array<[string, StaffAction]> = [
+      ['p2', { type: 'craftStaff', target: c('1a') }], // #2
+      ['p1', { type: 'normalAttack', target: c('2b') }], // #3
+      ['p2', { type: 'le', to: c('2a') }], // #4
+      ['p1', { type: 'craftStaff', target: c('3b') }], // #5
+      ['p2', { type: 'craftStaff', target: c('2a') }], // #6
+      ['p1', { type: 'le', to: c('2b') }], // #7
+      ['p2', { type: 'craftStaff', target: c('2b') }], // #8 暴露站在 2b 的玩家1
+    ];
+    for (const [actorId, action] of opening) {
+      expect(getStaffCurrentPlayer(state).id).toBe(actorId);
+      must(state, action);
+    }
+    expect(state.pendingForcedLe.map((item) => item.playerId)).toEqual(['p1']);
+    expect(resolveStaffForcedLe(state, 'p1', c('3b')).ok).toBe(true); // #9 强制「了」→ 3b
+    must(state, { type: 'le', to: c('3c') }); // #10 玩家1 了 → 3c
+    must(state, { type: 'normalAttack', target: c('3a') }); // #11 玩家2 普通攻击 3a 未命中
+    if (decision === 12) {
+      expect(getStaffCurrentPlayer(state).id).toBe('p1');
+      return state;
+    }
+    // 旧 AI 在回放中的后续操作（#12~#17）：玩家1 连续浪费诅咒后，玩家2 走 2 步到 3c 贴身
+    must(state, { type: 'curse', target: c('1a') }); // #12
+    must(state, { type: 'curse', target: c('1c') }); // #13
+    must(state, { type: 'curse', target: c('2a') }); // #14 命中玩家2 → 0.5 血
+    must(state, { type: 'le', to: c('2b') }); // #15
+    must(state, { type: 'curse', target: c('1a') }); // #16
+    must(state, { type: 'walkTwo', to: c('3c') }); // #17 公开落点集合 {1a,1c,3a,3c}
+    expect(getStaffCurrentPlayer(state).id).toBe('p1');
+    return state;
+  }
+
+  it('回放三：普通攻击未命中可反推行动者位置——玩家2 攻击 3a 未命中 ⇒ 只可能在 2a（不再是 4 格猜测）', () => {
+    const state = userReplay3At(12);
+    // 3a 的相邻格只有 2a（玩家2 自己的杖格，可站且高度 1 ≥ 0）与 3b（玩家1 的杖格，玩家2 不能站）；
+    // 3a 自身因「攻击自己所在格且格内无人会自伤死亡」被 actorAtTarget=false 排除。
+    const beliefs = _staffAiHelpers.opponentBeliefs(state, 'p1');
+    expect(beliefs[0].possible.map(keyOf)).toEqual(['2a']);
+    expect(_staffAiHelpers.hitProbabilityAt(beliefs, c('2a'))).toBe(1);
+    expect(_staffAiHelpers.hitProbabilityAt(beliefs, c('1a'))).toBe(0);
+    expect(_staffAiHelpers.hitProbabilityAt(beliefs, c('2b'))).toBe(0);
+    // 公开日志的普通攻击事件带 via 标记（旧回放缺省时不做该反推）
+    const events = state.publicLog.flatMap((entry) => entry.events ?? []);
+    const lastEmpty = [...events].reverse().find((event) => event.type === 'staff_cell_empty');
+    expect(lastEmpty && 'via' in lastEmpty ? lastEmpty.via : undefined).toBe('normalAttack');
+  }, 30000);
+
+  it('回放三 #12：不再诅咒对手不可能所在的格子——对确定的 2a 直接诅咒命中，而不是诅咒 1a', () => {
+    const state = userReplay3At(12);
+    for (let seed = 1; seed <= 8; seed += 1) {
+      const probe = structuredClone(state);
+      const action = chooseStaffAction(probe, seededRng(seed * 29 + 1));
+      expect(action).toEqual({ type: 'curse', target: c('2a') });
+      const applied = structuredClone(state);
+      expect(applyStaffAction(applied, action!).ok).toBe(true);
+      expect(applied.players[1].hp).toBe(0.5);
+      expect(applied.players[1].alive).toBe(true);
+    }
+  }, 30000);
+
+  it('回放三 #18：坐标早已公开且对手走 2 步后可能贴身——优先逃离 3c，而不是留在原地赌诅咒', () => {
+    const state = userReplay3At(18);
+    // 玩家1 的位置自 #13 玩家2 诅咒 1c 未命中起就已被公开锁定在 3c
+    expect([..._staffAiHelpers.publicBeliefKeysFor(state, 'p1', state.publicLog)]).toEqual(['3c']);
+    // 玩家2 走 2 步的公开落点集合包含 3c（与玩家1 同格）：下回合可直接普通攻击 3c 一步击杀
+    const beliefs = _staffAiHelpers.opponentBeliefs(state, 'p1');
+    expect(beliefs[0].possible.map(keyOf).sort()).toEqual(['1a', '1c', '3a', '3c']);
+    for (let seed = 1; seed <= 8; seed += 1) {
+      const probe = structuredClone(state);
+      const action = chooseStaffAction(probe, seededRng(seed * 31 + 5));
+      expect(action).not.toBeNull();
+      if (!action) continue;
+      expect(['le', 'walkTwo']).toContain(action.type);
+      if (action.type === 'le' || action.type === 'walkTwo') {
+        expect(keyOf(action.to)).not.toBe('3c');
+      }
+      expect(applyStaffAction(structuredClone(state), action).ok).toBe(true);
+    }
+  }, 30000);
+
   it('长局猜测阈值逐步放开（保证对局收束），且全 AI 对局在强化后仍能合法结束', () => {
     expect(_staffAiHelpers.minGuessProbability(1)).toBe(0.25);
     expect(_staffAiHelpers.minGuessProbability(17)).toBe(0.25);
@@ -1138,6 +1235,8 @@ describe('v3.1 制杖模式：强化后的困难 AI', () => {
     }
     expect(guard).toBeLessThan(3000);
     expect(state.phase).toBe('gameOver');
+    // 不能陷入「双方一直走 2 步互不进攻」的僵局：诅咒残血对手的先手收割价值会推动对局在合理回合内结束
+    expect(state.turnNumber).toBeLessThan(120);
   }, 60000);
 });
 

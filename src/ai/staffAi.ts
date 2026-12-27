@@ -26,7 +26,13 @@
  * - 强制「了」落点也通过同样的信念世界评估选择，优先高度 1 的自有杖格与安全位置；
  * - 诅咒伤害 = 1 / 初始人数（2 人 0.5、3 人 1/3、4 人 0.25）：所有血量阈值都按「还需几次诅咒
  *   才能淘汰」判断（「再中一次诅咒即死」= 剩余血量 ≤ 1/初始人数），对手回应同样受命中率门槛约束
- *   （对手不会用低命中率的盲猜赌中我们，因此收割残血对手不会被误判为送死）。
+ *   （对手不会用低命中率的盲猜赌中我们，因此收割残血对手不会被误判为送死）；
+ * - 行动合法性反推位置：按公开日志的时间顺序重建当时的杖分布；普通攻击（`via = 'normalAttack'`）
+ *   命中/未命中后把行动者的可能位置收窄到「能合法攻击目标格」的相邻格（命中时含同格）——
+ *   不再把诅咒/攻击浪费在对手不可能所在的格子上；
+ * - 一层分只作微弱倾向（裁剪 ±4,000 后 × 0.1），主要决策交给包含对手回应与回应后暴露风险的二层评分，
+ *   避免「一步击杀概率」盖过「对手回应会反杀」的风险；回应后若轮到自己且对手已进入即死血量，
+ *   计入「先手收割奖励」，防止双方只走位不进攻。
  */
 
 import {
@@ -71,6 +77,22 @@ const FORCED_LE_WORLDS = 24;
 const SEARCH_TOP = 4;
 /** 二层搜索使用的信念世界数量（分层采样，世界数越多「对手可能恰好位于能秒杀我的格子」的方差越小）。 */
 const SEARCH_WORLDS = 36;
+/**
+ * 一步评分只作为二层结果接近时的微弱倾向项：
+ * 一步评估不含对手回应，却包含「击杀对手 +1,000,000 / 自己死亡 −1,000,000」这类终局分；
+ * 若给它较高权重，会盖过二层推演里「对手回应后自己同样可能被一步击杀」的真实风险
+ * （例如位置已暴露时留在原地赌一把诅咒，一步分 25%×1,000,000 = +250,000，二层其实约等于 0）。
+ * 因此裁剪到 ±4,000 后再乘 0.1（最多影响 ±400 分），主要决策交给包含对手回应与回应后暴露风险的二层评分。
+ */
+const ONE_PLY_TIEBREAK_CLIP = 4_000;
+const ONE_PLY_TIEBREAK_WEIGHT = 0.1;
+/**
+ * 「下一回合先手收割」奖励：对手回应结束后若轮到我们行动，且对手已处于「再中一次诅咒即死」的血量，
+ * 任意距离的诅咒可以按我们对其位置的把握（1 / 可能位置数）直接结束对局。把它计入回应后局面，
+ * 避免二层推演只看到「双方各扣半血、我掉血更多」而忽略「我先动手、下回合就能收割」的先手价值
+ * （否则双方都会一直用「走 2 步」躲避，陷入互不进攻的僵局）。
+ */
+const NEXT_TURN_KILL_VALUE = 16_000;
 
 function staffCoords(): Coord[] {
   return allCoords(3);
@@ -107,6 +129,37 @@ function buildBeliefs(state: StaffState, logs?: readonly StaffLogEntry[]): Belie
       )
       .map(coordKey);
 
+  // 按公开日志的时间顺序维护「当时」的杖分布：全部制杖/拆杖都会写入公开日志，
+  // 因此可以从空棋盘重建每个事件发生时刻的杖与高度，用它判断「了」是否合法、普通攻击能否够到目标。
+  const staffMap: Record<string, string[]> = {};
+  const staffView = { staff: staffMap } as unknown as StaffState;
+  /**
+   * 能从这个格位对 `target` 发动普通攻击的格位集合：
+   * 自己所在格（仅当 allowSelf，即确实发生了命中/自伤时）或上下左右相邻格，
+   * 且该格可被行动者停留（空地或自己的杖格）、高度不低于目标格。
+   */
+  const normalAttackOrigins = (actorId: string, target: Coord, allowSelf: boolean): Set<string> => {
+    const targetHeight = staffCellHeight(staffView, target);
+    const out = new Set<string>();
+    const consider = (coord: Coord): void => {
+      if (!isInsideBoard(coord, 3)) return;
+      if (!isStaffStandable(staffView, actorId, coord)) return;
+      if (staffCellHeight(staffView, coord) < targetHeight) return;
+      out.add(coordKey(coord));
+    };
+    if (allowSelf) consider(target);
+    for (const neighbor of orthogonalNeighbors(target, 3)) consider(neighbor);
+    return out;
+  };
+  /** 用普通攻击合法性收窄行动者的可能位置；结果为空时保留原集合（旧回放/状态不一致时不做错误收窄）。 */
+  const restrictActorByNormalAttack = (actorId: string, target: Coord, allowSelf: boolean): void => {
+    const current = beliefs.get(actorId);
+    if (!current) return;
+    const allowed = normalAttackOrigins(actorId, target, allowSelf);
+    const filtered = [...current].filter((key) => allowed.has(key));
+    if (filtered.length > 0) beliefs.set(actorId, new Set(filtered));
+  };
+
   for (const entry of logs ?? state.publicLog ?? []) {
     for (const ev of entry.events ?? []) {
       switch (ev.type) {
@@ -118,7 +171,7 @@ function buildBeliefs(state: StaffState, logs?: readonly StaffLogEntry[]): Belie
             const from = coordFromKey(key);
             if (!from) continue;
             for (const to of orthogonalNeighbors(from, 3)) {
-              if (canStaffStep(state, ev.actorId, from, to)) next.add(coordKey(to));
+              if (canStaffStep(staffView, ev.actorId, from, to)) next.add(coordKey(to));
             }
           }
           if (next.size > 0) beliefs.set(ev.actorId, next);
@@ -137,6 +190,11 @@ function buildBeliefs(state: StaffState, logs?: readonly StaffLogEntry[]): Belie
             beliefs.set(ev.actorId, new Set([targetKey]));
           } else {
             beliefs.get(ev.actorId)?.delete(targetKey);
+            // 普通攻击只能打自己或相邻格：攻击未命中 ⇒ 行动者必定在能合法攻击该格的相邻格上
+            // （诅咒可以指向任意格，不提供位置信息）。
+            if (ev.via === 'normalAttack') {
+              restrictActorByNormalAttack(ev.actorId, ev.target, false);
+            }
           }
           break;
         }
@@ -149,6 +207,10 @@ function buildBeliefs(state: StaffState, logs?: readonly StaffLogEntry[]): Belie
             } else if (playerId !== ev.actorId) {
               set.delete(targetKey);
             }
+          }
+          if (ev.via === 'normalAttack') {
+            // 普通攻击命中：行动者在目标格的相邻格，或与目标同格（攻击自己所在格并杀死同格其他玩家）。
+            restrictActorByNormalAttack(ev.actorId, ev.target, true);
           }
           break;
         }
@@ -180,6 +242,8 @@ function buildBeliefs(state: StaffState, logs?: readonly StaffLogEntry[]): Belie
             const filtered = [...actorSet].filter((key) => near.has(key));
             if (filtered.length > 0) beliefs.set(ev.actorId, new Set(filtered));
           }
+          // 本步制杖已生效：把杖记入按时间顺序重建的杖分布（供后续事件的合法位置判断）。
+          (staffMap[targetKey] ??= []).push(ev.actorId);
           break;
         }
         case 'staff_dismantle': {
@@ -189,6 +253,7 @@ function buildBeliefs(state: StaffState, logs?: readonly StaffLogEntry[]): Belie
           for (const [playerId, set] of beliefs) {
             if (!killed.has(playerId)) set.delete(targetKey);
           }
+          delete staffMap[targetKey];
           break;
         }
         default:
@@ -447,6 +512,33 @@ function exposurePenaltyValue(
   const patience = Math.max(0.3, 1 - Math.max(0, turnNumber - 20) * 0.018);
   const base = actor.hp <= curseDamage + 1e-6 ? 5_600 : 2_400;
   return exposure * base * patience;
+}
+
+/**
+ * 若现在轮到 actor 行动，估计「下一步直接用诅咒收割残血对手」的期望价值（仅用于二层回应后的局面评估）。
+ * 诅咒可以指向任意格且没有距离限制，因此只要对手已进入「再中一次诅咒即死」的血量，
+ * 就能按 1 / |对手可能位置集合| 的概率命中并直接获胜。
+ */
+function nextTurnKillBonus(
+  state: StaffState,
+  actorId: string,
+  logs: readonly StaffLogEntry[],
+): number {
+  if (state.phase === 'gameOver') return 0;
+  if (state.turnOrder[state.currentPlayerIndex] !== actorId) return 0;
+  const actor = state.players.find((player) => player.id === actorId);
+  if (!actor || !actor.alive) return 0;
+  const curseDamage = getStaffCurseDamage(state);
+  const beliefs = opponentBeliefs(state, actorId, logs);
+  let bestChance = 0;
+  for (const info of beliefs) {
+    if (!info.player.alive) continue;
+    if (info.player.hp > curseDamage + 1e-6) continue;
+    const size = Math.max(1, info.possible.length);
+    const chance = 1 / size;
+    if (chance > bestChance) bestChance = chance;
+  }
+  return bestChance * NEXT_TURN_KILL_VALUE;
 }
 
 // ---------------------------------------------------------------------------
@@ -909,17 +1001,21 @@ function scoreStaffActions(
             state.turnNumber + 1,
             getStaffCurseDamage(state),
           );
+          finalValue += nextTurnKillBonus(finalState, actor.id, mergedLog);
         }
       }
       total += finalValue;
       count += 1;
     }
     const lookaheadScore = count > 0 ? total / count : entry.score;
+    const tiebreak =
+      Math.max(-ONE_PLY_TIEBREAK_CLIP, Math.min(ONE_PLY_TIEBREAK_CLIP, entry.score)) *
+      ONE_PLY_TIEBREAK_WEIGHT;
     return {
       action: entry.action,
       onePly: entry.score,
       lookahead: lookaheadScore,
-      value: lookaheadScore * 0.74 + entry.score * 0.26 + rng() * 1.5,
+      value: lookaheadScore + tiebreak + rng() * 1.5,
     };
   });
   const beamKeys = new Set(beam.map((entry) => actionKeyOf(entry.action)));

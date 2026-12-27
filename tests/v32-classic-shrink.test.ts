@@ -369,13 +369,19 @@ describe('v3.2 经典模式缩圈：界面与规则文本', () => {
     expect(html).toContain('shrink-banner--warning');
     expect(html).toContain('缩圈预警');
     expect(html).toContain('第 9 回合开始前');
-    // 预警条列出下一批将缩掉的格子（首批 4 个角）
+    // 预警条位于棋盘下方（与薛定谔模式一致），列出下一批将缩掉的格子（首批 4 个角）
     const nextText = nextClassicShrinkCells(state).map((coord) => key(coord));
     const warnIdx = html.indexOf('shrink-banner--warning');
     const boardIdx = html.indexOf('board-frame--turn');
+    const boardCaptionIdx = html.indexOf('board-caption', boardIdx);
     expect(warnIdx).toBeGreaterThan(-1);
-    expect(boardIdx).toBeGreaterThan(warnIdx);
-    for (const text of nextText) expect(html.slice(warnIdx, boardIdx)).toContain(text);
+    expect(boardIdx).toBeGreaterThan(-1);
+    expect(warnIdx).toBeGreaterThan(boardCaptionIdx);
+    for (const text of nextText) expect(html.slice(warnIdx)).toContain(text);
+    // 标题区与预警条之间不再直接出现预警条：预警条在整个棋盘面板（board-panel）之后
+    const boardPanelIdx = html.indexOf('panel board-panel', boardIdx - 200);
+    expect(boardPanelIdx).toBeGreaterThan(-1);
+    expect(warnIdx).toBeGreaterThan(boardPanelIdx);
     // 下一批格子带 is-shrink-preview；已缩掉的 1f 带 is-removed（不再可点击）
     expect(html).toContain('is-shrink-preview');
     expect(html).toMatch(/class="[^"]*is-removed[^"]*" data-coord="1f"/);

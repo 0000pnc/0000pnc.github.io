@@ -183,8 +183,8 @@ const DEFAULT_AI_DIFFICULTY: AiDifficulty = 'normal';
 /** AI 自动选位/行动的展示延迟（毫秒）：进一步放慢，便于人类看清每一步公开日志、动画与操作结果。 */
 const AI_PICK_DELAY_MS = 1000;
 const AI_TURN_DELAY_MS = 1700;
-/** 仅剩 AI 玩家进入观战模式时，每步停留时长（毫秒），保证操作动画完整播放、方便人类观察。 */
-const AI_SPECTATE_DELAY_MS = 2800;
+/** 仅剩 AI 玩家进入观战模式时，每步停留时长（毫秒），保证操作动画完整播放、方便人类观察；v3.2 起由 2800ms 下调 500ms。 */
+const AI_SPECTATE_DELAY_MS = 2300;
 /** 薛定谔模式 AI 自动报告/行动延迟：报坐标保持快速，行动结算展示放慢便于观察。 */
 const SCHRO_AI_PROMPT_DELAY_MS = 120;
 const SCHRO_AI_ACTION_DELAY_MS = 1600;

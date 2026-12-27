@@ -2474,7 +2474,7 @@ export function renderTurnView(game: GameState, ui: UiState): string {
             </div>
             <span class="privacy-pill">${icon('lock')} 只显示你的位置</span>
           </div>
-          ${pendingEndBar}${debugBar}${shrinkBanner}
+          ${pendingEndBar}${debugBar}
           <div class="panel board-panel${inDuel ? ' board-panel--duel' : ''}">
             ${renderTurnBoard(actorState, seat, visual.highlights, visual.previewKeys, boardSize, publicMarks, ui.battleFx, {
               removedKeys,
@@ -2487,6 +2487,7 @@ export function renderTurnView(game: GameState, ui: UiState): string {
               <span>${escapeHtml(visual.caption)}</span>
             </div>
           </div>
+          ${shrinkBanner}
         </section>
         ${renderActionColumn(game, ui, actorState, seat, inDuel)}
         ${renderLogCard(game, 'turn')}
