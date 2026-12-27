@@ -21,7 +21,7 @@ import {
 } from '../engine/state';
 import { cx, escapeHtml } from './dom';
 import { isReplayDuelSnapshot } from './replayFx';
-import { colorVars, tokenMarkup } from './theme';
+import { colorVars, stackGridStyle, tokenMarkup } from './theme';
 import type { BattleFx } from './types';
 
 export type HighlightTone = 'move' | 'attack' | 'info' | 'curse';
@@ -51,6 +51,7 @@ function publicMarkHtml(
   x: string;
   curse: string;
   tokens: string;
+  tokenCount: number;
   hasAttack: boolean;
   hasCurse: boolean;
   hasDeath: boolean;
@@ -72,7 +73,7 @@ function publicMarkHtml(
     : '';
   // 被诅咒格只保留紫色框/紫色底，不再显示「咒」文字标记。
   const curse = '';
-  return { x, curse, tokens, hasAttack, hasCurse, hasDeath: deaths.length > 0 };
+  return { x, curse, tokens, tokenCount: deaths.length, hasAttack, hasCurse, hasDeath: deaths.length > 0 };
 }
 
 function boardShell(
@@ -498,6 +499,7 @@ export function renderPickBoard(
           })
         : '';
       const publicMarks = publicMarkHtml(key, marks);
+      const stackCount = publicMarks.tokenCount + (token ? 1 : 0);
 
       cells.push(`
         <button
@@ -512,7 +514,7 @@ export function renderPickBoard(
           ${cellQuadrantHtml(coord, size)}
           ${cellCoordHtml(key)}
           ${publicMarks.x}${publicMarks.curse}
-          <span class="cell-content">${publicMarks.tokens}${token}</span>
+          <span class="cell-content cell-content--stack" style="${stackGridStyle(stackCount)}">${publicMarks.tokens}${token}</span>
         </button>
       `);
     }
@@ -564,7 +566,8 @@ export function renderTurnBoard(
         })
       : '';
     const publicMarks = publicMarkHtml(key, marks);
-    const content = `${cellQuadrantHtml(coord, size)}${cellCoordHtml(key)}${publicMarks.x}${publicMarks.curse}<span class="cell-content">${publicMarks.tokens}${token}</span>`;
+    const stackCount = publicMarks.tokenCount + (token ? 1 : 0);
+    const content = `${cellQuadrantHtml(coord, size)}${cellCoordHtml(key)}${publicMarks.x}${publicMarks.curse}<span class="cell-content cell-content--stack" style="${stackGridStyle(stackCount)}">${publicMarks.tokens}${token}</span>`;
 
     if (highlight && highlight.interactive !== false && !isRemoved) {
       const toneLabel =
@@ -690,7 +693,7 @@ export function renderRefereeBoard(state: GameState): string {
       )}" data-coord="${key}">
         ${cellQuadrantHtml(coord, size)}
         ${cellCoordHtml(key)}
-        <span class="cell-content cell-content--stack">${tokens}</span>
+        <span class="cell-content cell-content--stack" style="${stackGridStyle(occupants.length)}">${tokens}</span>
       </div>
     `);
   }
@@ -841,6 +844,7 @@ export function renderReplayBoard(
         }),
       )
       .join('');
+    const replayStackCount = occupants.length + (publicMarks?.deaths.get(key)?.length ?? 0);
     const isRemoved = removedKeys.has(key);
     cells.push(`
       <div class="${cx(
@@ -857,7 +861,7 @@ export function renderReplayBoard(
         ${cellQuadrantHtml(coord, size)}
         ${cellCoordHtml(key)}
         ${mark.x}${mark.curse}
-        <span class="cell-content cell-content--stack">${mark.tokens}${tokens}</span>
+        <span class="cell-content cell-content--stack" style="${stackGridStyle(replayStackCount)}">${mark.tokens}${tokens}</span>
       </div>
     `);
   }
@@ -950,7 +954,7 @@ export function renderFinalRevealBoard(state: GameState): string {
         occupants.length >= 5 && 'is-crowded',
       )}" data-coord="${key}">
         ${cellCoordHtml(key)}
-        <span class="cell-content cell-content--stack">${tokens}</span>
+        <span class="cell-content cell-content--stack" style="${stackGridStyle(occupants.length)}">${tokens}</span>
       </div>
     `);
   }

@@ -33,12 +33,19 @@ function entryText(version: string): string {
 }
 
 describe('版本更新日志', () => {
-  it('v3.1 后的修订已合并为 v3.2 里程碑：v3.2（当前版本）、v3.1 / v2.0（历史版本）与 v1.0（初版）', () => {
-    expect(CURRENT_VERSION).toBe('v3.2');
+  it('最近修订已整合为 v3.3 里程碑：v3.3（当前版本）、v3.2 / v3.1 / v2.0（历史版本）与 v1.0（初版）', () => {
+    expect(CURRENT_VERSION).toBe('v3.3');
     expect(RULES_VERSION).toBe('v1.0');
-    expect(CHANGELOG.map((entry) => entry.version)).toEqual(['v3.2', 'v3.1', 'v2.0', 'v1.0']);
-    expect(CHANGELOG.map((entry) => entry.tag)).toEqual(['当前版本', '历史版本', '历史版本', '初版']);
+    expect(CHANGELOG.map((entry) => entry.version)).toEqual(['v3.3', 'v3.2', 'v3.1', 'v2.0', 'v1.0']);
+    expect(CHANGELOG.map((entry) => entry.tag)).toEqual([
+      '当前版本',
+      '历史版本',
+      '历史版本',
+      '历史版本',
+      '初版',
+    ]);
     expect(latestChangelog()).toBe(CHANGELOG[0]);
+    expect(latestChangelog().version).toBe('v3.3');
     expect(new Set(CHANGELOG.map((entry) => entry.version)).size).toBe(CHANGELOG.length);
   });
 
@@ -62,6 +69,39 @@ describe('版本更新日志', () => {
   });
 
   it('整合后的各里程碑保留玩家向关键改动，不包含 AI 或技术实现条目', () => {
+    const v33Text = entryText('v3.3');
+    expect(v33Text).toContain('不能连续两次使用「了」');
+    expect(v33Text).toContain('走 2 步');
+    expect(v33Text).toContain('混合所有权');
+    expect(v33Text).toContain('拆杖');
+    expect(v33Text).toContain('对手领地叠杖开路');
+    expect(v33Text).toContain('开局多样');
+    expect(v33Text).toContain('相邻非角落制杖');
+    expect(v33Text).toContain('自动缩小');
+    expect(v33Text).toContain('回放');
+    expect(v33Text).toContain('观战');
+    expect(v33Text).toContain('薛定谔');
+    expect(v33Text).toContain('新手教程');
+    expect(v33Text).toContain('教程入口');
+    expect(v33Text).toContain('雾中藏子');
+    expect(v33Text).toContain('经典 23 课');
+    expect(v33Text).toContain('薛定谔 21 课');
+    expect(v33Text).toContain('制杖 8 课');
+    expect(v33Text).toContain('所有普通操作');
+    expect(v33Text).toContain('全部技能');
+    expect(v33Text).toContain('死亡结算');
+    expect(v33Text).toContain('多人模式');
+    expect(v33Text).toContain('先看演示再亲手操作');
+    expect(v33Text).toContain('反复进行教程');
+    expect(v33Text).toContain('规则介绍');
+    expect(v33Text).toContain('技能动画');
+    expect(v33Text).toContain('搜区');
+    expect(v33Text).toContain('查行列');
+    expect(v33Text).toContain('从「你」发出');
+    expect(v33Text).not.toContain('AI');
+    expect(v33Text).not.toContain('测试');
+    expect(v33Text).not.toContain('工程');
+
     const v32Text = entryText('v3.2');
     expect(v32Text).toContain('可能位置集合');
     expect(v32Text).toContain('诅咒');
@@ -93,11 +133,15 @@ describe('版本更新日志', () => {
     expect(v32Text).toContain('1 次普通攻击');
     expect(v32Text).toContain('回合提示');
     expect(v32Text).toContain('自对弈');
+    expect(v32Text).toContain('多棋盘');
     expect(v32Text).toContain('公开攻击格');
     expect(v32Text).toContain('回合自动顺延');
     expect(v32Text).toContain('破除走位循环');
     expect(v32Text).toContain('领域按命中概率判断');
     expect(v32Text).toContain('待领奖励随死亡清除');
+    expect(v32Text).not.toContain('新手教程');
+    expect(v32Text).not.toContain('自动缩小');
+    expect(v32Text).not.toContain('开局多样');
     expect(v32Text).toContain('终局僵局主动推进');
     expect(v32Text).not.toContain('AI');
     expect(v32Text).not.toContain('测试');

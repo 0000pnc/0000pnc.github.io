@@ -377,6 +377,27 @@ describe('死斗内的战斗与信息规则', () => {
     expect(current(state)).toBe('p1');
   });
 
+  it('死斗 2×2 中不能连续两次使用「了」：一次「了」后本回合只能走 2 步或普通攻击，走 2 步重置', () => {
+    const state = started([
+      { skillId: 'domain', at: '3c' },
+      { skillId: 'flashlight', at: '3d' },
+      { skillId: 'flashlight', at: '6f' },
+    ]);
+    must(state, { type: 'domain' }, FIXED_RNG);
+    pickDuelPositions(state, { p1: '1a', p2: '2b' });
+    must(state, { type: 'le', to: c('1b') });
+    expect(p(state, 'p1').consecutiveLeCount).toBe(1);
+    must(state, { type: 'walkTwo', to: c('1a') }); // p2
+    const secondLe = attempt(state, { type: 'le', to: c('2b') });
+    expect(secondLe.ok).toBe(false);
+    if (!secondLe.ok) expect(secondLe.error).toContain('不能连续两次');
+    must(state, { type: 'walkTwo', to: c('2a') }); // p1：非「了」重置计数
+    expect(p(state, 'p1').consecutiveLeCount).toBe(0);
+    must(state, { type: 'le', to: c('2a') }); // p2
+    must(state, { type: 'le', to: c('2b') }); // p1 重置后可以再次「了」
+    expect(p(state, 'p1').consecutiveLeCount).toBe(1);
+  });
+
   it('死斗中补刀失效：普通攻击未命中不会进入补刀待结算，也不扣补刀次数', () => {
     const state = started([
       { skillId: 'domain', at: '3c' }, // p1

@@ -9,10 +9,14 @@
  * - 用公开可能位置集合采样多个「信念世界」（determinization），在每个世界中用真实规则模拟候选行动，
  *   再按公开可观察的局面评估求平均：期望击杀/扣血、自身安全（尤其避免站在高度 ≥ 2 的格子上被拆杖秒杀）、
  *   杖的控制与机动性、暴露出对手坐标的信息收益等；
- * - 候选行动过滤：不攻击/诅咒/拆杖对手不可能所在的格子、不拆空塔、不拆自己脚下的塔、
- *   不在已有杖的格子上叠高；**低命中率的「盲猜攻击」在开局与中局被过滤**（对手可能位置 ≥ 5 格时
+ * - 候选行动过滤：不攻击/诅咒/拆杖对手不可能所在的格子、不拆空塔、不拆自己脚下的塔；可在对手独占的
+ *   相邻杖格叠杖（混合所有权、高度 +1）以打通「走 2 步」路线，但不在己方杖格或自己脚下叠高；
+ *   **低命中率的「盲猜攻击」在开局与中局被过滤**（对手可能位置 ≥ 5 格时
  *   不把一步浪费在 1/5 以下命中率的猜测上），优先用制杖（既是搜索也是建设）、走位与藏身经营局面，
  *   随回合数增长逐步放开猜测以保证对局收束；
+ * - **开局多样性**：每名玩家第一个自主行动不固定「在自己脚下制杖」，而是在脚下制杖、相邻空格制杖、
+ *   先「了」一步、其他高价值行动之间按固定权重随机选择（可用方案按公开局面与 rng 决定），
+ *   避免玩家读出「开局必在脚下立杖」的规律后直接诅咒该格；只影响开局第一步，后续仍按完整二层搜索决策；
  * - 自身暴露管理：从公开事件推导「对手眼中的自己」（公开可能集合），行动后与对手回应后若自己的
  *   公开可能集合很小（尤其半血时）都会被重罚——被公开坐标命中后及时用隐藏移动（了 / 走 2 步）脱离；
  *   连用两次「了」会让下一回合无法再「了」（被读过位置时失去主要脱离手段），也计入评估惩罚；
@@ -41,6 +45,7 @@ import {
   coordKey,
   coordsEqual,
   isInsideBoard,
+  manhattan,
   orthogonalNeighbors,
   parseCoord,
 } from '../engine/state';
@@ -362,6 +367,26 @@ function minGuessProbability(turnNumber: number): number {
   return 0.25;
 }
 
+/**
+ * 开局多样性：判断当前是否仍处于该玩家的第一个自主行动（开局）。
+ * 条件：正常阶段、第一轮内（turnNumber ≤ 玩家数）、自己尚未拥有任何杖、公开日志中自己还没有行动记录。
+ * 主要是为了避免 AI 每局开局都固定「在自己脚下制杖」，被玩家看出规律后直接诅咒该格。
+ * 只使用公开状态与自己的资源，不读取其他玩家的隐藏信息。
+ */
+function isStaffOpeningTurn(state: StaffState, actorId: string): boolean {
+  if (state.phase !== 'normal') return false;
+  if (state.turnNumber > state.players.length) return false;
+  for (const coord of staffCoords()) {
+    if (staffCellOwners(state, coord).includes(actorId)) return false;
+  }
+  for (const entry of state.publicLog ?? []) {
+    for (const ev of entry.events ?? []) {
+      if ('actorId' in ev && ev.actorId === actorId) return false;
+    }
+  }
+  return true;
+}
+
 /** 候选行动的公开信息约束：可能位置并集、确定有对手的格子、行动者自己所在格。 */
 type ActionConstraints = {
   possibleKeys: Set<string>;
@@ -478,18 +503,27 @@ function evaluateStaffState(state: StaffState, actorId: string): number {
   // 「底盘」权重：中心格 2b 最值钱（×3），十字格（1b/2a/2c/3b，×2），四角 ×1。
   let ownCoreWeight = 0;
   let oppCoreWeight = 0;
+  let ownSharedWeight = 0;
   for (const coord of staffCoords()) {
     const owners = staffCellOwners(state, coord);
     if (owners.length === 0) continue;
     const coreWeight =
       coord.row === 2 && coord.col === 1 ? 3 : coord.row === 2 || coord.col === 1 ? 2 : 1;
     const mine = owners.filter((id) => id === actorId).length;
+    const oppHere = owners.filter((id) => id !== actorId && livingOpponentIds.has(id)).length;
     if (mine > 0) {
       ownStaff += mine;
-      ownCoreWeight += coreWeight;
-      if (owners.length === 1) ownHeightOne += 1;
-      if (owners.length >= 2) ownStacked += 1;
-    } else if (owners.some((id) => livingOpponentIds.has(id))) {
+      if (oppHere === 0) {
+        ownCoreWeight += coreWeight;
+        if (owners.length === 1) ownHeightOne += 1;
+        else ownStacked += 1;
+      } else {
+        // 混合所有权（在对手领地叠杖）：高度 ≥2 可被任何人拆杖，不是安全屋；
+        // 价值在于获得该格的停留/通行权（可作走 2 步的中间格或落点），且让对手也失去独占安全屋。
+        ownSharedWeight += coreWeight;
+        oppStacked += 1;
+      }
+    } else if (oppHere > 0) {
       // 对手的杖：高度 1 的对方杖格为对手提供安全屋（我们无法站上去、0 高时也无法普攻到），计入对手资产。
       oppCoreWeight += coreWeight;
       if (owners.length === 1) oppHeightOne += 1;
@@ -499,7 +533,9 @@ function evaluateStaffState(state: StaffState, actorId: string): number {
   // 高度 1 的自有杖格：是安全屋（0 高对手无法普攻、制杖无法暴露、拆杖够不到），价值高于普通杖；
   // 中心与十字格上的杖更关键（v3.2 争夺「底盘」）：中心 2b 是全场枢纽，十字格控制最多出入路线，
   // 抢在对手之前占住这些格子既压缩对手可停留/制杖的范围，也扩大自己的机动与安全落点。
-  score += ownStaff * 68 + ownHeightOne * 112 + ownCoreWeight * 40 - ownStacked * 140;
+  // 对手领地叠杖（混合所有权）给出通行可能：ownSharedWeight 提供基础价值，实际打通的走 2 步/了落点
+  // 还会由下方 getStaffWalkTwoDestinations / getStaffLeDestinations 的机动性项额外计价。
+  score += ownStaff * 68 + ownHeightOne * 112 + ownCoreWeight * 40 + ownSharedWeight * 26 - ownStacked * 140;
   score -= oppHeightOne * 36 + oppCoreWeight * 58 + oppStacked * 10;
 
   if (actorPos) {
@@ -630,7 +666,9 @@ type GuessLimit = {
  * 枚举全部合法行动；提供 constraints 时按公开可能位置集合过滤「明知无效」或「自伤」的行动：
  * - 普通攻击 / 诅咒：只考虑对手可能所在的格子；自己所在格只有在确定有对手时才允许（否则会自杀/自伤）；
  * - 当提供 guessLimit 时，对非自己格的普通攻击 / 诅咒 / 拆杖还要求命中率不低于下限（避免盲猜浪费一步）；
- * - 制杖：只在空格上制杖（已有杖的格子叠高只会送给对手拆杖机会）；
+ * - 制杖：空地制杖正常考虑；在对手独占的杖格上叠一根自己的杖（高度 1 → 2，混合所有权）也纳入候选，
+ *   这样该格变为自己可停留/可经过的格子，可打通被对手杖格堵住的路线（如作为「走 2 步」的中间格）；
+ *   但不在自己脚下或自己的杖格上叠高（不会给自己制造可被拆杖的立足点）；
  * - 拆杖：只拆对手可能所在的塔，且绝不拆自己脚下的塔（拆杖会杀死站在该格的所有人）。
  */
 function enumerateStaffActions(
@@ -638,6 +676,7 @@ function enumerateStaffActions(
   actor: StaffPlayer,
   constraints?: ActionConstraints,
   guessLimit?: GuessLimit,
+  allowOpponentStack = true,
 ): StaffAction[] {
   const actions: StaffAction[] = [];
   const push = (action: StaffAction): void => {
@@ -671,7 +710,18 @@ function enumerateStaffActions(
     push({ type: 'curse', target: { ...target } });
   }
   for (const target of getStaffCraftTargets(state, actor.id)) {
-    if (staffCellHeight(state, target) > 0) continue;
+    const height = staffCellHeight(state, target);
+    if (height > 0) {
+      if (!allowOpponentStack) continue;
+      // 在对手独占的相邻领地叠杖 → 混合所有权（高度 h → h+1），自己可以停留/经过该格：
+      // 典型用法是当前站在自己的高度 ≥ h 杖格上，把相邻的对手高度 h 杖格变成可踏入的高度 h+1 格，
+      // 作为「走 2 步」的中间格绕过被堵住的路线。自己已拥有的杖格 / 自己脚下 / 斜对角 / 叠后仍踏不上的格不叠高。
+      const owners = staffCellOwners(state, target);
+      if (owners.includes(actor.id)) continue;
+      if (!actor.position || manhattan(actor.position, target) !== 1) continue;
+      const actorHeight = staffCellHeight(state, actor.position);
+      if (height + 1 > actorHeight + 1) continue; // 叠后高度需 ≤ 当前高度 + 1 才能作为「了」/走 2 步的一步踏入
+    }
     push({ type: 'craftStaff', target: { ...target } });
   }
   for (const target of getStaffDismantleTargets(state)) {
@@ -804,6 +854,7 @@ function simulateOpponentReplyInWorld(
   stateAfterActor: StaffState,
   rootLog: readonly StaffLogEntry[],
   rng: Rng,
+  allowOpponentStack = true,
 ): StaffState {
   if (stateAfterActor.phase === 'gameOver') return stateAfterActor;
   let next: StaffPlayer;
@@ -828,11 +879,12 @@ function simulateOpponentReplyInWorld(
     next,
     opponentConstraints,
     opponentGuessLimit,
+    allowOpponentStack,
   );
   const opponentActions =
     constrainedOpponentActions.length > 0
       ? constrainedOpponentActions
-      : enumerateStaffActions(stateAfterActor, next, opponentConstraints);
+      : enumerateStaffActions(stateAfterActor, next, opponentConstraints, undefined, allowOpponentStack);
   if (opponentActions.length === 0) return stateAfterActor;
 
   /** 以指定「其他玩家位置布局」模拟对手行动并评估（从对手视角）。 */
@@ -930,6 +982,8 @@ type StaffActionScore = {
 function scoreStaffActions(
   state: StaffState,
   rng: Rng,
+  stackMode: StaffStackMode = 'all',
+  openingDiversity: StaffOpeningDiversity = true,
 ): { immediate: StaffAction | null; scores: StaffActionScore[] } {
   const empty = { immediate: null, scores: [] as StaffActionScore[] };
   if (state.phase !== 'normal' || state.pendingForcedLe.length > 0) return empty;
@@ -942,9 +996,14 @@ function scoreStaffActions(
     minProb: minGuessProbability(state.turnNumber),
     hitProbAt: (coord) => hitProbabilityAt(beliefs, coord),
   };
-  const filtered = enumerateStaffActions(state, actor, constraints, guessLimit);
+  const allowSelfStack = stackMode !== 'none';
+  const allowReplyStack = stackMode === 'all';
+  const filtered = enumerateStaffActions(state, actor, constraints, guessLimit, allowSelfStack);
   // 过滤后若确实没有任何候选（例如被堵死且没有空位制杖），退回全部合法行动，保证不会卡住。
-  const actions = filtered.length > 0 ? filtered : enumerateStaffActions(state, actor, constraints);
+  const actions =
+    filtered.length > 0
+      ? filtered
+      : enumerateStaffActions(state, actor, constraints, undefined, allowSelfStack);
   if (actions.length === 0) return empty;
 
   const worlds = buildBeliefWorlds(state, beliefs, WORLD_COUNT, rng);
@@ -1006,6 +1065,29 @@ function scoreStaffActions(
     const bestOfCategory = onePly.find((entry) => entry.action.type === category);
     if (bestOfCategory) addToBeam(bestOfCategory);
   }
+  // 开局多样性：如果仍处于开局，保证「脚下制杖 / 相邻空格制杖 / 了 / 其他」四类开局方案
+  // 各自最优的代表都进入二层评估，避免相邻制杖或「了」因一步分略低而被剪掉后无从选择。
+  if (openingDiversity !== false && isStaffOpeningTurn(state, actor.id)) {
+    const selfPos = actor.position;
+    const isSelfCraft = (action: StaffAction): boolean =>
+      action.type === 'craftStaff' && selfPos !== null && coordsEqual(action.target, selfPos);
+    const addBest = (predicate: (action: StaffAction) => boolean): void => {
+      const best = onePly.find((entry) => predicate(entry.action));
+      if (best) addToBeam(best);
+    };
+    addBest(isSelfCraft);
+    addBest(
+      (action) =>
+        action.type === 'craftStaff' && !isSelfCraft(action) && !isCornerStaffCoord(action.target),
+    );
+    addBest((action) => action.type === 'le');
+    addBest(
+      (action) =>
+        action.type === 'normalAttack' ||
+        action.type === 'curse' ||
+        action.type === 'dismantleStaff',
+    );
+  }
   const searchWorlds = worlds.slice(0, Math.min(SEARCH_WORLDS, worlds.length));
   const valued = beam.map((entry) => {
     let total = 0;
@@ -1024,7 +1106,7 @@ function scoreStaffActions(
           next = null;
         }
         if (next && next.id !== actor.id && next.alive) {
-          finalState = simulateOpponentReplyInWorld(sim, rootLog, rng);
+          finalState = simulateOpponentReplyInWorld(sim, rootLog, rng, allowReplyStack);
         }
       }
       let finalValue = evaluateStaffState(finalState, actor.id);
@@ -1074,13 +1156,153 @@ function actionKeyOf(action: StaffAction): string {
   return `${action.type}:${coordKey(action.target)}`;
 }
 
-export function chooseStaffAction(state: StaffState, rng: Rng = Math.random): StaffAction | null {
-  const { immediate, scores } = scoreStaffActions(state, rng);
+/**
+ * 开局方案权重：
+ * - 脚下制杖（立起自己的高度 1 安全屋）
+ * - 相邻空格制杖（把杖立在旁边，玩家容易误诅咒空杖格；下一回合仍可踏入）
+ * - 先「了」一步再经营（不公开信息，换一个位置再制杖）
+ * - 其他：有高价值攻击/诅咒机会时保留少量比例（2 人局开局命中率不足，不会进入候选）
+ * 权重合计不必为 1，按可用方案归一化。开局不再固定走在脚下制杖，避免被玩家读出规律后直接诅咒。
+ */
+export type StaffOpeningPlan = 'self' | 'adjacent' | 'le' | 'other';
+export type StaffOpeningWeight = { plan: StaffOpeningPlan; weight: number };
+/** 布尔值仅用于对抗测试开关：false 关闭开局多样性（旧策略基线）；也可传入自定义权重表做策略对照。 */
+export type StaffOpeningDiversity = boolean | readonly StaffOpeningWeight[];
+
+/**
+ * 2 人局：没有第三方威胁，先「了」一步会白白让出先手节奏，实测胜率明显低于立杖开局；
+ * 因此 2 人局只在「脚下制杖」与「相邻非角落空格制杖」之间大致对半选择（留少量战术行动）。
+ * 相邻角落格会把自身公开可能位置收窄到 4 格，容易被对手针对，故不作为相邻制杖目标。
+ */
+const TWO_PLAYER_OPENING_WEIGHTS: ReadonlyArray<StaffOpeningWeight> = [
+  { plan: 'self', weight: 0.38 },
+  { plan: 'adjacent', weight: 0.6 },
+  { plan: 'le', weight: 0.0 },
+  { plan: 'other', weight: 0.02 },
+];
+/** 3 人及以上：后手在角落相邻制杖风险大（会被大分差门槛剔除），保留先「了」与战术行动作为变化。 */
+const MULTI_PLAYER_OPENING_WEIGHTS: ReadonlyArray<StaffOpeningWeight> = [
+  { plan: 'self', weight: 0.3 },
+  { plan: 'adjacent', weight: 0.32 },
+  { plan: 'le', weight: 0.33 },
+  { plan: 'other', weight: 0.05 },
+];
+
+function openingWeightsFor(state: StaffState): readonly StaffOpeningWeight[] {
+  return state.players.length <= 2 ? TWO_PLAYER_OPENING_WEIGHTS : MULTI_PLAYER_OPENING_WEIGHTS;
+}
+
+/** 3×3 棋盘上的四角（行 1/3 且列 a/c）：其 3×3 邻域只有 4 格，附近制杖会收窄自身位置，开局不主动选。 */
+function isCornerStaffCoord(coord: Coord): boolean {
+  return coord.row !== 2 && coord.col !== 1;
+}
+
+/**
+ * 某个开局方案与最佳方案差距过大（> 3,500 分）时不再纳入随机，防止为了多样而选出明显劣着。
+ * 3 人/4 人局后手玩家若相邻制杖会把自身公开可能位置收窄到角落 4 格（对手可 25% 赌杀），
+ * 这类方案与脚下制杖差距达数十万分，会被此门槛剔除；而先「了」一步通常只差约 2,000~3,000 分，
+ * 仍会保留，从而让后手开局也能在「脚下制杖」与「先隐藏走位」之间变化。
+ */
+const OPENING_PLAN_MAX_GAP = 3_500;
+
+/**
+ * 从已评估的开局方案中按权重随机选择一个：
+ * - 面对对手位置全未知（2 人局命中率不足）时，候选只有脚下制杖、相邻空格制杖与「了」；
+ * - 每个方案取评估最高（含对手最佳回应）的代表行动，避免随机选到同方案内的劣质落点；
+ * - 与最佳方案差距超过 1,500 分的方案会被剔除，权重在剩余方案间归一化；
+ * - 返回值只取决于公开局面、自身状态与 rng，保持信息对称。
+ */
+function chooseOpeningActionFor(
+  state: StaffState,
+  actorId: string,
+  scores: StaffActionScore[],
+  rng: Rng,
+  weights: readonly StaffOpeningWeight[],
+): StaffAction | null {
+  const actor = state.players.find((player) => player.id === actorId);
+  const selfPos = actor?.position;
+  if (!selfPos) return null;
+  const valued = scores.filter((entry) => Number.isFinite(entry.value));
+  if (valued.length === 0) return null;
+  let bestValue = -Infinity;
+  for (const entry of valued) {
+    if (entry.value > bestValue) bestValue = entry.value;
+  }
+  const bestEntry = (predicate: (action: StaffAction) => boolean): StaffActionScore | null => {
+    let best: StaffActionScore | null = null;
+    for (const entry of valued) {
+      if (!predicate(entry.action)) continue;
+      if (entry.value < bestValue - OPENING_PLAN_MAX_GAP) continue;
+      if (!best || entry.value > best.value) best = entry;
+    }
+    return best;
+  };
+  const isSelfCraft = (action: StaffAction): boolean =>
+    action.type === 'craftStaff' && coordsEqual(action.target, selfPos);
+  const entries: Record<StaffOpeningPlan, StaffActionScore | null> = {
+    self: bestEntry(isSelfCraft),
+    adjacent: bestEntry(
+      (action) =>
+        action.type === 'craftStaff' && !isSelfCraft(action) && !isCornerStaffCoord(action.target),
+    ),
+    le: bestEntry((action) => action.type === 'le'),
+    other: bestEntry(
+      (action) =>
+        action.type === 'normalAttack' ||
+        action.type === 'curse' ||
+        action.type === 'dismantleStaff',
+    ),
+  };
+  const plans: Array<{ weight: number; action: StaffAction }> = [];
+  for (const { plan, weight } of weights) {
+    const entry = entries[plan];
+    if (entry && weight > 0) plans.push({ weight, action: entry.action });
+  }
+  if (plans.length === 0) return null;
+  if (plans.length === 1) return plans[0].action;
+  const total = plans.reduce((sum, item) => sum + item.weight, 0);
+  let roll = rng() * total;
+  for (const item of plans) {
+    roll -= item.weight;
+    if (roll <= 0) return item.action;
+  }
+  return plans[plans.length - 1].action;
+}
+
+/**
+ * stackMode 仅用于对抗测试/难度对照：
+ * - 'all'（默认）：自己与推演中的对手都可在对手领地叠杖通行；
+ * - 'self'：仅自己启用，推演对手按旧策略不叠高；
+ * - 'none'：双方都不在已有杖的格子上叠高（旧策略基线）。
+ */
+export type StaffStackMode = 'all' | 'self' | 'none';
+
+export function chooseStaffAction(
+  state: StaffState,
+  rng: Rng = Math.random,
+  stackMode: StaffStackMode = 'all',
+  openingDiversity: StaffOpeningDiversity = true,
+): StaffAction | null {
+  const { immediate, scores } = scoreStaffActions(state, rng, stackMode, openingDiversity);
   if (immediate) return immediate;
   if (scores.length === 0) return null;
+  const actor = getStaffCurrentPlayer(state);
   let best = scores[0];
   for (const entry of scores) {
     if (entry.value > best.value) best = entry;
+  }
+  // 只在整体最优行动属于开局经营类（制杖 / 了）时进行开局随机化；
+  // 若整体最优已是普通攻击、诅咒、拆杖或走 2 步等战术行动（例如确定的残血收割），直接执行最优行动。
+  if (
+    openingDiversity !== false &&
+    isStaffOpeningTurn(state, actor.id) &&
+    best.value > -Infinity &&
+    (best.action.type === 'craftStaff' || best.action.type === 'le')
+  ) {
+    const weights =
+      typeof openingDiversity === 'boolean' ? openingWeightsFor(state) : openingDiversity;
+    const picked = chooseOpeningActionFor(state, actor.id, scores, rng, weights);
+    if (picked) return picked;
   }
   return best.value === -Infinity ? scores[0].action : best.action;
 }
@@ -1088,6 +1310,7 @@ export function chooseStaffAction(state: StaffState, rng: Rng = Math.random): St
 export const _staffAiHelpers = {
   buildBeliefs,
   buildConstraints,
+  isStaffOpeningTurn,
   enumerateStaffActions,
   evaluateStaffState,
   chooseForcedLeQuick,

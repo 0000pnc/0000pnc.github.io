@@ -833,7 +833,45 @@ describe('v3.1 制杖模式：强化后的困难 AI', () => {
     );
   });
 
-  it('不会攻击/诅咒对手不可能所在的格子，也不会拆空塔或在已有杖的格子上叠高', () => {
+  it('会在对手领地叠杖以打通路线：周围被对手高度 1 杖格堵住时，在对手杖格叠杖获得新的通行落点', () => {
+    const state = staffStarted([
+      { at: '1b', controller: 'ai' },
+      { at: '3a', controller: 'human' },
+    ]);
+    state.staff['1b'] = ['p1']; // 玩家1 站在自己的高度 1 杖格上
+    for (const key of ['1a', '1c', '2a', '2b', '2c']) state.staff[key] = ['p2']; // 玩家2 的杖格把周围全部堵住
+    expect(getStaffLeDestinations(state, 'p1')).toHaveLength(0);
+    expect(getStaffWalkTwoDestinations(state, 'p1')).toHaveLength(0);
+    const candidates = _staffAiHelpers.enumerateStaffActions(
+      state,
+      state.players[0],
+      _staffAiHelpers.buildConstraints(state, 'p1', _staffAiHelpers.opponentBeliefs(state, 'p1')),
+    );
+    const stackCandidates = candidates.filter((action) => action.type === 'craftStaff');
+    expect(stackCandidates.length).toBeGreaterThan(0);
+    for (const action of stackCandidates) {
+      expect(staffCellHeight(state, action.target)).toBe(1);
+      expect(staffCellOwners(state, action.target)).toEqual(['p2']);
+    }
+    for (let seed = 1; seed <= 8; seed += 1) {
+      const probe = structuredClone(state);
+      const action = chooseStaffAction(probe, seededRng(seed * 17 + 3));
+      expect(action).toMatchObject({ type: 'craftStaff' });
+      if (!action || action.type !== 'craftStaff') continue;
+      // 叠在对手的杖格上：形成混合所有权（p2 + p1），高度 1 → 2
+      expect(staffCellOwners(state, action.target)).toEqual(['p2']);
+      const after = structuredClone(state);
+      expect(applyStaffAction(after, action).ok).toBe(true);
+      expect(staffCellHeight(after, action.target)).toBe(2);
+      expect(staffCellOwners(after, action.target)).toEqual(['p2', 'p1']);
+      // 该格现在可被玩家1停留/经过：出现新的「了」或「走 2 步」落点
+      expect(
+        getStaffLeDestinations(after, 'p1').length + getStaffWalkTwoDestinations(after, 'p1').length,
+      ).toBeGreaterThan(0);
+    }
+  }, 30000);
+
+  it('不会攻击/诅咒对手不可能所在的格子，也不会拆空塔或在己方杖格/脚下叠高', () => {
     const state = staffStarted([{ at: '2b' }, { at: '3c', controller: 'ai' }]);
     state.players[1].position = c('3c');
     revealOpponent(state, 'p2', c('1a'));
@@ -845,7 +883,10 @@ describe('v3.1 制杖模式：强化后的困难 AI', () => {
       if (action.type === 'normalAttack') expect(keyOf(action.target)).toBe('1a');
       if (action.type === 'curse') expect(keyOf(action.target)).toBe('1a');
       if (action.type === 'dismantleStaff') expect.fail('不应拆对手不可能所在的塔');
-      if (action.type === 'craftStaff') expect(staffCellHeight(state, action.target)).toBe(0);
+      if (action.type === 'craftStaff') {
+        // 3a 是己方高度 2 塔（不在脚下）：不允许在己方杖格上叠高；其余为空地。
+        expect(staffCellHeight(state, action.target)).toBe(0);
+      }
     }
     // 对手在 1a（与 2b 不相邻）：不存在任何有意义的普通攻击候选；诅咒只针对 1a。
     expect(candidates.some((action) => action.type === 'normalAttack')).toBe(false);
@@ -856,7 +897,11 @@ describe('v3.1 制杖模式：强化后的困难 AI', () => {
       expect(action.type).not.toBe('normalAttack');
       expect(action.type).not.toBe('dismantleStaff');
       if (action.type === 'curse') expect(keyOf(action.target)).toBe('1a');
-      if (action.type === 'craftStaff') expect(staffCellHeight(state, action.target)).toBe(0);
+      if (action.type === 'craftStaff') {
+        // 只会落在空地或对手独占的杖格（不能在自己的杖格/脚下叠高）
+        const owners = staffCellOwners(state, action.target);
+        if (staffCellHeight(state, action.target) > 0) expect(owners).toEqual(['p2']);
+      }
     }
   }, 30000);
 
@@ -1076,25 +1121,96 @@ describe('v3.1 制杖模式：强化后的困难 AI', () => {
     expect([...targets].sort()).toEqual(['1c', '3c']);
   }, 30000);
 
-  it('底盘争夺：中心 2b 为空且轮到 AI（在 2b）时优先在 2b 制杖占住中心', () => {
+  it('开局多样性：中心 2b 为空且轮到 AI（在 2b）时仍会争夺中心，但不会每局都先在脚下（2b）制杖', () => {
     const state = staffStarted([
       { name: '玩家1', at: '1a', controller: 'human' },
       { name: '玩家2', at: '2b', controller: 'ai' },
     ]);
     must(state, { type: 'le', to: c('2a') }); // 玩家1 隐藏移动到 2a → 轮到 AI；2b 仍为空地
     expect(getStaffCurrentPlayer(state).id).toBe('p2');
+    expect(_staffAiHelpers.isStaffOpeningTurn(state, 'p2')).toBe(true);
     expect(_staffAiHelpers.opponentBeliefs(state, 'p2')[0].possible).toHaveLength(9);
     let craft2b = 0;
+    let craftOther = 0;
     for (let seed = 1; seed <= 20; seed += 1) {
       const probe = structuredClone(state);
       const action = chooseStaffAction(probe, seededRng(seed * 37 + 11));
       expect(action).not.toBeNull();
       if (!action) continue;
       expect(['normalAttack', 'curse', 'dismantleStaff']).not.toContain(action.type);
-      if (action.type === 'craftStaff' && keyOf(action.target) === '2b') craft2b += 1;
+      if (action.type === 'craftStaff') {
+        if (keyOf(action.target) === '2b') craft2b += 1;
+        else {
+          craftOther += 1;
+          // 相邻制杖只落在非角落格（边缘/十字/中心），避免把自身位置收窄到角落 4 格
+          expect(action.target.row === 2 || action.target.col === 1).toBe(true);
+        }
+      }
       expect(applyStaffAction(structuredClone(state), action).ok).toBe(true);
     }
-    expect(craft2b).toBeGreaterThanOrEqual(18);
+    // 仍会占中（2b 是单个出现最多的落点之一），但不再每局都在脚下制杖：相邻制杖也会稳定出现
+    expect(craft2b).toBeGreaterThan(0);
+    expect(craft2b).toBeLessThanOrEqual(12);
+    expect(craftOther).toBeGreaterThan(0);
+  }, 30000);
+
+  it('开局多样性：全新对局中固定在同一格（2b）的 AI 不会总是先在脚下制杖，脚下与相邻非角落制杖都会出现', () => {
+    // 每局都让玩家1 先「了」一步，把先手交给位于 2b 的 AI，检查 20 个随机种子的开局分布。
+    let selfCraft = 0;
+    let adjacentCraft = 0;
+    for (let seed = 1; seed <= 20; seed += 1) {
+      const fresh = staffStarted([
+        { name: '玩家1', at: '1a', controller: 'human' },
+        { name: '玩家2', at: '2b', controller: 'ai' },
+      ]);
+      must(fresh, { type: 'le', to: c('2a') }); // 玩家1 行动后轮到 AI，此时为 AI 的第一个自主行动
+      expect(_staffAiHelpers.isStaffOpeningTurn(fresh, 'p2')).toBe(true);
+      const action = chooseStaffAction(fresh, seededRng(seed * 41 + 7));
+      expect(action).not.toBeNull();
+      if (!action) continue;
+      if (action.type === 'craftStaff') {
+        if (keyOf(action.target) === '2b') selfCraft += 1;
+        else {
+          adjacentCraft += 1;
+          expect(action.target.row === 2 || action.target.col === 1).toBe(true);
+        }
+      } else {
+        expect.fail(`2 人局开局不应选择 ${action.type}`);
+      }
+    }
+    // 脚下制杖不再是多数（≤ 一半），相邻非角落制杖也要稳定出现
+    expect(selfCraft).toBeGreaterThan(0);
+    expect(selfCraft).toBeLessThanOrEqual(10);
+    expect(adjacentCraft).toBeGreaterThan(0);
+  }, 30000);
+
+  it('开局多样性（3 人局）：对手先占中心后，后手在脚下制杖与先「了」一步之间变化', () => {
+    const state = staffStarted([
+      { name: '玩家1', at: '2b', controller: 'human' },
+      { name: '玩家2', at: '1b', controller: 'ai' },
+      { name: '玩家3', at: '2c', controller: 'human' },
+    ]);
+    must(state, { type: 'craftStaff', target: c('2b') }); // 玩家1 在脚下制杖（无人站在 2b），轮到玩家2
+    expect(getStaffCurrentPlayer(state).id).toBe('p2');
+    expect(_staffAiHelpers.isStaffOpeningTurn(state, 'p2')).toBe(true);
+    let selfCraft = 0;
+    let leCount = 0;
+    for (let seed = 1; seed <= 20; seed += 1) {
+      const probe = structuredClone(state);
+      const action = chooseStaffAction(probe, seededRng(seed * 53 + 9));
+      expect(action).not.toBeNull();
+      if (!action) continue;
+      if (action.type === 'le') {
+        leCount += 1;
+      } else if (action.type === 'craftStaff' && keyOf(action.target) === '1b') {
+        selfCraft += 1;
+      } else {
+        expect.fail(`3 人局后手开局不应选择 ${action.type}`);
+      }
+    }
+    // 角落相邻制杖等会让自身位置大幅暴露的方案被分差门槛剔除，但脚下制杖与先「了」一步都会稳定出现
+    expect(selfCraft).toBeGreaterThanOrEqual(4);
+    expect(leCount).toBeGreaterThanOrEqual(4);
   }, 30000);
 
   /**

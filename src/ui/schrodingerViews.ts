@@ -45,13 +45,13 @@ import { escapeHtml, cx } from './dom';
 import { buildSchroReplayBattleFx } from './modeFx';
 import { renderReplayDetailModal, replayPlayerTypeLabel } from './replayDetail';
 import { icon, SKILL_ICONS, type IconName } from './icons';
-import { colorVars, tokenMarkup } from './theme';
+import { colorVars, stackGridStyle, tokenMarkup } from './theme';
 import type { UiState } from './types';
 
 const REPORT_HINT = '每个玩家分别报信息，其他玩家最好不要看（非强制遮挡）——一个玩家报的信息可能影响后续玩家报信息的决策。';
 
 const ACTION_META: Partial<Record<SchrodingerActionType, { name: string; glyph: IconName; desc: string }>> = {
-  le: { name: '了', glyph: 'le', desc: '走上下左右相邻的 1 格；不公开位置，仅按可能集合拓展。' },
+  le: { name: '了', glyph: 'le', desc: '走上下左右相邻的 1 格；不公开位置，仅按可能集合拓展（缩到 2×2 后不能连续两次使用）。' },
   walkTwo: { name: '走 2 步', glyph: 'walkTwo', desc: '报告出发位置；新可能集合为从该格出发的走 2 步落点（不含原点）。' },
   searchArea: { name: '搜区', glyph: 'searchArea', desc: '目标玩家自己报告所在四分区；每局最多 5 次。' },
   normalAttack: { name: '普通攻击', glyph: 'normalAttack', desc: '报告目标格；所有玩家依次报告自己是否在该格。' },
@@ -203,7 +203,7 @@ function renderPublicBoard(
           ${!curses.has(key) && attacks.has(key) ? '<span class="schro-cell-attack" title="被攻击的格子">×</span>' : ''}
           ${isRemoved ? '<span class="schro-cell-removed-mark" title="已缩掉的格子">✕</span>' : ''}
           ${flashlightCells.has(key) ? `<span class="schro-cell-flashlight" title="手电照射">${icon('flashlight')}</span>` : ''}
-          ${revealPlayers.length ? `<span class="schro-cell-reveals">${revealPlayers.map((item) => `<span class="schro-reveal-tag" style="${colorVars(item.seat)}" title="${escapeHtml(item.name)} 公开位于 ${key}">${item.seat + 1}</span>`).join('')}</span>` : ''}
+          ${revealPlayers.length ? `<span class="schro-cell-reveals" style="${stackGridStyle(revealPlayers.length)}">${revealPlayers.map((item) => `<span class="schro-reveal-tag" style="${colorVars(item.seat)}" title="${escapeHtml(item.name)} 公开位于 ${key}">${item.seat + 1}</span>`).join('')}</span>` : ''}
           ${deathNames.length > 0 ? `<span class="schro-cell-death" title="阵亡公开位置：${escapeHtml(deathNames.join('、'))}">${icon('close')}</span>` : ''}
         </div>`;
     })
@@ -682,7 +682,7 @@ function renderSchroReplayPlayersTable(
               <span>
                 <b>${escapeHtml(player.name)}</b>
                 <small class="replay-player-meta"><em class="replay-player-type ${isAi === true ? 'is-ai' : isAi === false ? 'is-human' : 'is-unknown'}">${escapeHtml(typeLabel)}</em><span>${escapeHtml(escapedSkills(player))}</span></small>
-                <small class="replay-player-stats">胜点 ${player.victoryPoints} · 普攻 ${player.normalAttacksPerformed} · 无敌 ${player.invincibleTurns} · 连续了 ${player.consecutiveLeCount}/2</small>
+                <small class="replay-player-stats">胜点 ${player.victoryPoints} · 普攻 ${player.normalAttacksPerformed} · 无敌 ${player.invincibleTurns} · 连续了 ${player.consecutiveLeCount}/${snapshot.boardSize * snapshot.boardSize - snapshot.removedCells.length <= 4 ? 1 : 2}</small>
               </span>
             </span>
           </td>
@@ -1414,7 +1414,7 @@ function renderReplayPublicBoard(
         ${!curses.has(key) && attacks.has(key) ? '<span class="schro-cell-attack">×</span>' : ''}
         ${removed.has(key) ? '<span class="schro-cell-removed-mark">✕</span>' : ''}
         ${flashlightCells.has(key) ? `<span class="schro-cell-flashlight" title="手电照射">${icon('flashlight')}</span>` : ''}
-        ${revealPlayers.length ? `<span class="schro-cell-reveals">${revealPlayers.map((item) => `<span class="${cx('schro-reveal-tag', !item.alive && 'schro-reveal-tag--dead')}" style="${colorVars(item.seat)}" title="${escapeHtml(item.name)} 公开位于 ${key}${item.alive ? '' : '（已淘汰）'}">${item.seat + 1}</span>`).join('')}</span>` : ''}
+        ${revealPlayers.length ? `<span class="schro-cell-reveals" style="${stackGridStyle(revealPlayers.length)}">${revealPlayers.map((item) => `<span class="${cx('schro-reveal-tag', !item.alive && 'schro-reveal-tag--dead')}" style="${colorVars(item.seat)}" title="${escapeHtml(item.name)} 公开位于 ${key}${item.alive ? '' : '（已淘汰）'}">${item.seat + 1}</span>`).join('')}</span>` : ''}
         ${(deaths.get(key) ?? []).length > 0 ? `<span class="schro-cell-death" title="阵亡公开位置：${escapeHtml((deaths.get(key) ?? []).join('、'))}">${icon('close')}</span>` : ''}
       </div>`;
     })
@@ -1583,7 +1583,7 @@ export function renderSchrodingerRulesModal(): string {
               <h3>各类行动需要报告的内容</h3>
             </div>
             <ul class="rules-list">
-              <li><b>了 / 疾跑</b>：无需报告坐标；按当前可能位置集合用原移动规则扩展。</li>
+              <li><b>了 / 疾跑</b>：无需报告坐标；按当前可能位置集合用原移动规则扩展。缩到 2×2 后不能连续两次使用「了」（连续「了」上限变为 1 次）。</li>
               <li><b>走 2 步</b>：行动者报告出发位置；新可能集合为从该格出发走 2 步可达且不含出发格的格子；有「回马枪」时还会询问所有玩家是否在出发点格。</li>
               <li><b>查行列</b>：目标玩家报告所在行或列；询问者同时报告自己对应的列或行；各自可能集合与所报行/列取交集。</li>
               <li><b>搜区</b>：目标玩家报告自己所在的四分区（左上/右上/左下/右下）；其可能集合与分区取交集；每局最多 5 次。</li>
@@ -1617,7 +1617,7 @@ export function renderSchrodingerRulesModal(): string {
             <ul class="rules-list">
               <li><b>胜负</b>：只剩 1 名存活者立即获胜；或连续「呐喊」使胜利点数达到所需值（普通玩家 3 点，拥有/选择「眩晕」的玩家 4 点）立即直接获胜；无存活者则平局。</li>
               <li><b>无击杀奖励</b>：击杀玩家只淘汰对方，不学习新技能、不叠加技能次数、不获得额外行动。</li>
-              <li><b>保留的规则</b>：初始血量 1、扣半 0.5、无敌 5 回合、补刀、连续「了」最多 2 次、回马枪、隐秘不可被搜区/查行列指定但不免疫手电。</li>
+              <li><b>保留的规则</b>：初始血量 1、扣半 0.5、无敌 5 回合、补刀、连续「了」最多 2 次（缩到 2×2 后与死斗相同：不能连续两次「了」，上限 1 次）、回马枪、隐秘不可被搜区/查行列指定但不免疫手电。</li>
               <li><b>操作</b>：人类玩家每次行动与报告结算后需点击「确认结束回合」；调试模式下可连续行动并手动结束回合。游戏内棋盘不显示“已公开坐标”标记，也不显示可能位置集合。</li>
             </ul>
           </section>

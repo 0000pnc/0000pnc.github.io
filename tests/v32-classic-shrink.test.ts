@@ -8,6 +8,7 @@ import {
   hasClassicWalkTwoPath,
   isClassicShrinkDue,
   isClassicShrinkRemoved,
+  isClassicTwoByTwoBoard,
   nextClassicShrinkCells,
   nextClassicShrinkLeaderTurnNumber,
   nextClassicShrinkRoundNumber,
@@ -53,6 +54,73 @@ describe('v3.2 经典模式缩圈：规则与引擎', () => {
     expect(log).toContain('缩圈');
     expect(log).toContain('中央 2×2');
     expect(log).toContain('第 9 个自己的回合开始前');
+  });
+
+  it('非 6×6 棋盘（4×4 / 8×8 / 10×10）的缩圈批次同样逐层中心对称缩到中央 2×2', () => {
+    for (const size of [4, 8, 10]) {
+      const state = createGame(
+        {
+          boardSize: size,
+          players: [
+            { name: '甲', skillId: 'flashlight' },
+            { name: '乙', skillId: 'flashlight' },
+          ],
+        },
+        FIXED_RNG,
+      );
+      expect(state.shrinkBatches).toEqual(generateShrinkBatches(size));
+      const removed = new Set(state.shrinkBatches.flat().map(key));
+      expect(removed.size).toBe(size * size - 4);
+      const remaining = allCoords(size)
+        .filter((coord) => !removed.has(key(coord)))
+        .map(key)
+        .sort();
+      const expected = [
+        { row: size / 2, col: size / 2 - 1 },
+        { row: size / 2, col: size / 2 },
+        { row: size / 2 + 1, col: size / 2 - 1 },
+        { row: size / 2 + 1, col: size / 2 },
+      ]
+        .map(key)
+        .sort();
+      expect(remaining).toEqual(expected);
+      // 每批格子数量：4×4 为 4 + 8；8×8 / 10×10 逐层中心对称且最后也保留中央 2×2。
+      if (size === 4) expect(state.shrinkBatches.map((batch) => batch.length)).toEqual([4, 8]);
+      for (const batch of state.shrinkBatches) {
+        for (const coord of batch) {
+          const mirror = { row: size + 1 - coord.row, col: size - 1 - coord.col };
+          expect(batch.some((other) => key(other) === key(mirror))).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('缩到 2×2 后不能连续两次使用「了」：第一次后本回合禁止再用，走 2 步等非「了」行动可重置', () => {
+    const state = started([
+      { skillId: 'flashlight', at: '3c' },
+      { skillId: 'flashlight', at: '4d' },
+    ]);
+    const batches = generateShrinkBatches(6);
+    state.shrinkBatches = batches;
+    state.shrinkBatchesApplied = batches.length;
+    state.removedCells = batches.flat().map((coord) => ({ ...coord }));
+    expect(isClassicTwoByTwoBoard(state)).toBe(true);
+    expect(classicPlayableCells(state).map(key).sort()).toEqual(['3c', '3d', '4c', '4d']);
+    must(state, { type: 'le', to: c('3d') });
+    expect(p(state, 'p1').consecutiveLeCount).toBe(1);
+    // p2 手电筒空过
+    must(state, { type: 'flashlight', lineType: 'row', index: 1 });
+    expect(current(state)).toBe('p1');
+    const secondLe = attempt(state, { type: 'le', to: c('4d') });
+    expect(secondLe.ok).toBe(false);
+    if (!secondLe.ok) expect(secondLe.error).toContain('2×2');
+    // 走 2 步（非「了」，3d → 3c → 4c）清空连续「了」计数
+    must(state, { type: 'walkTwo', to: c('4c') });
+    expect(p(state, 'p1').consecutiveLeCount).toBe(0);
+    must(state, { type: 'flashlight', lineType: 'row', index: 1 });
+    // 重置后可以再次使用「了」
+    must(state, { type: 'le', to: c('4d') });
+    expect(p(state, 'p1').consecutiveLeCount).toBe(1);
   });
 
   it('首位存活玩家第 9 个自己的回合开始前首次缩圈，提前两轮预警', () => {

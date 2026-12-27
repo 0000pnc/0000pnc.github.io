@@ -636,6 +636,15 @@ export function isClassicShrinkDue(state: GameState): boolean {
   return leader.turnsTaken + 1 >= round;
 }
 
+/** 经典模式主棋盘是否已经缩到中央 2×2（所有缩圈批次均已应用、主棋盘阶段）。 */
+export function isClassicTwoByTwoBoard(state: GameState): boolean {
+  return (
+    state.phase === 'normal' &&
+    !state.duel &&
+    state.shrinkBatchesApplied >= state.shrinkBatches.length
+  );
+}
+
 /** 经典模式主棋盘某一格是否已经被缩圈移除（死斗 2×2 棋盘不受影响）。 */
 export function isClassicShrinkRemoved(state: GameState, coord: Coord): boolean {
   if (state.removedCells.length === 0) return false;
@@ -1229,7 +1238,9 @@ function handleLe(
 ): EngineResult {
   if (!isInsideBoard(to, state.boardSize)) return fail('目标格不在棋盘内。');
   if (isClassicShrinkRemoved(state, to)) return fail(SHRINK_REMOVED_MOVE_ERROR);
-  const error = validateLe(actor, to, footStrengthTwo);
+  const error = validateLe(actor, to, footStrengthTwo, state.boardSize, {
+    twoByTwoBoard: isClassicTwoByTwoBoard(state),
+  });
   if (error) return fail(error);
 
   setActivePosition(actor, to);

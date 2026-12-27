@@ -36,7 +36,7 @@ import {
   isValidBoardSize,
   quadrantOf,
 } from '../engine/state';
-import { canUseFootStrengthTwo, getMoveDestinations } from '../engine/moveRules';
+import { canUseFootStrengthTwo, getMoveDestinations, maxConsecutiveLe } from '../engine/moveRules';
 import {
   getBowTargets,
   getCrushTargets,
@@ -51,6 +51,7 @@ import {
   getActiveBoardMarks,
   getClassicShrinkLeader,
   hasClassicWalkTwoPath,
+  isClassicTwoByTwoBoard,
   nextClassicShrinkCells,
   nextClassicShrinkLeaderTurnNumber,
   nextClassicShrinkRoundNumber,
@@ -410,7 +411,7 @@ function renderLogCard(game: GameState, variant: 'turn' | 'result'): string {
 // 设置页
 // ---------------------------------------------------------------------------
 
-function renderHeroVisual(): string {
+function renderHeroVisual(mode: GameMode): string {
   const cells = Array.from({ length: 36 }, (_, index) => {
     const row = Math.floor(index / 6);
     const col = index % 6;
@@ -425,12 +426,27 @@ function renderHeroVisual(): string {
     }
     return `<span class="mv-cell"></span>`;
   }).join('');
+  const modeLabel = mode === 'staff' ? '制杖' : mode === 'schrodinger' ? '薛定谔' : '经典';
 
+  // v3.2：原「雾中藏子」图案美术改为新手教程入口——整块棋盘插画可点击进入当前模式的互动教程。
   return `
-    <div class="hero-visual" aria-hidden="true">
-      <div class="mv-board">${cells}</div>
-      <div class="mv-caption">${icon('lock')} 雾中藏子，其他人的位置对你都是未知格</div>
-    </div>
+    <button
+      type="button"
+      class="hero-visual hero-visual--tutorial"
+      data-action="open-tutorial"
+      data-focus-key="open-tutorial"
+      aria-label="新手教程：点击进入${modeLabel}模式互动教学"
+      title="进入${modeLabel}模式新手教程"
+    >
+      <span class="mv-board" aria-hidden="true">${cells}</span>
+      <span class="mv-caption mv-caption--tutorial">
+        <span class="mv-tutorial-badge">${icon('sparkles')} 新手教程</span>
+        <b class="mv-tutorial-title">点击进入${modeLabel}模式互动教学</b>
+        <span class="mv-tutorial-sub">先看演示，再亲手操作一遍</span>
+        <span class="mv-tutorial-meta">${icon('users')} 含普通操作 · 全部技能 · 死亡结算 · 多人模式</span>
+      </span>
+      <span class="mv-tutorial-arrow" aria-hidden="true">${icon('arrowRight')}</span>
+    </button>
   `;
 }
 
@@ -672,7 +688,7 @@ export function renderSetupView(ui: UiState): string {
                   </div>
                 </div>`
           }
-          ${renderHeroVisual()}
+          ${renderHeroVisual(mode)}
         </section>
 
         <section class="panel setup-card" aria-labelledby="setup-title">
@@ -1106,12 +1122,13 @@ function getPlayerNameSafe(game: GameState, playerId: string | undefined): strin
 // 回合页 — 侧栏
 // ---------------------------------------------------------------------------
 
-function personalNote(actor: PlayerState, inDuel: boolean): string {
+function personalNote(actor: PlayerState, inDuel: boolean, twoByTwo: boolean): string {
+  const leLimit = maxConsecutiveLe(actor, twoByTwo);
   if (inDuel) {
-    if (actor.consecutiveLeCount >= 2) {
-      return '连续「了」已达上限（2 次），本回合只能选择「走 2 步」或普通攻击；死斗中没有被动技能可以绕过限制。';
+    if (actor.consecutiveLeCount >= leLimit) {
+      return '死斗中不能连续两次使用「了」，本回合只能选择「走 2 步」或普通攻击；死斗中没有被动技能可以绕过限制。';
     }
-    return '死斗中只能使用「了」「走 2 步」或普通攻击（不能进行搜区、查行列或呐喊）；所有技能（含被动与触发技能）失效；击杀奖励会先秘密学习技能（叠加到技能库存），再继续行动。';
+    return '死斗中只能使用「了」「走 2 步」或普通攻击（不能进行搜区、查行列或呐喊）；所有技能（含被动与触发技能）失效；击杀奖励会先秘密学习技能（叠加到技能库存），再继续行动；死斗中不能连续两次使用「了」。';
   }
   const notes: string[] = [];
   if (actor.normalAttacksPerformed < SHOUT_NORMAL_ATTACKS_REQUIRED) {
@@ -1122,11 +1139,15 @@ function personalNote(actor: PlayerState, inDuel: boolean): string {
   if (playerHasSkill(actor, 'stun')) {
     notes.push('拥有「眩晕」：需要 4 个胜利点数才能直接获胜。');
   }
-  if (actor.consecutiveLeCount >= 2) {
+  if (actor.consecutiveLeCount >= leLimit) {
     notes.push(
-      playerHasSkill(actor, 'footStrength')
-        ? '连续「了」已达上限（2 次），本回合必须选择其他行动，足力健也无法触发。'
-        : '连续「了」已达上限（2 次），本回合必须选择其他行动。',
+      leLimit === 1
+        ? playerHasSkill(actor, 'footStrength')
+          ? '已缩到 2×2：不能连续两次使用「了」，本回合必须选择其他行动，足力健也无法触发。'
+          : '已缩到 2×2：不能连续两次使用「了」，本回合必须选择其他行动。'
+        : playerHasSkill(actor, 'footStrength')
+          ? '连续「了」已达上限（2 次），本回合必须选择其他行动，足力健也无法触发。'
+          : '连续「了」已达上限（2 次），本回合必须选择其他行动。',
     );
   } else if (playerHasSkill(actor, 'footStrength')) {
     notes.push(
@@ -1134,6 +1155,9 @@ function personalNote(actor: PlayerState, inDuel: boolean): string {
         ? '上一回合已触发足力健走 2 格；本回合不能再触发走 2 格。'
         : '本回合使用「了」时可以选择走 2 格（可拐弯，不能回到出发格）。',
     );
+  }
+  if (twoByTwo && actor.consecutiveLeCount === 0) {
+    notes.push('棋盘已缩到 2×2：不能连续两次使用「了」。');
   }
   if (playerHasSkill(actor, 'finisher')) notes.push('普通攻击未命中时可触发「补刀」（只算一次普通攻击）。');
   if (playerHasSkill(actor, 'stealth')) notes.push('「隐秘」：不会被搜区/查行列指定为目标。');
@@ -1144,15 +1168,15 @@ function personalNote(actor: PlayerState, inDuel: boolean): string {
   return notes.join(' ');
 }
 
-function skillBannerStatus(player: PlayerState, skillId: SkillId, inDuel: boolean): string {
+function skillBannerStatus(player: PlayerState, skillId: SkillId, inDuel: boolean, twoByTwo: boolean): string {
   if (inDuel) return '死斗中不可用';
   const skill = SKILLS[skillId];
   const uses = getPlayerSkillUses(player, skillId);
   if (skill.kind === 'active' || skill.kind === 'trigger') return formatSkillUses(uses ?? null);
   if (skillId === 'footStrength') {
-    if (player.consecutiveLeCount >= 2) return '连续「了」已满';
+    if (player.consecutiveLeCount >= maxConsecutiveLe(player, twoByTwo)) return '连续「了」已满';
     if (player.footStrengthUsedLastTurn) return '本回合不可触发';
-    return canUseFootStrengthTwo(player) ? '本回合可触发' : '常驻生效';
+    return canUseFootStrengthTwo(player, twoByTwo) ? '本回合可触发' : '常驻生效';
   }
   return '常驻生效';
 }
@@ -1167,8 +1191,10 @@ function renderSideColumn(
   const position = pos ? formatCoord(pos) : '—';
   const invincibleActive = actor.invincibleTurns > 0;
   const victoryTarget = requiredVictoryPointsFor(actor);
-  const lePips = [0, 1]
-    .map((index) => `<i class="${index < actor.consecutiveLeCount ? 'is-on' : ''}"></i>`)
+  const twoByTwo = isClassicTwoByTwoBoard(game);
+  const leLimit = maxConsecutiveLe(actor, twoByTwo);
+  const lePips = Array.from({ length: leLimit })
+    .map((_, index) => `<i class="${index < actor.consecutiveLeCount ? 'is-on' : ''}"></i>`)
     .join('');
 
   const orderPlayers = inDuel ? getDuelOrderedPlayers(game) : getTurnOrderedPlayers(game);
@@ -1208,7 +1234,7 @@ function renderSideColumn(
   const skillBanners = actor.skills
     .map((entry) => {
       const skill = SKILLS[entry.skillId];
-      const status = skillBannerStatus(actor, entry.skillId, inDuel);
+      const status = skillBannerStatus(actor, entry.skillId, inDuel, twoByTwo);
       return `
         <div class="skill-banner${inDuel ? ' skill-banner--locked' : ''}" data-skill="${entry.skillId}">
           <span class="skill-glyph">${icon(SKILL_ICONS[entry.skillId])}</span>
@@ -1251,7 +1277,7 @@ function renderSideColumn(
           </div>
           <div class="stat-cell">
             <dt>连续「了」</dt>
-            <dd><span class="pip-row" aria-hidden="true">${lePips}</span><span>${actor.consecutiveLeCount} / 2</span></dd>
+            <dd><span class="pip-row" aria-hidden="true">${lePips}</span><span>${actor.consecutiveLeCount} / ${leLimit}</span></dd>
           </div>
           <div class="stat-cell">
             <dt>无敌状态</dt>
@@ -1272,7 +1298,7 @@ function renderSideColumn(
           </div>
         </dl>
 
-        <p class="my-note">${icon('info')} <span>${escapeHtml(personalNote(actor, inDuel))}</span></p>
+        <p class="my-note">${icon('info')} <span>${escapeHtml(personalNote(actor, inDuel, twoByTwo))}</span></p>
       </section>
 
       <section class="panel players-card" aria-labelledby="players-title">
@@ -1352,7 +1378,9 @@ function buildTurnVisual(game: GameState, actor: PlayerState, ui: UiState): Turn
     case 'le': {
       const leOrigin = activePosition(actor);
       const twoStep = selection.footStrengthTwo && !inDuel;
-      const destinations = getMoveDestinations(actor, twoStep ? 'leFootStrength' : 'le').filter(
+      const destinations = getMoveDestinations(actor, twoStep ? 'leFootStrength' : 'le', {
+        twoByTwoBoard: isClassicTwoByTwoBoard(game),
+      }).filter(
         (coord) => (!twoStep || !leOrigin ? true : hasClassicWalkTwoPath(game, leOrigin, coord)),
       );
       add(destinations, 'move', selectedKey);
@@ -1497,14 +1525,23 @@ function normalOpDescription(
   op: (typeof NORMAL_OPS)[number]['op'],
   actor: PlayerState,
   inDuel: boolean,
+  twoByTwo: boolean,
 ): string {
   switch (op) {
-    case 'le':
-      if (actor.consecutiveLeCount >= 2) return '已连续 2 个回合，本回合禁用';
-      if (inDuel) return '上下左右走 1 格 · 不公开位置 · 死斗中被动失效';
+    case 'le': {
+      const leLimit = maxConsecutiveLe(actor, twoByTwo);
+      if (actor.consecutiveLeCount >= leLimit) {
+        if (inDuel) return '死斗中不能连续两次使用，本回合禁用';
+        return leLimit === 1
+          ? '已缩到 2×2，不能连续两次使用，本回合禁用'
+          : '已连续 2 个回合，本回合禁用';
+      }
+      if (inDuel) return '上下左右走 1 格 · 不公开位置 · 死斗中被动失效 · 不能连续两次';
+      if (twoByTwo) return '上下左右走 1 格 · 不公开位置 · 2×2 中不能连续两次使用';
       return playerHasSkill(actor, 'footStrength')
         ? '走 1 格，或触发足力健走 2 格（不可回原地）'
         : '上下左右走 1 格 · 不公开位置';
+    }
     case 'walkTwo':
       return '恰好 2 步，可拐弯 · 不可回到出发格 · 公开出发位置';
     case 'shout': {
@@ -1530,14 +1567,15 @@ function isSelectionType(selection: UiState['selection'], type: string): boolean
   return selection?.type === type;
 }
 
-function renderNormalOpButtons(actor: PlayerState, ui: UiState, inDuel: boolean): string {
+function renderNormalOpButtons(actor: PlayerState, ui: UiState, inDuel: boolean, twoByTwo: boolean): string {
   // 规则更新：死斗中不能进行搜区（普通操作 3）、查行列（普通操作 5）与呐喊（普通操作 6），面板只列出可用的 1 / 2 / 4。
+  const leLimit = maxConsecutiveLe(actor, twoByTwo);
   return NORMAL_OPS.filter(
     ({ op }) => !inDuel || (op !== 'searchArea' && op !== 'inspectLine' && op !== 'shout'),
   )
     .map(({ op, index, name, glyph }) => {
       const disabled =
-        (op === 'le' && actor.consecutiveLeCount >= 2) ||
+        (op === 'le' && actor.consecutiveLeCount >= leLimit) ||
         (op === 'searchArea' && actor.searchUsesLeft <= 0) ||
         (op === 'shout' && actor.normalAttacksPerformed < SHOUT_NORMAL_ATTACKS_REQUIRED);
       const selected = isSelectionType(ui.selection, op);
@@ -1554,7 +1592,7 @@ function renderNormalOpButtons(actor: PlayerState, ui: UiState, inDuel: boolean)
         <span class="op-icon">${icon(glyph)}</span>
         <span class="op-text">
           <span class="op-name">${name}</span>
-          <span class="op-desc">${escapeHtml(normalOpDescription(op, actor, inDuel))}</span>
+          <span class="op-desc">${escapeHtml(normalOpDescription(op, actor, inDuel, twoByTwo))}</span>
         </span>
         <span class="op-index" aria-hidden="true">${index}</span>
       </button>
@@ -1572,14 +1610,15 @@ function renderLockedSkillCard(): string {
           <b>技能已封锁</b>
           <span class="passive-status">死斗规则</span>
         </div>
-        <p>死斗中所有技能不可用（包括被动与触发技能），也不能进行搜区、查行列或呐喊；只能使用「了」「走 2 步」或普通攻击。已生效的无敌仍可挡伤害。</p>
+        <p>死斗中所有技能不可用（包括被动与触发技能），也不能进行搜区、查行列或呐喊；只能使用「了」「走 2 步」或普通攻击，且不能连续两次使用「了」。已生效的无敌仍可挡伤害。</p>
       </div>
     </div>
   `;
 }
 
-function renderSkillArea(actor: PlayerState, ui: UiState, inDuel: boolean): string {
+function renderSkillArea(actor: PlayerState, ui: UiState, inDuel: boolean, twoByTwo: boolean): string {
   if (inDuel) return renderLockedSkillCard();
+  const leLimit = maxConsecutiveLe(actor, twoByTwo);
 
   return actor.skills
     .map((entry) => {
@@ -1617,15 +1656,15 @@ function renderSkillArea(actor: PlayerState, ui: UiState, inDuel: boolean): stri
       let status = '常驻生效';
       let desc = skill.description;
       if (skillId === 'footStrength') {
-        const twoAvailable = canUseFootStrengthTwo(actor);
-        if (actor.consecutiveLeCount >= 2) {
+        const twoAvailable = canUseFootStrengthTwo(actor, twoByTwo);
+        if (actor.consecutiveLeCount >= leLimit) {
           status = '连续「了」已满';
         } else if (actor.footStrengthUsedLastTurn) {
           status = '本回合不可触发';
         } else {
           status = twoAvailable ? '本回合可触发' : '常驻生效';
         }
-        desc = '「了」可走 1 格或 2 格（2 格不能回到出发格）；不能连续两个自己的回合走 2 格；死斗中无效。';
+        desc = `「了」可走 1 格或 2 格（2 格不能回到出发格）；不能连续两个自己的回合走 2 格；死斗中无效；缩到 2×2 后不能连续两次使用「了」。`;
       } else if (skillId === 'finisher') {
         status = formatSkillUses(uses);
         desc = '普通攻击未命中时，可追加一次普通攻击；不可连锁、不占额外回合；补刀不额外计入呐喊所需的普通攻击次数；死斗中无效。';
@@ -1758,6 +1797,7 @@ function renderSelectionDetail(
   let confirmEnabled = false;
 
   const boardKey = targetKey(ui.boardTarget);
+  const twoByTwoBoard = isClassicTwoByTwoBoard(game);
 
   switch (selection.type) {
     case 'le': {
@@ -1766,10 +1806,12 @@ function renderSelectionDetail(
       desc = selection.footStrengthTwo
         ? '触发「足力健」：本次「了」走 2 格，可拐弯，但终点不能回到出发格；不公开位置，仍计入连续「了」。'
         : actor.inDuel
-          ? '在 2×2 死斗地图中沿上下左右走 1 格；不公开位置。死斗中被动技能失效。'
-          : '沿上下左右走 1 格；不公开位置。';
+          ? '在 2×2 死斗地图中沿上下左右走 1 格；不公开位置。死斗中被动技能失效，且不能连续两次使用「了」。'
+          : twoByTwoBoard
+            ? '棋盘已缩到 2×2：沿上下左右走 1 格，不公开位置；不能连续两次使用「了」。'
+            : '沿上下左右走 1 格；不公开位置。';
       if (playerHasSkill(actor, 'footStrength') && !actor.inDuel) {
-        const twoAvailable = canUseFootStrengthTwo(actor);
+        const twoAvailable = canUseFootStrengthTwo(actor, twoByTwoBoard);
         const note = actor.footStrengthUsedLastTurn
           ? '上一回合已触发走 2 格；本回合不能再走 2 格。'
           : '每连续两个自己的回合最多触发一次走 2 格。';
@@ -2305,6 +2347,7 @@ function renderActionColumn(
     `;
   }
 
+  const twoByTwo = isClassicTwoByTwoBoard(game);
   const kicker = inDuel ? '技能禁用' : '二选一';
   const heading = inDuel ? '选择普通操作' : '选择本回合行动';
   const eyebrow = inDuel ? '死斗行动面板' : '行动面板';
@@ -2333,7 +2376,7 @@ function renderActionColumn(
 
         <div class="op-section">
           <div class="section-label"><span>普通操作</span><small>每回合选一项</small></div>
-          <div class="op-list">${renderNormalOpButtons(actor, ui, inDuel)}</div>
+          <div class="op-list">${renderNormalOpButtons(actor, ui, inDuel, twoByTwo)}</div>
         </div>
 
         <div class="op-section">
@@ -2341,7 +2384,7 @@ function renderActionColumn(
             <span>技能${inDuel ? '（已封锁）' : ''}</span>
             <small>${skillHint}</small>
           </div>
-          ${renderSkillArea(actor, ui, inDuel)}
+          ${renderSkillArea(actor, ui, inDuel, twoByTwo)}
         </div>
 
         <div class="action-placeholder">
@@ -2784,7 +2827,7 @@ function renderRefereeLogs(game: GameState): string {
 // ---------------------------------------------------------------------------
 
 const RULES_OPS: Array<{ index: string; name: string; text: string }> = [
-  { index: '1', name: '了', text: '上下左右走 1 格，不公开位置；最多连续使用 2 个自己的回合。' },
+  { index: '1', name: '了', text: '上下左右走 1 格，不公开位置；通常最多连续使用 2 个自己的回合；缩到 2×2 后与死斗相同，不能连续两次使用（最多 1 次）。' },
   { index: '2', name: '走 2 步', text: '恰好 2 步、可拐弯，但终点不能回到出发格（足力健的「了」走 2 格同样不能回原地）；公开出发位置，不公开落点。' },
   { index: '3', name: '搜区', text: '让一名其他存活玩家公开所在 3×3 分区；每位玩家一局最多进行 5 次搜区；隐秘玩家不可指定，死斗中不可用。' },
   { index: '4', name: '普通攻击', text: '攻击自己所在格或上下左右相邻格；公开目标与结果，攻击自己所在空格会自杀。' },
@@ -2989,7 +3032,7 @@ export function renderRulesModal(skillId?: SkillId | null, mode: GameMode = 'cla
               <h3>${icon('sparkles')} 雾中诀窍</h3>
             </div>
             <ul class="rules-list">
-              <li>连续「了」最多 2 次，之后必须换用其他行动；每位玩家一局最多进行 5 次搜区，用完后仍可用查行列。</li>
+              <li>连续「了」通常最多 2 次；缩到 2×2 后与死斗相同，不能连续两次使用「了」（最多 1 次）。每位玩家一局最多进行 5 次搜区，用完后仍可用查行列。</li>
               <li>「走 2 步」只公开出发位置、不能回到出发格，落点仍然保密；「查行列」问行会公开自己的列，问列会公开自己的行。</li>
               <li>攻击自己所在空格会自杀——脚下没把握时别乱出手。</li>
               <li>击杀对手不只是淘汰一人：还能秘密新增一个技能或叠加已有技能次数，并立刻再动一次；用一次性技能击杀后不会变成白板。</li>

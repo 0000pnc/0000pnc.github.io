@@ -519,6 +519,14 @@ export function playableCells(state: SchrodingerState): Coord[] {
   return allCoords(state.boardSize).filter((coord) => !removed.has(coordKey(coord)));
 }
 
+/**
+ * 薛定谔模式连续「了」上限：缩到 2×2（仅剩中央 2×2）后不能连续两次使用「了」，上限为 1；
+ * 其余阶段仍为最多连续 2 次。与经典模式缩到 2×2 后的规则保持一致。
+ */
+export function schrodingerLeLimit(state: SchrodingerState): number {
+  return playableCells(state).length <= 4 ? 1 : 2;
+}
+
 /** 第 batchIndex 批缩圈完成后的安全区（已移除 0..batchIndex 批）。 */
 function safeCellsForBatch(state: SchrodingerState, batchIndex: number): Coord[] {
   const removed = new Set<string>();
@@ -961,8 +969,13 @@ export function canStartSchrodingerAction(
     if (!actorHasUsableSkill(actor, skillId)) return `你没有可用的「${SKILLS[skillId].name}」。`;
     if (skillId === 'stun' && state.players.length !== 2) return '「眩晕」仅在双人模式可用。';
   }
-  if (actionType === 'le' && actor.consecutiveLeCount >= 2) {
-    return '连续「了」已达 2 次，请选择其他行动。';
+  if (actionType === 'le') {
+    const leLimit = schrodingerLeLimit(state);
+    if (actor.consecutiveLeCount >= leLimit) {
+      return leLimit === 1
+        ? '缩到 2×2 后不能连续两次使用「了」，请选择其他行动。'
+        : '连续「了」已达 2 次，请选择其他行动。';
+    }
   }
   if (actionType === 'searchArea' && actor.searchUsesLeft <= 0) {
     return '本局搜区次数已用完。';

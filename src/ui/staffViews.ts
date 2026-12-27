@@ -39,7 +39,7 @@ import { buildStaffReplayBattleFx } from './modeFx';
 import { renderStaffFxLayer } from './staffFx';
 import { renderReplayDetailModal, replayPlayerTypeLabel } from './replayDetail';
 import { icon, SKILL_ICONS, type IconName } from './icons';
-import { colorVars, tokenMarkup } from './theme';
+import { colorVars, stackGridStyle, tokenMarkup } from './theme';
 import type { UiState } from './types';
 
 // ---------------------------------------------------------------------------
@@ -172,7 +172,8 @@ function renderStaffBoard(
           return `<i class="staff-pip" style="${colorVars(owner?.seat ?? 0)}" title="${escapeHtml(owner?.name ?? ownerId)} 的杖"></i>`;
         })
         .join('');
-      const tokens = (tokensByKey.get(key) ?? [])
+      const occupantTokens = tokensByKey.get(key) ?? [];
+      const tokens = occupantTokens
         .map(({ player, fallen }) =>
           tokenMarkup(player.name, player.seat, {
             size: 'sm',
@@ -181,6 +182,10 @@ function renderStaffBoard(
           }),
         )
         .join('');
+      // 同格多名玩家时按人数缩小棋子，避免把棋子挤出格子（同时给下方杖/高度文字留出空间）。
+      const tokenCount = occupantTokens.length;
+      const staffTokenMax = tokenCount <= 1 ? 26 : tokenCount === 2 ? 21 : tokenCount === 3 ? 17 : 14;
+      const staffFontMax = Math.max(7, Math.round(staffTokenMax * 0.46));
       const deathNames = deaths.get(key) ?? [];
       const target = options.targets?.get(key);
       const hasAttack = attacks.has(key);
@@ -198,7 +203,14 @@ function renderStaffBoard(
       const content = `
         <span class="staff-cell-coord">${key}</span>
         ${hasAttack && !hasCurse ? '<span class="staff-cell-attack" title="被攻击的格子">×</span>' : ''}
-        ${tokens ? `<span class="staff-cell-tokens">${tokens}</span>` : ''}
+        ${
+          tokens
+            ? `<span class="staff-cell-tokens" style="${stackGridStyle(tokenCount, {
+                maxTokenPx: staffTokenMax,
+                maxFontPx: staffFontMax,
+              })}">${tokens}</span>`
+            : ''
+        }
         <span class="staff-stack${height === 0 ? ' is-empty' : ''}">
           ${pips ? `<span class="staff-pips" aria-label="该格杖的归属（自上而下，共 ${height} 根）">${pips}</span>` : ''}
           <span class="staff-height">${height > 0 ? `高度 ${height}` : '空地'}</span>

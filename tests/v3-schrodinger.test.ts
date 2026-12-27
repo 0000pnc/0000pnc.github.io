@@ -15,6 +15,7 @@ import {
   nextShrinkLeaderTurnNumber,
   playableCells,
   safeCellCount,
+  schrodingerLeLimit,
   shouldWarnShrink,
   startSchrodingerAction,
   startShrinkPending,
@@ -1786,4 +1787,67 @@ describe('v3.2 薛定谔模式：缩圈淘汰当前行动者后回合顺延（�
     // 超过阈值后 AI 主动推进：出现普通攻击与呐喊，并由呐喊/淘汰正常分出胜负。
     expect(state.replay.some((step) => step.label.includes('呐喊'))).toBe(true);
   }, 30000);
+});
+
+
+describe('v3.2 薛定谔模式 2×2 连续「了」规则', () => {
+  it('缩到中央 2×2 后连续「了」上限为 1；未缩完仍为 2；AI 不会在受限时选择「了」', () => {
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: '甲', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'ai' },
+          { name: '乙', skillIds: ['bow', 'curse', 'spikes'], controller: 'ai' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    const p1 = state.players[0];
+    expect(schrodingerLeLimit(state)).toBe(2);
+    p1.consecutiveLeCount = 1;
+    expect(canStartSchrodingerAction(state, 'le')).toBeNull();
+    p1.consecutiveLeCount = 2;
+    expect(canStartSchrodingerAction(state, 'le')).toContain('连续「了」已达 2 次');
+
+    const center = new Set(['3c', '3d', '4c', '4d']);
+    state.removedCells = allCoords(6)
+      .filter((coord) => !center.has(coordKey(coord)))
+      .map((coord) => ({ ...coord }));
+    state.shrinkBatchesApplied = state.shrinkBatches.length;
+    expect(schrodingerLeLimit(state)).toBe(1);
+    expect(playableCells(state)).toHaveLength(4);
+
+    p1.consecutiveLeCount = 1;
+    p1.possible = [c('3c'), c('4d')];
+    expect(canStartSchrodingerAction(state, 'le')).toContain('2×2');
+    for (const r of [0.05, 0.5, 0.95]) {
+      const probe = structuredClone(state);
+      const action = chooseSchrodingerActionType(probe, () => r);
+      expect(action).not.toBeNull();
+      expect(action).not.toBe('le');
+    }
+
+    // 未使用「了」时仍可「了」一次；使用后连续「了」计数变为 1，本回合立即禁止再次「了」
+    p1.consecutiveLeCount = 0;
+    expect(startSchrodingerAction(state, 'le').ok).toBe(true);
+    while (state.pending) {
+      const prompt = getSchrodingerPrompt(state)!;
+      answer(state, chooseSchrodingerPromptAnswer(state, prompt, FIXED_RNG));
+    }
+    expect(p1.consecutiveLeCount).toBe(1);
+    if (state.pendingTurnEnd) expect(confirmSchrodingerTurn(state).ok).toBe(true);
+    // 轮到乙：乙「了」一次 → 回到甲，此时甲连续「了」计数仍为 1，不能连续第二次「了」
+    expect(getSchrodingerCurrentPlayer(state).id).toBe('p2');
+    const p2 = state.players[1];
+    p2.consecutiveLeCount = 0;
+    expect(startSchrodingerAction(state, 'le').ok).toBe(true);
+    while (state.pending) {
+      const prompt = getSchrodingerPrompt(state)!;
+      answer(state, chooseSchrodingerPromptAnswer(state, prompt, FIXED_RNG));
+    }
+    if (state.pendingTurnEnd) expect(confirmSchrodingerTurn(state).ok).toBe(true);
+    expect(getSchrodingerCurrentPlayer(state).id).toBe('p1');
+    expect(p1.consecutiveLeCount).toBe(1);
+    expect(canStartSchrodingerAction(state, 'le')).toContain('2×2');
+  });
 });

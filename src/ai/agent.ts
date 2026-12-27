@@ -706,14 +706,21 @@ function addCandidate(
   if (Number.isFinite(score)) candidates.push({ action, score });
 }
 
+/** 连续「了」上限：死斗 2×2 与缩到中央 2×2 后的主棋盘为 1（不能连续两次「了」），其余为 2。 */
+function maxConsecutiveLeForObs(obs: Observation): number {
+  if (obs.phase === 'duel') return 1;
+  if (obs.phase === 'main' && obs.shrink.batchesLeft <= 0) return 1;
+  return 2;
+}
+
 function candidatesForLe(obs: Observation, opponents: PublicPlayerView[]): ScoredAction[] {
   const pos = obs.self.activePosition;
   if (!pos) return [];
   const candidates: ScoredAction[] = [];
   const self = obs.self;
 
-  // 连续「了」达到 2 次后不能再用「了」（所有模式都禁用）。
-  if (self.consecutiveLeCount >= 2) return candidates;
+  // 连续「了」达到上限后不能再用「了」：普通棋盘最多连续 2 次；缩到 2×2 后与死斗中最多连续 1 次。
+  if (self.consecutiveLeCount >= maxConsecutiveLeForObs(obs)) return candidates;
 
   for (const destination of orthNeighbors(pos, obs.boardSize)) {
     if (isRemovedCell(obs, destination)) continue; // 已缩掉的格子不可进入
@@ -778,7 +785,7 @@ function candidatesForSprint(
   if (!pos) return [];
 
   const candidates: ScoredAction[] = [];
-  const base = self.consecutiveLeCount >= 2 ? 0.7 : 0.42;
+  const base = self.consecutiveLeCount >= maxConsecutiveLeForObs(obs) ? 0.7 : 0.42;
   for (const destination of allCells(obs.boardSize)) {
     if (manhattan(pos, destination) > 6) continue;
     if (isRemovedCell(obs, destination)) continue; // 已缩掉的格子不可进入
@@ -806,13 +813,15 @@ function candidatesForNormalAttack(
   for (const target of targets) {
     if (isRemovedCell(obs, target)) continue; // 已缩掉的格子不可能有玩家
     const isOwnCell = sameCoord(target, pos);
+    // 期望击杀数（允许多名对手同格时叠加）用于价值评分；是否存在至少一名对手用独立事件概率。
     const presence = expectedOpponentsIn(obs, [target], hittable);
+    const anyPresence = probabilityAnyOpponentIn(obs, [target], hittable);
     const exact = exactOpponentsIn(obs, [target], hittable);
 
     if (isOwnCell) {
       // 攻击自己所在格：格内有其他玩家时击杀对方且自己存活；无其他玩家时自杀（无敌可挡）。
       // 只有在有较确定把握时才这么做（若格内只可能有处于无敌的对手，不视为有效目标）。
-      if (presence >= 0.45 || exact > 0) {
+      if (anyPresence >= 0.45 || exact > 0) {
         const score = 6.2 + presence * 4 + exact * 3;
         addCandidate(candidates, { type: 'normalAttack', target }, score);
       }
@@ -954,11 +963,12 @@ function candidatesForSkills(
       if (isRemovedCell(obs, target)) continue;
       const isOwnCell = sameCoord(target, pos);
       const presence = expectedOpponentsIn(obs, [target], hittable);
+      const anyPresence = probabilityAnyOpponentIn(obs, [target], hittable);
       const exact = exactOpponentsIn(obs, [target], hittable);
       if (exact > 0) {
         addCandidate(candidates, { type: 'bow', target }, 5.0 + 7 * presence + exact * 3);
       } else if (presence >= 0.3) {
-        if (isOwnCell && presence < 0.6) continue; // 自己格无把握时不赌自伤
+        if (isOwnCell && anyPresence < 0.6) continue; // 自己格无把握时不赌自伤（按独立事件概率）
         addCandidate(candidates, { type: 'bow', target }, 4.2 + 6 * presence - (isOwnCell ? 1.2 : 0));
       }
     }
@@ -1045,8 +1055,8 @@ function candidatesForSkills(
       }
       if (value <= 0.05) continue;
       if (isOwnCell && exactHere === 0 && probabilityInCells(obs, obs.selfId, [target]) > 0) {
-        // 诅咒自己格且无其他玩家时自己扣 0.5；只有在有较大把握格内有敌人时才冒险/出手。
-        const enemyPresence = expectedOpponentsIn(obs, [target], hittable);
+        // 诅咒自己格且无其他玩家时自己扣 0.5；按「至少有一名对手同格」的独立事件概率判断把握。
+        const enemyPresence = probabilityAnyOpponentIn(obs, [target], opponents);
         if (enemyPresence < 0.5) continue;
       }
       addCandidate(
@@ -1225,9 +1235,9 @@ function cellAttackEffects(
   const perOpponent = opponents.map((opponent, index) =>
     isInvincibleOpponent(opponent) ? 0 : rawPresence[index],
   );
-  const selfDeathProb = sameCoord(target, pos)
-    ? clamp01(1 - rawPresence.reduce((sum, p) => sum + p, 0))
-    : 0;
+  // 格内没有任何其他存活玩家（含无敌玩家也算占格阻挡自伤）才会伤到自己：∏(1 − p_i)。
+  const noneAtTarget = rawPresence.reduce((miss, p) => miss * (1 - clamp01(p)), 1);
+  const selfDeathProb = sameCoord(target, pos) ? clamp01(noneAtTarget) : 0;
   return {
     killed: perOpponent,
     damaged: opponents.map(() => 0),
@@ -1269,12 +1279,12 @@ function curseEffects(
   let selfDeathProb = 0;
   let selfDamageProb = 0;
   if (sameCoord(target, pos)) {
-    const othersAt = clamp01(perOpponent.reduce((sum, p) => sum + p, 0));
+    const hadOther = probabilityAnyOpponentIn(obs, [target], opponents);
     if (obs.self.hp <= 0.5) {
       // 半血时诅咒自己格且格内没有其他玩家会直接致死。
-      selfDeathProb = 1 - othersAt;
+      selfDeathProb = 1 - hadOther;
     } else {
-      selfDamageProb = 1 - othersAt; // 自己格没有其他玩家时，施术者自己扣 0.5
+      selfDamageProb = 1 - hadOther; // 自己格没有其他玩家时，施术者自己扣 0.5
     }
   }
   return {
@@ -1365,20 +1375,10 @@ function actionSurvivalPenalty(
       action.type === 'bow' ||
       (action.type === 'curse' && ctx.obs.self.hp <= 0.5);
     if (isSelfKillAttack) {
-      const othersAt = clamp01(
-        ctx.opponents.reduce((sum, _opponent, index) => sum + clamp01(killed[index] ?? 0), 0),
-      );
-      if (action.type === 'curse') {
-        const presence = clamp01(
-          ctx.opponents.reduce(
-            (sum, opponent) => sum + probabilityAt(ctx.obs, opponent.id, target),
-            0,
-          ),
-        );
-        selfDeathRisk = 1 - presence;
-      } else {
-        selfDeathRisk = 1 - othersAt;
-      }
+      // 格内有任意其他存活玩家（即使无敌，引擎判定也阻止自伤）即可避免自伤；
+      // 必须用「至少一人在格内」的独立事件概率 1 − ∏(1 − p_i)，不能把多名对手的概率之和当成存在概率。
+      const hadOther = probabilityAnyOpponentIn(ctx.obs, [target], ctx.opponents);
+      selfDeathRisk = 1 - hadOther;
     }
   }
   // 残血时发动「领域」且 3×3 内没有其他玩家会直接扣 0.5 致死。
@@ -2264,7 +2264,7 @@ function simpleSearchAdjustment(ctx: HardContext, action: GameAction): number {
       action.type === 'bow') &&
     sameCoord(action.target, ctx.pos)
   ) {
-    const hitProb = clamp01(killed.reduce((sum, prob) => sum + prob, 0));
+    const hitProb = probabilityAnyOpponentIn(obs, [ctx.pos], opponents);
     selfDeathRisk = 1 - hitProb;
   }
   const exposure = exposureAfterAction(obs, action, ourPos);
@@ -2503,6 +2503,8 @@ type LookActor = {
 type LookWorld = {
   size: number;
   duel: boolean;
+  /** 本世界连续「了」上限（死斗 / 主棋盘缩到 2×2 后为 1，其余为 2）。 */
+  leLimit: number;
   turn: number;
   order: string[];
   idx: number;
@@ -2650,6 +2652,7 @@ function buildLookWorlds(
     worlds.push({
       size: obs.boardSize,
       duel: ctx.inDuel,
+      leLimit: maxConsecutiveLeForObs(obs),
       turn: obs.turnNumber,
       order,
       idx,
@@ -2959,7 +2962,7 @@ function lookSelfActions(world: LookWorld): GameAction[] {
     for (const enemy of enemies) best = Math.min(best, manhattan(cell, enemy.pos));
     return best;
   };
-  if (self.le < 2) {
+  if (self.le < (world.leLimit ?? (world.duel ? 1 : 2))) {
     for (const to of orthNeighbors(pos, size).sort((a, b) => nearest(a) - nearest(b)).slice(0, 2)) {
       push({ type: 'le', to });
     }
@@ -3594,7 +3597,7 @@ function hardMainCandidates(
   }
 
   // 了 / 足力健（已缩掉的格子不可进入；走 2 格还需存在不经过已缩掉格子的路径）
-  if (self.consecutiveLeCount < 2) {
+  if (self.consecutiveLeCount < maxConsecutiveLeForObs(obs)) {
     for (const destination of orthNeighbors(pos, size)) {
       if (isRemovedCell(obs, destination)) continue;
       candidates.push({ action: { type: 'le', to: destination } });
@@ -3872,7 +3875,7 @@ function chooseHardDuelAction(obs: Observation, rng: Rng): GameAction {
       candidates.push({ type: 'normalAttack', target });
     }
   }
-  if (self.consecutiveLeCount < 2) {
+  if (self.consecutiveLeCount < maxConsecutiveLeForObs(obs)) {
     for (const destination of orthNeighbors(pos, size)) {
       if (isRemovedCell(obs, destination)) continue;
       candidates.push({ type: 'le', to: destination });
@@ -4193,7 +4196,7 @@ export function emergencyActions(obs: Observation): GameAction[] {
   if (obs.phase === 'duel') {
     const pos = obs.self.activePosition;
     if (pos) {
-      if (obs.self.consecutiveLeCount < 2) {
+      if (obs.self.consecutiveLeCount < maxConsecutiveLeForObs(obs)) {
         for (const destination of orthNeighbors(pos, DUEL_SIZE)) {
           fallback.push({ type: 'le', to: destination });
         }
@@ -4214,7 +4217,7 @@ export function emergencyActions(obs: Observation): GameAction[] {
   const size = obs.boardSize;
   if (pos) {
     // 紧急回退同样避开已被缩掉的格子（落点与两步路径）。
-    if (obs.self.consecutiveLeCount < 2) {
+    if (obs.self.consecutiveLeCount < maxConsecutiveLeForObs(obs)) {
       for (const destination of orthNeighbors(pos, size)) {
         if (isRemovedCell(obs, destination)) continue;
         fallback.push({ type: 'le', to: destination });
@@ -4249,4 +4252,6 @@ export const _classicAiInternals = {
   skillScarcityPenalty,
   exposureAfterAction,
   nextTurnDeathPenalty,
+  probabilityAnyOpponentIn,
+  maxConsecutiveLeForObs,
 };

@@ -40,6 +40,25 @@ export function initialOf(name: string): string {
 
 export type TokenSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl';
 
+/**
+ * 同格堆叠棋子/标记的布局变量：按数量选择尽量接近正方形的 cols × rows 网格，
+ * 让每个棋子在同一格内按可用空间自动缩小，避免第 3 枚起被挤出格或裁掉。
+ * 返回可直接放进 style 属性的 CSS 变量串。
+ */
+export function stackGridStyle(
+  count: number,
+  options: { maxTokenPx?: number; maxFontPx?: number } = {},
+): string {
+  const n = Math.max(1, Math.floor(count));
+  const cols = Math.ceil(Math.sqrt(n));
+  const rows = Math.ceil(n / cols);
+  const fontFactor = Math.round((42 / cols) * 10) / 10;
+  const parts = [`--stack-cols:${cols}`, `--stack-rows:${rows}`, `--stack-font-factor:${fontFactor}`];
+  if (options.maxTokenPx !== undefined) parts.push(`--stack-token-max:${options.maxTokenPx}px`);
+  if (options.maxFontPx !== undefined) parts.push(`--stack-font-max:${options.maxFontPx}px`);
+  return parts.join(';');
+}
+
 export function tokenMarkup(
   name: string,
   seatIndex: number,

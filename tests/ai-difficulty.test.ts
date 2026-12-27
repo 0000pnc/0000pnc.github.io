@@ -16,6 +16,7 @@ import {
   validateGameConfig,
 } from '../src/engine/turnEngine';
 import { getWalkTwoDestinations } from '../src/engine/moveRules';
+import { generateShrinkBatches } from '../src/engine/shrink';
 import { buildObservation } from '../src/ai/observation';
 import {
   _classicAiInternals,
@@ -656,6 +657,54 @@ describe('v3.2 自对弈训练修订：暴露评估、技能时机与残血领�
       for (let seed = 1; seed <= 10; seed += 1) {
         const action = chooseAction(structuredClone(obs), mulberry32(seed * 11 + 3), difficulty);
         expect(action.type).not.toBe('domain');
+      }
+    }
+  });
+
+  it('多名对手同格的概率按独立事件 1−∏(1−p) 计算：两名各 50% 同格的对手是 75% 而非概率之和 100%', () => {
+    // 4x4 非 6×6 训练暴露的同类错误：攻击自己格/诅咒自己格/领域都依赖「格内是否至少有一名其他存活玩家」。
+    // 旧实现把多名对手的概率之和 clamp 到 1（两名各 50% → 100% 必有人），自伤风险被算成 0。
+    const state = started(
+      [
+        { name: 'AI', skillId: 'finisher', at: '2b', controller: 'ai', aiDifficulty: 'hard' },
+        { name: '乙', skillId: 'flashlight', at: '4d' },
+        { name: '丙', skillId: 'flashlight', at: '4c' },
+      ],
+      4,
+    );
+    const obs = buildObservation(state, 'p1');
+    obs.beliefs.p2 = { candidates: [c('2b'), c('3c')], exact: false };
+    obs.beliefs.p3 = { candidates: [c('2b'), c('3c')], exact: false };
+    const opponents = obs.players.filter((p) => p.id !== 'p1');
+    expect(_classicAiInternals.probabilityAnyOpponentIn(obs, [c('2b')], opponents)).toBeCloseTo(0.75, 6);
+    expect(_classicAiInternals.probabilityAnyOpponentIn(obs, [c('3c')], opponents)).toBeCloseTo(0.75, 6);
+    expect(_classicAiInternals.probabilityAnyOpponentIn(obs, [c('1a')], opponents)).toBe(0);
+  });
+
+  it('经典 AI 在缩到 2×2 后连续「了」上限降为 1：已用一次后不会再选择「了」，未缩完时仍为 2', () => {
+    const state = started([
+      { skillId: 'flashlight', at: '3c' },
+      { name: '对手', skillId: 'flashlight', at: '4d' },
+    ]);
+    const p1 = p(state, 'p1');
+    // 未缩圈：连续「了」上限为 2
+    p1.consecutiveLeCount = 1;
+    const fullObs = buildObservation(state, 'p1');
+    expect(_classicAiInternals.maxConsecutiveLeForObs(fullObs)).toBe(2);
+    p1.consecutiveLeCount = 2;
+    expect(_classicAiInternals.maxConsecutiveLeForObs(buildObservation(state, 'p1'))).toBe(2);
+
+    // 缩到中央 2×2：连续「了」上限为 1，已用一次后 AI 不得再选择「了」
+    p1.consecutiveLeCount = 1;
+    const batches = generateShrinkBatches(6);
+    state.shrinkBatches = batches;
+    state.shrinkBatchesApplied = batches.length;
+    state.removedCells = batches.flat().map((coord) => ({ ...coord }));
+    expect(_classicAiInternals.maxConsecutiveLeForObs(buildObservation(state, 'p1'))).toBe(1);
+    for (const difficulty of ['normal', 'hard'] as const) {
+      for (let seed = 1; seed <= 12; seed += 1) {
+        const action = chooseAction(buildObservation(structuredClone(state), 'p1'), mulberry32(seed * 13 + 5), difficulty);
+        expect(action.type).not.toBe('le');
       }
     }
   });

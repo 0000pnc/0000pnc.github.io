@@ -1666,16 +1666,38 @@ code {
   height: 100%;
   padding: 8px;
 }
+/*
+ * 同格堆叠棋子：按同格数量使用 --stack-cols × --stack-rows 网格，
+ * 每个棋子在格内随可用空间自动缩小（--stack-token-max 为各棋盘原有尺寸上限），
+ * 使同一格内的全部棋子始终留在格内而不会被挤出或裁掉。
+ */
 .cell-content--stack {
+  --stack-cols: 1;
+  --stack-rows: 1;
+  --stack-font-factor: 42;
+  --stack-token-max: clamp(28px, 6.2vw, 44px);
+  --stack-font-max: clamp(12px, 2.8vw, 19px);
+  display: grid;
+  grid-template-columns: repeat(var(--stack-cols), minmax(0, 1fr));
+  grid-template-rows: repeat(var(--stack-rows), minmax(0, 1fr));
+  place-items: center;
   gap: 2px;
-  align-content: center;
-  padding: 11px 3px 5px;
+  width: 100%;
+  height: 100%;
+  padding: 4px;
+  box-sizing: border-box;
+  container-type: size;
 }
-
-.cell .token--lg {
-  width: clamp(28px, 6.2vw, 44px);
-  height: clamp(28px, 6.2vw, 44px);
-  font-size: clamp(12px, 2.8vw, 19px);
+.cell-content--stack > .token {
+  width: 100%;
+  height: auto;
+  min-width: 0;
+  min-height: 0;
+  max-width: var(--stack-token-max);
+  max-height: var(--stack-token-max);
+  aspect-ratio: 1;
+  font-size: min(var(--stack-font-max), calc(var(--stack-font-factor) * 1cqw));
+  line-height: 1;
 }
 
 /* 秘密选位 */
@@ -1804,13 +1826,12 @@ code {
   margin: 0 auto;
 }
 .board-frame--referee .cell-content--stack {
-  gap: 2px;
-  padding: 10px 2px 4px;
+  --stack-token-max: 17px;
+  --stack-font-max: 8.5px;
+  gap: 1px;
+  padding: 5px;
 }
 .board-frame--referee .token {
-  width: 17px;
-  height: 17px;
-  font-size: 8.5px;
   border-width: 1px;
   box-shadow: 0 2px 5px -2px var(--pc-glow);
 }
@@ -1838,10 +1859,9 @@ code {
 .board-frame--duel .cell {
   border-radius: 20px;
 }
-.board-frame--duel .cell .token--lg {
-  width: 64px;
-  height: 64px;
-  font-size: 28px;
+.board-frame--duel .cell-content--stack {
+  --stack-token-max: 64px;
+  --stack-font-max: 28px;
 }
 .board-frame--duel .cell-coord {
   right: 12px;
@@ -1871,19 +1891,11 @@ code {
   --gap: 6px;
   max-width: 400px;
 }
-.board-frame--duel.board-frame--referee .cell--referee.is-crowded .cell-content--stack {
+.board-frame--duel.board-frame--referee .cell-content--stack {
+  --stack-token-max: 28px;
+  --stack-font-max: 13px;
   gap: 4px;
-  padding: 14px 6px 8px;
-}
-.board-frame--duel.board-frame--referee .cell--referee.is-crowded .token {
-  width: 24px;
-  height: 24px;
-  font-size: 11px;
-}
-.board-frame--duel.board-frame--referee .token {
-  width: 28px;
-  height: 28px;
-  font-size: 13px;
+  padding: 8px;
 }
 .board-frame--duel.board-frame--referee .cell-coord {
   right: 8px;
@@ -1894,15 +1906,6 @@ code {
   top: 7px;
   left: 9px;
   font-size: 11px;
-}
-.board-frame--referee .cell--referee.is-crowded .cell-content--stack {
-  gap: 1px;
-  padding: 8px 1px 3px;
-}
-.board-frame--referee .cell--referee.is-crowded .token {
-  width: 13px;
-  height: 13px;
-  font-size: 7px;
 }
 .board-frame--referee .cell--referee.is-crowded .cell-coord {
   right: 3px;
@@ -3575,10 +3578,9 @@ code {
   .board-frame--duel .cell {
     border-radius: 16px;
   }
-  .board-frame--duel .cell .token--lg {
-    width: 52px;
-    height: 52px;
-    font-size: 23px;
+  .board-frame--duel .cell-content--stack {
+    --stack-token-max: 52px;
+    --stack-font-max: 23px;
   }
   .board-frame--duel .duel-quadrant {
     top: 7px;
@@ -11308,25 +11310,35 @@ body::after {
   pointer-events: none;
 }
 .schro-cell-reveals {
-  position: relative;
+  --stack-cols: 1;
+  --stack-rows: 1;
+  --stack-font-factor: 42;
+  position: absolute;
+  inset: 4px;
   z-index: 2;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
+  display: grid;
+  grid-template-columns: repeat(var(--stack-cols), minmax(0, 1fr));
+  grid-template-rows: repeat(var(--stack-rows), minmax(0, 1fr));
+  place-items: center;
   gap: 2px;
   pointer-events: none;
+  container-type: size;
 }
 .schro-reveal-tag {
   display: inline-grid;
   place-items: center;
-  width: clamp(18px, 2.4vw, 26px);
-  height: clamp(18px, 2.4vw, 26px);
+  width: 100%;
+  height: auto;
+  min-width: 0;
+  min-height: 0;
+  max-width: clamp(18px, 2.4vw, 26px);
+  max-height: clamp(18px, 2.4vw, 26px);
+  aspect-ratio: 1;
   border-radius: 50%;
   border: 1px solid rgba(255, 255, 255, 0.35);
   background: radial-gradient(circle at 32% 26%, #9be9dd, #3aa99a);
   color: #04211e;
-  font-size: clamp(9px, 1.2vw, 12px);
+  font-size: min(clamp(9px, 1.2vw, 12px), calc(var(--stack-font-factor, 42) * 1cqw));
   font-weight: 800;
   box-shadow: 0 0 12px -3px rgba(95, 214, 196, 0.8);
 }
@@ -12027,14 +12039,33 @@ button.staff-cell {
   transform: translate(-50%, -50%);
 }
 .staff-cell-tokens {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
+  --stack-cols: 1;
+  --stack-rows: 1;
+  --stack-font-factor: 42;
+  --stack-token-max: 26px;
+  --stack-font-max: 12px;
+  display: grid;
+  grid-template-columns: repeat(var(--stack-cols), minmax(0, 1fr));
+  grid-template-rows: repeat(var(--stack-rows), auto);
+  justify-items: center;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
+  width: 100%;
   max-width: 100%;
-  min-height: 22px;
+  min-height: 0;
   flex: none;
+  container-type: inline-size;
+}
+.staff-cell-tokens > .token {
+  width: 100%;
+  height: auto;
+  min-width: 0;
+  min-height: 0;
+  max-width: var(--stack-token-max);
+  max-height: var(--stack-token-max);
+  aspect-ratio: 1;
+  font-size: min(var(--stack-font-max), calc(var(--stack-font-factor) * 1cqw));
+  line-height: 1;
 }
 .staff-cell-death {
   position: absolute;
@@ -13595,4 +13626,1077 @@ button.staff-cell {
 }
 .shrink-legend .lg-shrink-preview {
   border: 2px dashed rgba(255, 176, 92, 0.8);
+}
+
+/* ==========================================================================
+   v3.2 新手教程：主界面图案美术入口 + 三模式互动教程
+   ========================================================================== */
+
+/* 原「雾中藏子」图案美术改为可点击的新手教程入口 */
+.hero-visual--tutorial {
+  position: relative;
+  appearance: none;
+  width: 100%;
+  max-width: 540px;
+  padding-right: 58px;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    transform 0.22s ease,
+    border-color 0.22s ease,
+    box-shadow 0.22s ease,
+    background 0.22s ease;
+}
+.hero-visual--tutorial:hover,
+.hero-visual--tutorial:focus-visible {
+  outline: none;
+  transform: translateY(-2px);
+  border-color: rgba(242, 200, 121, 0.55);
+  background:
+    radial-gradient(90% 120% at 10% 0%, rgba(242, 200, 121, 0.14), transparent 55%),
+    linear-gradient(160deg, rgba(14, 42, 46, 0.82), rgba(5, 19, 22, 0.88));
+  box-shadow:
+    0 28px 60px -34px rgba(0, 0, 0, 0.9),
+    0 0 42px -22px rgba(242, 200, 121, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+.mv-caption--tutorial {
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  max-width: 260px;
+}
+.mv-tutorial-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(242, 200, 121, 0.4);
+  background: rgba(242, 200, 121, 0.12);
+  color: var(--gold);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+.mv-tutorial-badge .icon {
+  width: 12px;
+  height: 12px;
+}
+.mv-tutorial-title {
+  color: #eef8f4;
+  font-size: 14px;
+  line-height: 1.45;
+}
+.mv-tutorial-sub {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.mv-tutorial-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: rgba(158, 216, 207, 0.72);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.mv-tutorial-meta .icon {
+  flex: none;
+  margin: 0;
+  width: 12px;
+  height: 12px;
+  color: rgba(158, 216, 207, 0.82);
+}
+.mv-tutorial-arrow {
+  position: absolute;
+  right: 14px;
+  top: 50%;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid rgba(242, 200, 121, 0.36);
+  background: rgba(242, 200, 121, 0.08);
+  color: var(--gold);
+  transform: translateY(-50%);
+  transition:
+    transform 0.2s ease,
+    background 0.2s ease;
+}
+.mv-tutorial-arrow .icon {
+  width: 17px;
+  height: 17px;
+}
+.hero-visual--tutorial:hover .mv-tutorial-arrow,
+.hero-visual--tutorial:focus-visible .mv-tutorial-arrow {
+  transform: translate(3px, -50%);
+  background: rgba(242, 200, 121, 0.18);
+}
+
+/* 教程页面骨架 */
+.tutorial-shell {
+  min-height: 100vh;
+}
+.tutorial-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 22px clamp(12px, 2.4vw, 32px) 46px;
+}
+.tutorial-topbar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.tutorial-heading {
+  min-width: 0;
+}
+.tutorial-heading .eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tutorial-heading .eyebrow .icon {
+  width: 14px;
+  height: 14px;
+}
+.tutorial-heading h1 {
+  margin: 6px 0 5px;
+  font-size: clamp(23px, 3vw, 34px);
+  line-height: 1.25;
+  color: #f2fbf8;
+}
+.tutorial-heading p {
+  max-width: 780px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 13.5px;
+  line-height: 1.7;
+}
+.tutorial-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tutorial-progress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.tutorial-progress-bar {
+  flex: 1;
+  height: 7px;
+  border-radius: 99px;
+  background: rgba(158, 216, 207, 0.12);
+  overflow: hidden;
+}
+.tutorial-progress-bar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--gold), #5fd6c4);
+  transition: width 0.25s ease;
+}
+.tutorial-layout {
+  display: grid;
+  grid-template-columns: 252px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+/* 左侧课程目录 */
+.tutorial-nav {
+  position: sticky;
+  top: 12px;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 80px);
+  border-radius: 16px;
+  border: 1px solid rgba(158, 216, 207, 0.16);
+  background: linear-gradient(165deg, rgba(12, 34, 40, 0.88), rgba(5, 18, 22, 0.92));
+  overflow: hidden;
+  box-shadow: 0 20px 46px -34px rgba(0, 0, 0, 0.9);
+}
+.tutorial-nav-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 13px 14px 10px;
+  border-bottom: 1px solid rgba(158, 216, 207, 0.1);
+}
+.tutorial-nav-head b {
+  color: #cdece5;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.tutorial-nav-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 8px 8px 12px;
+  overflow-y: auto;
+}
+.tutorial-nav-group h3 {
+  margin: 5px 8px 6px;
+  color: rgba(158, 216, 207, 0.72);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+.tutorial-nav-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.tutorial-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #b9d6d0;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+.tutorial-nav-item:hover {
+  background: rgba(158, 216, 207, 0.08);
+  color: #eef8f4;
+}
+.tutorial-nav-item.is-active {
+  border-color: rgba(242, 200, 121, 0.38);
+  background: rgba(242, 200, 121, 0.12);
+  color: #fff4da;
+}
+.tutorial-nav-item.is-done .tutorial-nav-num {
+  border-color: rgba(184, 224, 122, 0.42);
+  background: rgba(184, 224, 122, 0.12);
+  color: #c8ef8b;
+}
+.tutorial-nav-num {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid rgba(158, 216, 207, 0.18);
+  background: rgba(158, 216, 207, 0.06);
+  color: #a9cfc7;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1;
+}
+.tutorial-nav-num .icon {
+  width: 12px;
+  height: 12px;
+}
+.tutorial-nav-title {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 教程主舞台 */
+.tutorial-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: clamp(14px, 2vw, 24px);
+}
+.tutorial-stage-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.tutorial-stage-head h2 {
+  margin: 4px 0 0;
+  color: #f2fbf8;
+  font-size: clamp(19px, 2.1vw, 25px);
+  line-height: 1.35;
+}
+.tut-phase-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(158, 216, 207, 0.22);
+  background: rgba(158, 216, 207, 0.08);
+  color: #c9e8e1;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.tut-phase-chip .icon {
+  width: 13px;
+  height: 13px;
+}
+.tut-phase-chip--demo {
+  border-color: rgba(242, 200, 121, 0.42);
+  background: rgba(242, 200, 121, 0.12);
+  color: #ffd994;
+}
+.tut-phase-chip--practice {
+  border-color: rgba(95, 214, 196, 0.42);
+  background: rgba(95, 214, 196, 0.12);
+  color: #9be9dd;
+}
+.tut-phase-chip--done {
+  border-color: rgba(184, 224, 122, 0.42);
+  background: rgba(184, 224, 122, 0.12);
+  color: #c8ef8b;
+}
+.tut-intro {
+  margin: 0;
+  color: #dcefe9;
+  font-size: 14px;
+  line-height: 1.7;
+}
+.tut-rule {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 11px;
+  border: 1px solid rgba(158, 216, 207, 0.14);
+  background: rgba(158, 216, 207, 0.05);
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+.tut-rule .icon {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  color: var(--gold);
+}
+.tut-rule p {
+  margin: 0;
+}
+
+/* 教学棋盘 */
+.tut-board-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.tut-board-caption {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  width: 100%;
+  max-width: 520px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.tut-board-caption span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.tut-board-caption .icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--gold);
+}
+.tut-board-caption b {
+  color: #9be9dd;
+  font-weight: 600;
+}
+.tut-board {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(var(--tut-size, 6), minmax(0, 1fr));
+  grid-template-rows: repeat(var(--tut-size, 6), minmax(0, 1fr));
+  gap: 6px;
+  width: 100%;
+  max-width: min(100%, 520px);
+  aspect-ratio: 1;
+  border-radius: 12px;
+}
+.tut-board > .board-fx-layer {
+  border-radius: 12px;
+}
+.tut-board--3 {
+  max-width: 420px;
+  gap: 9px;
+}
+.tut-board--2 {
+  max-width: 300px;
+  gap: 12px;
+}
+.tut-cell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border-radius: 10px;
+  border: 1px solid rgba(158, 216, 207, 0.14);
+  background:
+    radial-gradient(circle at 30% 18%, rgba(158, 216, 207, 0.06), transparent 55%),
+    linear-gradient(150deg, rgba(20, 50, 54, 0.7), rgba(6, 22, 26, 0.88));
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease,
+    box-shadow 0.15s ease,
+    transform 0.15s ease;
+}
+.tut-cell:disabled {
+  cursor: default;
+  opacity: 1;
+}
+.tut-cell:not(:disabled):hover {
+  z-index: 1;
+  border-color: rgba(242, 200, 121, 0.5);
+  background:
+    radial-gradient(circle at 30% 18%, rgba(242, 200, 121, 0.1), transparent 55%),
+    linear-gradient(150deg, rgba(24, 56, 58, 0.8), rgba(7, 24, 27, 0.92));
+}
+.tut-cell-coord {
+  position: absolute;
+  top: 4px;
+  right: 5px;
+  z-index: 3;
+  color: rgba(158, 176, 215, 0.55);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  line-height: 1;
+  pointer-events: none;
+}
+.tut-board--3 .tut-cell-coord {
+  top: 6px;
+  right: 7px;
+  font-size: 10px;
+}
+.tut-cell .tut-tokens {
+  position: absolute;
+  inset: 4px;
+  z-index: 2;
+  width: auto;
+  height: auto;
+  padding: 3px;
+  pointer-events: none;
+}
+.tut-cell .tut-tokens > .token {
+  pointer-events: none;
+}
+.tut-cell--staff .tut-tokens {
+  inset: 17px 6px 21px;
+  padding: 0;
+}
+.tut-tokens--staff {
+  --stack-token-max: 40px;
+  --stack-font-max: 18px;
+}
+.token--possible {
+  opacity: 0.72;
+  border-style: dashed !important;
+  filter: saturate(0.75);
+}
+.tut-cell-note {
+  position: absolute;
+  left: 5px;
+  bottom: 4px;
+  z-index: 3;
+  max-width: calc(100% - 10px);
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: rgba(4, 14, 18, 0.72);
+  color: #c8e6df;
+  font-size: 9.5px;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+.tut-board--3 .tut-cell-note {
+  font-size: 10px;
+}
+.tut-cell--staff .tut-cell-note {
+  top: 5px;
+  bottom: auto;
+  left: 5px;
+  max-width: calc(100% - 30px);
+}
+.tut-cell-mark {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 4;
+  color: #ff8d8d;
+  font-family: var(--font-mono);
+  font-size: clamp(22px, 4.4vw, 44px);
+  font-weight: 900;
+  line-height: 1;
+  text-shadow: 0 0 14px rgba(255, 120, 120, 0.72);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.tut-board--3 .tut-cell-mark {
+  font-size: 36px;
+}
+.tut-cell--safe .tut-cell-mark {
+  left: auto;
+  top: 5px;
+  right: 6px;
+  color: #c8ef8b;
+  font-size: 15px;
+  text-shadow: 0 0 10px rgba(184, 224, 122, 0.7);
+  transform: none;
+}
+.tut-board--3 .tut-cell--safe .tut-cell-mark {
+  top: 7px;
+  right: 8px;
+  font-size: 17px;
+}
+.tut-cell--attack {
+  border-color: rgba(255, 125, 125, 0.65);
+  background: linear-gradient(145deg, rgba(84, 35, 46, 0.78), rgba(35, 17, 30, 0.92));
+}
+.tut-cell--curse {
+  border-color: rgba(185, 164, 255, 0.55);
+  background: linear-gradient(160deg, rgba(52, 38, 86, 0.7), rgba(18, 12, 36, 0.9));
+  box-shadow: inset 0 0 16px -6px rgba(185, 164, 255, 0.6);
+}
+.tut-cell--preview {
+  border-style: dashed;
+  border-color: rgba(242, 200, 121, 0.55);
+  background: rgba(242, 200, 121, 0.07);
+}
+.tut-cell--search {
+  border-color: rgba(183, 166, 255, 0.38);
+  background: rgba(183, 166, 255, 0.13);
+}
+.tut-cell--line {
+  border-color: rgba(242, 200, 121, 0.46);
+  background: linear-gradient(180deg, rgba(242, 200, 121, 0.17), rgba(242, 200, 121, 0.05));
+  box-shadow: inset 0 0 14px -7px rgba(242, 200, 121, 0.72);
+}
+.tut-cell--safe {
+  border-color: rgba(184, 224, 122, 0.5);
+  background: rgba(184, 224, 122, 0.09);
+}
+.tut-cell--danger {
+  border-color: rgba(255, 145, 136, 0.6);
+  background: rgba(255, 145, 136, 0.12);
+}
+.tut-cell--removed {
+  border-color: rgba(255, 125, 125, 0.25);
+  background:
+    repeating-linear-gradient(135deg, rgba(255, 125, 125, 0.1) 0 5px, transparent 5px 10px),
+    rgba(8, 12, 16, 0.82);
+  opacity: 0.6;
+}
+.tut-cell--domain {
+  border-color: rgba(242, 200, 121, 0.7);
+  box-shadow: inset 0 0 16px -4px rgba(242, 200, 121, 0.8);
+}
+.tut-cell--move {
+  border-color: rgba(95, 214, 196, 0.65);
+  background: rgba(95, 214, 196, 0.14);
+  box-shadow: inset 0 0 18px -6px rgba(95, 214, 196, 0.75);
+}
+.tut-cell--effect {
+  border-color: rgba(95, 214, 196, 0.3);
+  background: rgba(95, 214, 196, 0.06);
+}
+
+/* 制杖模式的杖与高度 */
+.tut-staff-pips {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  bottom: 4px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  pointer-events: none;
+}
+.tut-staff-pip {
+  flex: none;
+  width: 7px;
+  height: 13px;
+  border-radius: 3px;
+  border: 1px solid color-mix(in srgb, var(--pc) 55%, black);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--pc) 82%, white), var(--pc));
+  box-shadow: 0 0 6px -2px var(--pc-glow);
+}
+.tut-staff-pips b {
+  margin-left: 3px;
+  color: #d9efe9;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* 操作按钮与练习反馈 */
+.tut-practice {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tut-phase {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 11px;
+  border-radius: 12px;
+  border: 1px solid rgba(158, 216, 207, 0.14);
+  background: rgba(6, 18, 24, 0.55);
+}
+.tut-phase--demo {
+  border-color: rgba(242, 200, 121, 0.24);
+}
+.tut-phase--practice {
+  border-color: rgba(95, 214, 196, 0.24);
+}
+.tut-phase b {
+  color: #e9f6f2;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.tut-feedback {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.tut-feedback--ok {
+  border: 1px solid rgba(95, 214, 196, 0.2);
+  background: rgba(95, 214, 196, 0.09);
+  color: #bfe9d6;
+}
+.tut-feedback--error {
+  border: 1px solid rgba(255, 145, 136, 0.28);
+  background: rgba(255, 145, 136, 0.1);
+  color: #ffc4bd;
+}
+.tut-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+}
+.tut-control {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 50px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  border: 1px solid rgba(158, 216, 207, 0.18);
+  background: linear-gradient(145deg, rgba(22, 46, 56, 0.78), rgba(8, 22, 28, 0.9));
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    transform 0.15s ease,
+    border-color 0.15s ease,
+    background 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.tut-control:not(:disabled):hover {
+  transform: translateY(-1px);
+  border-color: rgba(242, 200, 121, 0.45);
+  background: linear-gradient(145deg, rgba(28, 56, 64, 0.86), rgba(9, 26, 32, 0.94));
+}
+.tut-control:disabled {
+  cursor: default;
+  opacity: 0.62;
+}
+.tut-control.is-tut-expected:disabled {
+  opacity: 1;
+}
+.tut-control.is-disabled {
+  opacity: 0.42;
+}
+.tut-control-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  border: 1px solid rgba(158, 216, 207, 0.16);
+  background: rgba(158, 216, 207, 0.07);
+  color: var(--gold);
+}
+.tut-control-icon .icon {
+  width: 17px;
+  height: 17px;
+}
+.tut-control--skill .tut-control-icon {
+  border-color: rgba(185, 164, 255, 0.25);
+  background: rgba(185, 164, 255, 0.09);
+  color: #c6b4ff;
+}
+.tut-control--op .tut-control-icon {
+  border-color: rgba(95, 214, 196, 0.22);
+  background: rgba(95, 214, 196, 0.08);
+  color: #9be9dd;
+}
+.tut-control--target .tut-control-icon {
+  color: #ffb0a8;
+}
+.tut-control-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.tut-control-text b {
+  font-size: 13.5px;
+  line-height: 1.35;
+}
+.tut-control-text small {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.tut-control.is-picked {
+  border-color: rgba(95, 214, 196, 0.55);
+  background: rgba(95, 214, 196, 0.1);
+}
+.tut-cell.is-picked {
+  border-color: rgba(95, 214, 196, 0.75);
+}
+
+/* 演示与练习中的当前目标高亮 */
+.tut-cell.is-tut-expected,
+.tut-control.is-tut-expected {
+  z-index: 2;
+  border-color: var(--gold) !important;
+  animation: tutPulse 1.05s ease-in-out infinite;
+}
+.tut-cell.is-tut-expected {
+  background:
+    radial-gradient(circle at 50% 45%, rgba(242, 200, 121, 0.24), transparent 72%),
+    linear-gradient(150deg, rgba(36, 58, 54, 0.9), rgba(10, 26, 26, 0.94));
+}
+.tut-control.is-tut-expected {
+  background: linear-gradient(145deg, rgba(74, 60, 28, 0.84), rgba(28, 22, 12, 0.94));
+  color: #fff6df;
+}
+@keyframes tutPulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 2px rgba(242, 200, 121, 0.22),
+      0 0 18px -8px rgba(242, 200, 121, 0.55);
+  }
+  50% {
+    box-shadow:
+      0 0 0 4px rgba(242, 200, 121, 0.38),
+      0 0 34px -4px rgba(242, 200, 121, 0.95);
+  }
+}
+
+/* 本课结果 */
+.tut-result {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 13px;
+  border-radius: 14px;
+  border: 1px solid rgba(184, 224, 122, 0.26);
+  background: linear-gradient(160deg, rgba(26, 58, 48, 0.55), rgba(8, 22, 22, 0.7));
+}
+.tut-result-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.tut-result-check {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid rgba(184, 224, 122, 0.45);
+  background: rgba(184, 224, 122, 0.14);
+  color: #c8ef8b;
+}
+.tut-result-check .icon {
+  width: 18px;
+  height: 18px;
+}
+.tut-result-head h3 {
+  margin: 2px 0 0;
+  color: #f2fff9;
+  font-size: 17px;
+  line-height: 1.4;
+}
+.tut-result-text {
+  margin: 0;
+  color: #d7ebe6;
+  font-size: 13.5px;
+  line-height: 1.75;
+}
+.tut-result-log {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.tut-result-log li {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.tut-result-log .icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin-top: 2px;
+  color: var(--gold);
+}
+.tut-result-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tutorial-stage-footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(158, 216, 207, 0.1);
+}
+.tutorial-stage-footer .btn:first-child .icon {
+  transform: rotate(180deg);
+}
+
+/* 教程完成页 */
+.tutorial-finish-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  max-width: 800px;
+  margin: 12px auto 0;
+  padding: clamp(22px, 3vw, 38px);
+  text-align: center;
+}
+.tutorial-finish-icon {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  border: 1px solid rgba(242, 200, 121, 0.45);
+  background: radial-gradient(circle at 34% 28%, rgba(242, 200, 121, 0.35), rgba(242, 200, 121, 0.08));
+  color: var(--gold);
+  box-shadow: 0 0 32px -10px rgba(242, 200, 121, 0.7);
+}
+.tutorial-finish-icon .icon {
+  width: 32px;
+  height: 32px;
+}
+.tutorial-finish-card h2 {
+  margin: 0;
+  color: #f2fbf8;
+  font-size: clamp(22px, 2.6vw, 30px);
+  line-height: 1.35;
+}
+.tutorial-finish-lead {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13.5px;
+  line-height: 1.7;
+}
+.tutorial-finish-prompt {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  max-width: 620px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(242, 200, 121, 0.26);
+  background: rgba(242, 200, 121, 0.07);
+  color: #f6e7c1;
+  font-size: 13px;
+  line-height: 1.65;
+  text-align: left;
+}
+.tutorial-finish-prompt .icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  color: var(--gold);
+}
+.tutorial-finish-prompt p {
+  margin: 0;
+}
+.tutorial-finish-actions {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+.tutorial-switch-modes {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+@media (max-width: 960px) {
+  .tutorial-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tutorial-nav {
+    position: static;
+    max-height: none;
+  }
+  .tutorial-nav-scroll {
+    flex-direction: row;
+    gap: 10px;
+    padding: 6px 10px 10px;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+  .tutorial-nav-group {
+    flex: none;
+    min-width: 185px;
+  }
+}
+
+@media (max-width: 640px) {
+  .tutorial-page {
+    padding: 14px 10px 34px;
+  }
+  .tutorial-stage {
+    padding: 12px;
+  }
+  .tut-board {
+    gap: 4px;
+  }
+  .tut-board--3 {
+    gap: 6px;
+  }
+  .tut-cell-coord {
+    top: 3px;
+    right: 4px;
+    font-size: 8px;
+  }
+  .tut-board--3 .tut-cell-coord {
+    top: 4px;
+    right: 5px;
+    font-size: 8.5px;
+  }
+  .tut-cell-note {
+    left: 3px;
+    bottom: 3px;
+    padding: 1px 3px;
+    font-size: 8.5px;
+  }
+  .tut-board--3 .tut-cell-note {
+    font-size: 8.5px;
+  }
+  .tut-controls {
+    grid-template-columns: 1fr 1fr;
+  }
+  .tut-control {
+    gap: 7px;
+    min-height: 44px;
+    padding: 7px 8px;
+  }
+  .tut-control-icon {
+    width: 26px;
+    height: 26px;
+  }
+  .tut-control-text b {
+    font-size: 12.5px;
+  }
+  .tut-control-text small {
+    font-size: 10px;
+  }
+  .tut-result-actions {
+    justify-content: stretch;
+  }
+  .tut-result-actions .btn {
+    flex: 1;
+  }
+  .hero-visual--tutorial {
+    padding: 12px 46px 12px 12px;
+    gap: 12px;
+  }
+  .mv-board {
+    grid-template-columns: repeat(6, 20px);
+    grid-auto-rows: 20px;
+    gap: 3px;
+  }
+  .mv-cell .token {
+    width: 17px;
+    height: 17px;
+    font-size: 9px;
+  }
+  .mv-tutorial-title {
+    font-size: 13px;
+  }
+  .mv-tutorial-meta {
+    display: none;
+  }
 }

@@ -34,11 +34,12 @@ import {
   confirmEndTurn,
   createGame,
   endDebugTurn,
+  isClassicTwoByTwoBoard,
   pickStartPosition,
   validateGameConfig,
   type GameConfig,
 } from '../engine/turnEngine';
-import { canUseFootStrengthTwo } from '../engine/moveRules';
+import { canUseFootStrengthTwo, canUseLe } from '../engine/moveRules';
 import {
   getPlayerSkillUses,
   isActiveSkill,
@@ -138,6 +139,19 @@ import {
   renderStaffTurnView,
 } from './staffViews';
 import {
+  applyTutorialCell,
+  applyTutorialControl,
+  createTutorialState,
+  getTutorialDef,
+  renderTutorialView,
+  tutorialAdvanceLesson,
+  tutorialPreviousLesson,
+  tutorialRetryLesson,
+  tutorialSelectLesson,
+  tutorialSwitchMode,
+  type TutorialState,
+} from './tutorial';
+import {
   isClassicAiOnly,
   isSinglePlayerGame,
   renderAiView,
@@ -210,6 +224,12 @@ let lastSchroConfig: SchrodingerConfig | null = null;
 let staffGame: StaffState | null = null;
 let lastStaffConfig: StaffConfig | null = null;
 let ui: UiState = createInitialUiState();
+/** 新手教程（主界面图案美术入口）：独立于对局状态，退出后回到设置页。 */
+let tutorial: TutorialState | null = null;
+let tutorialTimer: number | null = null;
+let tutorialRunId = 0;
+/** 演示阶段每一步高亮的停留时长（毫秒）。 */
+const TUTORIAL_DEMO_STEP_MS = 900;
 let aiTimer: number | null = null;
 let aiRunId = 0;
 let schroTimer: number | null = null;
@@ -1523,10 +1543,167 @@ async function loadSharedReplayFromLocation(): Promise<void> {
   }
 }
 
+function clearTutorialTimer(): void {
+  tutorialRunId += 1;
+  if (tutorialTimer !== null) {
+    window.clearTimeout(tutorialTimer);
+    tutorialTimer = null;
+  }
+}
+
+/** 教程演示阶段：按步骤逐个高亮操作按钮/棋盘格，全部演示完后自动进入「轮到你操作」。 */
+function scheduleTutorialDemo(): void {
+  clearTutorialTimer();
+  if (!tutorial || tutorial.phase !== 'demo') return;
+  const runId = tutorialRunId;
+  const tick = (): void => {
+    if (runId !== tutorialRunId || !tutorial || tutorial.phase !== 'demo') return;
+    const lesson = getTutorialDef(tutorial.mode).lessons[tutorial.lessonIndex];
+    if (!lesson) return;
+    if (tutorial.demoStepIndex < lesson.steps.length - 1) {
+      tutorial = { ...tutorial, demoStepIndex: tutorial.demoStepIndex + 1 };
+      render();
+      tutorialTimer = window.setTimeout(tick, TUTORIAL_DEMO_STEP_MS);
+      return;
+    }
+    tutorial = {
+      ...tutorial,
+      phase: 'practice',
+      demoStepIndex: 0,
+      stepIndex: 0,
+      picks: [],
+      feedback: null,
+    };
+    tutorialTimer = null;
+    render();
+  };
+  tutorialTimer = window.setTimeout(tick, TUTORIAL_DEMO_STEP_MS);
+}
+
+function openTutorialMode(mode: GameMode): void {
+  clearTutorialTimer();
+  ui.error = null;
+  ui.rulesOpen = false;
+  ui.rulesSkillId = null;
+  ui.changelogOpen = false;
+  ui.shareLink = null;
+  tutorial = createTutorialState(mode);
+  render();
+  scheduleTutorialDemo();
+}
+
+function exitTutorial(): void {
+  clearTutorialTimer();
+  tutorial = null;
+  ui.rulesOpen = false;
+  ui.rulesSkillId = null;
+  render();
+  root.querySelector<HTMLElement>('[data-focus-key="open-tutorial"]')?.focus({ preventScroll: true });
+}
+
+function handleTutorialInteract(el: HTMLElement): void {
+  if (!tutorial) return;
+  const tutAction = el.dataset.tutAction;
+  if (tutAction) {
+    switch (tutAction) {
+      case 'exit':
+        exitTutorial();
+        return;
+      case 'restart':
+        clearTutorialTimer();
+        tutorial = createTutorialState(tutorial.mode);
+        render();
+        scheduleTutorialDemo();
+        return;
+      case 'rules':
+        ui.rulesOpen = true;
+        ui.rulesSkillId = null;
+        render();
+        focusRulesClose();
+        return;
+      case 'next': {
+        if (tutorial.phase !== 'done') return;
+        const next = tutorialAdvanceLesson(tutorial);
+        if (next === tutorial) return;
+        clearTutorialTimer();
+        tutorial = next;
+        render();
+        if (next.phase === 'demo') scheduleTutorialDemo();
+        return;
+      }
+      case 'prev': {
+        if (tutorial.lessonIndex <= 0) return;
+        const next = tutorialPreviousLesson(tutorial);
+        if (next === tutorial) return;
+        clearTutorialTimer();
+        tutorial = next;
+        render();
+        scheduleTutorialDemo();
+        return;
+      }
+      case 'retry-lesson': {
+        clearTutorialTimer();
+        tutorial = tutorialRetryLesson(tutorial);
+        render();
+        scheduleTutorialDemo();
+        return;
+      }
+      case 'select-lesson': {
+        const index = Number(el.dataset.tutLessonIndex);
+        const next = tutorialSelectLesson(tutorial, index);
+        if (next === tutorial) return;
+        clearTutorialTimer();
+        tutorial = next;
+        render();
+        scheduleTutorialDemo();
+        return;
+      }
+      case 'switch-mode': {
+        const mode = el.dataset.tutMode;
+        if (mode !== 'classic' && mode !== 'schrodinger' && mode !== 'staff') return;
+        const next = tutorialSwitchMode(tutorial, mode);
+        if (next === tutorial) return;
+        clearTutorialTimer();
+        tutorial = next;
+        render();
+        scheduleTutorialDemo();
+        return;
+      }
+      default:
+        return;
+    }
+  }
+  if (el.dataset.tutControl) {
+    const next = applyTutorialControl(tutorial, el.dataset.tutControl);
+    if (next !== tutorial) {
+      tutorial = next;
+      render();
+    }
+    return;
+  }
+  if (el.dataset.tutCell) {
+    const next = applyTutorialCell(tutorial, el.dataset.tutCell);
+    if (next !== tutorial) {
+      tutorial = next;
+      render();
+    }
+  }
+}
+
 function handleClick(event: MouseEvent): void {
   if (battleFxLock) return;
   const targetEl = event.target instanceof Element ? event.target : null;
   if (!targetEl) return;
+  if (tutorial && !targetEl.closest('.rules-modal')) {
+    const tutorialEl = targetEl.closest<HTMLElement>(
+      '[data-tut-action], [data-tut-control], [data-tut-cell]',
+    );
+    if (tutorialEl) {
+      if (tutorialEl instanceof HTMLButtonElement && tutorialEl.disabled) return;
+      handleTutorialInteract(tutorialEl);
+      return;
+    }
+  }
   const actionEl = targetEl.closest<HTMLElement>('[data-action]');
   if (!actionEl) return;
   const action = actionEl.dataset.action;
@@ -1611,6 +1788,12 @@ function handleClick(event: MouseEvent): void {
   }
 
   switch (action) {
+    case 'open-tutorial': {
+      if (game || schroGame || staffGame) return;
+      openTutorialMode(ui.setup.mode);
+      return;
+    }
+
     case 'set-mode': {
       if (game || schroGame || staffGame) return;
       const mode = actionEl.dataset.mode;
@@ -1958,10 +2141,11 @@ function handleClick(event: MouseEvent): void {
       resetTurnUi();
 
       if (op === 'le') {
-        if (actor.consecutiveLeCount >= 2) return;
+        const twoByTwo = isClassicTwoByTwoBoard(game);
+        if (!canUseLe(actor, twoByTwo)) return;
         ui.selection = {
           type: 'le',
-          footStrengthTwo: inDuel ? false : canUseFootStrengthTwo(actor),
+          footStrengthTwo: inDuel ? false : canUseFootStrengthTwo(actor, twoByTwo),
         };
       } else if (op === 'searchArea' || op === 'inspectLine') {
         if (inDuel) return; // 规则更新：死斗中不能进行搜区和查行列（按钮也不会渲染）。
@@ -2003,7 +2187,7 @@ function handleClick(event: MouseEvent): void {
       if (actor.inDuel) return; // 死斗中足力健失效，没有模式切换。
       const mode = actionEl.dataset.mode;
       if (mode !== 'one' && mode !== 'two') return;
-      if (mode === 'two' && !canUseFootStrengthTwo(actor)) return;
+      if (mode === 'two' && !canUseFootStrengthTwo(actor, isClassicTwoByTwoBoard(game))) return;
       ui.selection = { type: 'le', footStrengthTwo: mode === 'two' };
       ui.boardTarget = null;
       ui.error = null;
@@ -2637,6 +2821,18 @@ function handleChange(event: Event): void {
 }
 
 function handleKeydown(event: KeyboardEvent): void {
+  // 教程中按 Esc：规则介绍弹窗优先由下方逻辑关闭；没有弹窗时 Esc 直接返回主界面。
+  if (
+    tutorial &&
+    event.key === 'Escape' &&
+    !ui.rulesOpen &&
+    !ui.changelogOpen &&
+    !ui.replayOpen &&
+    !ui.shareLink
+  ) {
+    exitTutorial();
+    return;
+  }
   if (
     !ui.refereeOpen &&
     !ui.rulesOpen &&
@@ -2783,6 +2979,17 @@ function restoreFocus(focusKey: string | undefined): void {
 }
 
 function renderAppShell(): string {
+  // 新手教程：主界面图案美术入口进入；教程期间只显示教程与可能打开的规则介绍弹窗。
+  if (tutorial) {
+    const rulesModal = ui.rulesOpen ? renderRulesModal(ui.rulesSkillId, tutorial.mode) : '';
+    return `
+      <div class="app-shell tutorial-shell">
+        ${renderTutorialView(tutorial)}
+      </div>
+      ${rulesModal}
+    `;
+  }
+
   // 制杖模式（v3.1）：3×3 高度棋盘、隐私交接、强制「了」与专属回放
   if (staffGame) {
     if (ui.screen === 'handoff' && ui.handoff) {
@@ -2971,6 +3178,8 @@ export function startApp(mount: HTMLElement): void {
     staffTimer = null;
   }
   clearFinalTimer();
+  clearTutorialTimer();
+  tutorial = null;
   aiRunId += 1;
   schroRunId += 1;
   staffRunId += 1;
