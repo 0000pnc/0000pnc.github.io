@@ -11,7 +11,8 @@
  *   所有站在该格的其他玩家公开坐标并立刻暗中「了」一次（不计连续「了」、不占回合）；
  *   没有合法落点则当场死亡（位置为公开的坐标）。
  * - 拆杖：任意高度 ≥ 2 的格子，清除该格全部杖，并杀死站在该格上的所有玩家（包括自己）。
- * - 诅咒：任意格；格内其他存活玩家各扣 0.5 血，只有自己时自己扣 0.5 血。
+ * - 诅咒：任意格；格内其他存活玩家各扣 1/初始人数 血（2 人 0.5、3 人 1/3、4 人 0.25），
+ *   只有自己时自己扣同等血量；初始人数取开局人数（含已淘汰玩家，开局后不变）。
  * - 无击杀奖励；最后存活者获胜，无人存活平局。
  */
 
@@ -39,6 +40,63 @@ export const STAFF_MAX_PLAYERS = 4;
 export const STAFF_AI_DIFFICULTY = 'hard' as const;
 export const STAFF_SKILL_IDS: readonly SkillId[] = ['curse', 'craftStaff', 'dismantleStaff'];
 export const STAFF_SKILL_SLOTS = 3;
+/** 制杖模式初始血量。 */
+export const STAFF_INITIAL_HP = 1;
+
+/**
+ * 制杖模式诅咒伤害 = 1 / 初始人数（2 人 0.5、3 人 1/3、4 人 0.25）。
+ * 「初始人数」取 turnOrder 的长度（含已淘汰玩家，开局后不变）。
+ */
+export function getStaffCurseDamage(state: Pick<StaffState, 'turnOrder'>): number {
+  const total = Math.max(1, state.turnOrder.length);
+  return STAFF_INITIAL_HP / total;
+}
+
+/**
+ * 以「还能承受的诅咒次数」为单位换算血量（初始 = 初始人数）。
+ * 诅咒永远扣 1 个单位的血量，用整数单位运算再换回血量，避免 1/3 这类小数累积误差导致多扛或少扛一次。
+ */
+function staffHpUnits(state: Pick<StaffState, 'turnOrder'>, hp: number): number {
+  const total = Math.max(1, state.turnOrder.length);
+  return Math.round((hp / STAFF_INITIAL_HP) * total);
+}
+
+/** 承受一次诅咒后的血量（四舍五入到 4 位小数；≤ 0 表示死亡）。 */
+function staffHpAfterCurse(state: Pick<StaffState, 'turnOrder'>, hp: number): number {
+  const units = staffHpUnits(state, hp) - 1;
+  if (units <= 0) return 0;
+  const total = Math.max(1, state.turnOrder.length);
+  return Math.round((units / total) * 10000) / 10000;
+}
+
+/**
+ * 格式化制杖模式血量：
+ * - 2 人局：0.5；4 人局：0.75 / 0.5 / 0.25；3 人局：2/3、1/3；1 与 0 显示整数。
+ * 旧回放快照里的 0.5 等数值同样按初始人数换算显示。
+ */
+export function formatStaffHp(hp: number, totalPlayers: number): string {
+  const total = Math.max(1, Math.round(totalPlayers));
+  if (!(hp > 0)) return '0';
+  const scaled = hp * total;
+  const units = Math.round(scaled);
+  if (Math.abs(scaled - units) > 0.02) {
+    // 兼容旧回放快照（旧规则下 3/4 人局也会出现 0.5 血等非 1/人数 整数倍的值）：按原值显示。
+    return String(Math.round(hp * 100) / 100);
+  }
+  if (units <= 0) return '0';
+  if (units >= total) return '1';
+  if (total === 3) return `${units}/3`;
+  return String(Math.round((units / total) * 100) / 100);
+}
+
+/** 格式化一次诅咒的伤害文本（1/初始人数）。 */
+export function formatStaffCurseDamage(totalPlayers: number): string {
+  const total = Math.max(2, Math.round(totalPlayers));
+  if (total === 2) return '0.5';
+  if (total === 3) return '1/3';
+  if (total === 4) return '0.25';
+  return String(Math.round((1 / total) * 1000) / 1000);
+}
 
 export type StaffPlayer = {
   id: string;
@@ -242,7 +300,7 @@ export function createStaffGame(config: StaffConfig, rng: Rng = Math.random): St
     isAi: player.controller === 'ai',
     aiDifficulty: STAFF_AI_DIFFICULTY,
     position: null,
-    hp: 1,
+    hp: STAFF_INITIAL_HP,
     alive: true,
     consecutiveLeCount: 0,
   }));
@@ -782,14 +840,15 @@ function describeStaffCurseOutcome(
   selfAffected: boolean,
   selfBlocked: boolean,
   selfDied: boolean,
+  damageLabel: string,
 ): { text: string; kind: LogKind } {
   void target;
   if (occupantNames.affected.length > 0) {
     const parts: string[] = [];
     parts.push(
       occupantNames.affected.length > 1
-        ? `${occupantNames.affected.join('、')} 各扣 0.5 点血量`
-        : `${occupantNames.affected[0]} 扣除 0.5 点血量`,
+        ? `${occupantNames.affected.join('、')} 各扣 ${damageLabel} 点血量`
+        : `${occupantNames.affected[0]} 扣除 ${damageLabel} 点血量`,
     );
     if (occupantNames.died.length > 0) parts.push(`${occupantNames.died.join('、')} 死亡`);
     return {
@@ -802,12 +861,12 @@ function describeStaffCurseOutcome(
   }
   if (selfDied) {
     return {
-      text: `未命中其他玩家；${actor.name} 扣除 0.5 点血量后死亡。`,
+      text: `未命中其他玩家；${actor.name} 扣除 ${damageLabel} 点血量后死亡。`,
       kind: 'death',
     };
   }
   if (selfAffected) {
-    return { text: `未命中其他玩家；${actor.name} 扣除 0.5 点血量。`, kind: 'combat' };
+    return { text: `未命中其他玩家；${actor.name} 扣除 ${damageLabel} 点血量。`, kind: 'combat' };
   }
   return { text: '未命中任何玩家。', kind: 'skill' };
 }
@@ -955,11 +1014,14 @@ export function applyStaffAction(state: StaffState, action: StaffAction): StaffE
         (player) =>
           player.alive && player.id !== actor.id && inStaffBoard(player.position) && coordsEqual(player.position, target),
       );
+      // 诅咒伤害 = 1 / 初始人数（2 人 0.5、3 人 1/3、4 人 0.25）；按整数「剩余可承受次数」结算。
+      const damageLabel = formatStaffCurseDamage(state.turnOrder.length);
       const affected: StaffPlayer[] = [];
       const died: StaffPlayer[] = [];
       for (const occupant of occupants) {
-        if (occupant.hp > 0.5) {
-          occupant.hp = Math.round((occupant.hp - 0.5) * 10) / 10;
+        const nextHp = staffHpAfterCurse(state, occupant.hp);
+        if (nextHp > 0) {
+          occupant.hp = nextHp;
           affected.push(occupant);
         } else {
           occupant.hp = 0;
@@ -972,8 +1034,9 @@ export function applyStaffAction(state: StaffState, action: StaffAction): StaffE
       let selfBlocked = false;
       let selfDied = false;
       if (occupants.length === 0 && targetWasOwnCell) {
-        if (actor.hp > 0.5) {
-          actor.hp = Math.round((actor.hp - 0.5) * 10) / 10;
+        const nextHp = staffHpAfterCurse(state, actor.hp);
+        if (nextHp > 0) {
+          actor.hp = nextHp;
           selfAffected = true;
         } else {
           actor.hp = 0;
@@ -992,6 +1055,7 @@ export function applyStaffAction(state: StaffState, action: StaffAction): StaffE
         selfAffected,
         selfBlocked,
         selfDied,
+        damageLabel,
       );
       const events: StaffPublicEvent[] =
         occupants.length > 0

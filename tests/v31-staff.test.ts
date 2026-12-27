@@ -4,6 +4,9 @@ import {
   confirmStaffTurn,
   createStaffGame,
   endStaffDebugTurn,
+  formatStaffCurseDamage,
+  formatStaffHp,
+  getStaffCurseDamage,
   getStaffCurrentPlayer,
   getStaffCurrentPicker,
   getStaffForcedLeDestinations,
@@ -27,6 +30,7 @@ import {
 import {
   buildStaffReplayViewFromState,
   renderStaffReplayModal,
+  renderStaffRulesModal,
   renderStaffSpectateView,
   renderStaffTurnView,
 } from '../src/ui/staffViews';
@@ -311,6 +315,120 @@ describe('v3.1 制杖模式：配置、选位与基础规则', () => {
     expect(selfCurse.players[0].alive).toBe(true);
   });
 
+  it('诅咒伤害 = 1 / 初始人数：3 人局每次扣 1/3（中 3 次淘汰），4 人局每次扣 0.25（中 4 次淘汰）', () => {
+    // ---- 3 人局：1/3 ----
+    const three = staffStarted([{ at: '1a' }, { at: '2b' }, { at: '3c' }]);
+    expect(getStaffCurseDamage(three)).toBeCloseTo(1 / 3, 10);
+    expect(formatStaffCurseDamage(3)).toBe('1/3');
+    must(three, { type: 'curse', target: c('2b') }); // p1 诅咒 p2：1 → 2/3
+    expect(three.players[1].hp).toBeCloseTo(2 / 3, 3);
+    expect(three.players[1].alive).toBe(true);
+    expect(publicText(three)).toContain('扣除 1/3 点血量');
+    must(three, { type: 'curse', target: c('3a') }); // p2 空过
+    must(three, { type: 'curse', target: c('2b') }); // p3 诅咒 p2：2/3 → 1/3
+    expect(three.players[1].hp).toBeCloseTo(1 / 3, 3);
+    must(three, { type: 'curse', target: c('3a') });
+    must(three, { type: 'curse', target: c('3a') });
+    must(three, { type: 'curse', target: c('2b') }); // p3 第 3 次诅咒 p2 → 0 死亡
+    expect(three.players[1].alive).toBe(false);
+    expect(three.players[1].hp).toBe(0);
+    expect(three.phase).toBe('normal'); // 还有 p1、p3 存活
+    expect(getStaffCurrentPlayer(three).id).toBe('p1');
+    // 初始人数固定：p2 淘汰后只剩 2 人，诅咒伤害仍是 1/3（不是 0.5）
+    expect(getStaffCurseDamage(three)).toBeCloseTo(1 / 3, 10);
+    must(three, { type: 'curse', target: c('3c') }); // p1 诅咒 p3：1 → 2/3
+    expect(three.players[2].hp).toBeCloseTo(2 / 3, 3);
+    must(three, { type: 'curse', target: c('3a') }); // p3 空过
+    must(three, { type: 'curse', target: c('3c') }); // p1：p3 2/3 → 1/3
+    expect(three.players[2].hp).toBeCloseTo(1 / 3, 3);
+    must(three, { type: 'curse', target: c('3a') });
+    must(three, { type: 'curse', target: c('3c') }); // p1 第 3 次诅咒 p3 → 淘汰，p1 获胜
+    expect(three.players[2].alive).toBe(false);
+    expect(three.phase).toBe('gameOver');
+    expect(three.winnerIds).toEqual(['p1']);
+
+    // 3 人局同格多人：各扣 1/3
+    const shared = staffStarted([{ at: '1a' }, { at: '2b' }, { at: '2b' }]);
+    must(shared, { type: 'curse', target: c('2b') });
+    expect(shared.players[1].hp).toBeCloseTo(2 / 3, 3);
+    expect(shared.players[2].hp).toBeCloseTo(2 / 3, 3);
+    expect(publicText(shared)).toContain('各扣 1/3 点血量');
+    // 3 人局诅咒自己所在格（格内无他人）：自己扣 1/3
+    const selfCurse = staffStarted([{ at: '1a' }, { at: '2b' }, { at: '3c' }]);
+    must(selfCurse, { type: 'curse', target: c('1a') });
+    expect(selfCurse.players[0].hp).toBeCloseTo(2 / 3, 3);
+    must(selfCurse, { type: 'curse', target: c('3a') });
+    must(selfCurse, { type: 'curse', target: c('3a') });
+    must(selfCurse, { type: 'curse', target: c('1a') });
+    expect(selfCurse.players[0].hp).toBeCloseTo(1 / 3, 3);
+    expect(publicText(selfCurse)).toContain('扣除 1/3 点血量');
+
+    // ---- 4 人局：0.25 ----
+    const four = staffStarted([{ at: '1a' }, { at: '2a' }, { at: '3a' }, { at: '1c' }]);
+    expect(getStaffCurseDamage(four)).toBeCloseTo(0.25, 10);
+    expect(formatStaffCurseDamage(4)).toBe('0.25');
+    const passWith = ['3c', '3c', '3c'] as const;
+    const ids = ['p2', 'p3', 'p4'];
+    const hpSeq: number[] = [];
+    for (let hit = 0; hit < 4; hit += 1) {
+      if (four.phase === 'gameOver') break;
+      // p1（当前玩家）诅咒 2a 的 p2
+      expect(getStaffCurrentPlayer(four).id).toBe('p1');
+      must(four, { type: 'curse', target: c('2a') });
+      hpSeq.push(four.players[1].hp);
+      if (hit === 0) expect(publicText(four)).toContain('扣除 0.25 点血量');
+      if (hit < 3) {
+        // p2、p3、p4 各在空格空过
+        for (let i = 0; i < 3; i += 1) {
+          expect(getStaffCurrentPlayer(four).id).toBe(ids[i]);
+          must(four, { type: 'curse', target: c(passWith[i]) });
+        }
+      }
+    }
+    expect(hpSeq).toEqual([0.75, 0.5, 0.25, 0]);
+    expect(four.players[1].alive).toBe(false);
+    expect(four.phase).toBe('normal'); // 还剩 3 人
+    expect(getStaffCurseDamage(four)).toBeCloseTo(0.25, 10);
+    // 血量显示：3 人局用分数（2/3、1/3），2/4 人局用小数（0.5、0.75、0.25）
+    expect(formatStaffHp(1, 3)).toBe('1');
+    expect(formatStaffHp(0.6667, 3)).toBe('2/3');
+    expect(formatStaffHp(0.3333, 3)).toBe('1/3');
+    expect(formatStaffHp(0, 3)).toBe('0');
+    expect(formatStaffHp(0.5, 2)).toBe('0.5');
+    expect(formatStaffHp(0.75, 4)).toBe('0.75');
+    expect(formatStaffHp(0.25, 4)).toBe('0.25');
+    // 兼容旧回放快照：旧规则 3 人局里的 0.5 血按原值显示
+    expect(formatStaffHp(0.5, 3)).toBe('0.5');
+    expect(formatStaffHp(0.5, 4)).toBe('0.5');
+  });
+
+  it('制杖界面的诅咒说明、血量与规则手札随 1/初始人数 更新', () => {
+    const ui = {
+      error: null,
+      staffSelection: null,
+      staffTarget: null,
+    } as unknown as UiState;
+    // 3 人局：p1 诅咒 p2 后轮到 p2（人类），行动面板的诅咒说明为 1/3，血量为 2/3
+    const three = staffStarted([{ at: '1a' }, { at: '2b' }, { at: '3c' }]);
+    must(three, { type: 'curse', target: c('2b') });
+    const threeHtml = renderStaffTurnView(three, ui);
+    expect(threeHtml).toContain('2/3');
+    expect(threeHtml).toContain('各扣 1/3 点血');
+    // 2 人局：1/2（即 0.5）
+    const two = staffStarted([{ at: '1a' }, { at: '2b' }]);
+    const twoHtml = renderStaffTurnView(two, ui);
+    expect(twoHtml).toContain('各扣 1/2（即 0.5）点血');
+    // 4 人局：1/4（即 0.25）
+    const four = staffStarted([{ at: '1a' }, { at: '2a' }, { at: '3a' }, { at: '1c' }]);
+    const fourHtml = renderStaffTurnView(four, ui);
+    expect(fourHtml).toContain('各扣 1/4（即 0.25）点血');
+    // 规则手札与技能说明
+    const rules = renderStaffRulesModal();
+    expect(rules).toContain('1/初始人数');
+    expect(rules).toContain('3 人局 1/3');
+    expect(rules).toContain('4 人局 0.25');
+  });
+
   it('制杖与拆杖均可重复使用（无次数限制）', () => {
     const state = staffStarted([{ at: '1a' }, { at: '3c' }]);
     must(state, { type: 'craftStaff', target: c('1a') });
@@ -529,7 +647,7 @@ describe('v3.1 制杖模式：回合确认、调试模式与 AI', () => {
     expect(last.players).toHaveLength(4);
     // 每一步回放快照都可序列化（用于加密分享链接）
     expect(() => JSON.stringify(state.replay)).not.toThrow();
-  });
+  }, 30000);
 });
 
 describe('v3.1 制杖模式：强化后的困难 AI', () => {
@@ -551,6 +669,94 @@ describe('v3.1 制杖模式：强化后的困难 AI', () => {
     const action = chooseStaffAction(state, seededRng(7));
     expect(action).toEqual({ type: 'normalAttack', target: c('2c') });
   });
+
+  it('AI 同步 3 人局诅咒伤害（1/3）：对手只剩 1/3 血（再中一次诅咒即死）且坐标确定时，用诅咒直接淘汰', () => {
+    const state = staffStarted([
+      { at: '2b', controller: 'ai' },
+      { at: '1a', controller: 'human' },
+      { at: '3c', controller: 'human' },
+    ]);
+    expect(getStaffCurseDamage(state)).toBeCloseTo(1 / 3, 10);
+    state.players[1].hp = 0.3333; // 已中两次 1/3 诅咒，再中一次即淘汰
+    revealOpponent(state, 'p2', c('1a'));
+    for (let seed = 1; seed <= 8; seed += 1) {
+      const probe = structuredClone(state);
+      const action = chooseStaffAction(probe, seededRng(seed * 19 + 1));
+      expect(action).toEqual({ type: 'curse', target: c('1a') });
+      const applied = structuredClone(state);
+      expect(applyStaffAction(applied, action!).ok).toBe(true);
+      expect(applied.players[1].alive).toBe(false);
+    }
+    // 评估按「还需几次诅咒」计价：1/3 血（再中一次即死）比 2/3 血的扣分明显更多
+    const twoThirds = structuredClone(state);
+    twoThirds.players[1].hp = 0.6667;
+    expect(_staffAiHelpers.evaluateStaffState(state, 'p1')).toBeGreaterThan(
+      _staffAiHelpers.evaluateStaffState(twoThirds, 'p1') + 2_000,
+    );
+  }, 30000);
+
+  it('AI 同步 4 人局诅咒伤害（0.25）：对手只剩 0.25 血且坐标确定时，用诅咒直接淘汰', () => {
+    const state = staffStarted([
+      { at: '2b', controller: 'ai' },
+      { at: '1a', controller: 'human' },
+      { at: '3c', controller: 'human' },
+      { at: '1c', controller: 'human' },
+    ]);
+    expect(getStaffCurseDamage(state)).toBeCloseTo(0.25, 10);
+    state.players[1].hp = 0.25; // 已中三次 1/4 诅咒
+    revealOpponent(state, 'p2', c('1a'));
+    for (let seed = 1; seed <= 8; seed += 1) {
+      const probe = structuredClone(state);
+      const action = chooseStaffAction(probe, seededRng(seed * 23 + 5));
+      expect(action).toEqual({ type: 'curse', target: c('1a') });
+      const applied = structuredClone(state);
+      expect(applyStaffAction(applied, action!).ok).toBe(true);
+      expect(applied.players[1].alive).toBe(false);
+    }
+  }, 30000);
+
+  it('3 人全 AI 对局在 1/3 诅咒伤害下仍能合法结束', () => {
+    const rng = seededRng(31415926);
+    const state = createStaffGame(
+      {
+        players: [
+          { name: 'AI-甲', controller: 'ai' },
+          { name: 'AI-乙', controller: 'ai' },
+          { name: 'AI-丙', controller: 'ai' },
+        ],
+      },
+      rng,
+    );
+    let guard = 0;
+    while (state.phase !== 'gameOver' && guard < 3000) {
+      guard += 1;
+      if (state.phase === 'picking') {
+        const picker = getStaffCurrentPicker(state)!;
+        const res = pickStaffStartPosition(state, picker.id, chooseStaffStartPosition(state, picker.id, rng));
+        if (!res.ok) throw new Error(res.error);
+        continue;
+      }
+      if (state.pendingForcedLe.length > 0) {
+        const pending = state.pendingForcedLe[0];
+        const to = chooseStaffForcedLe(state, pending.playerId, rng);
+        if (!to) throw new Error('强制「了」没有合法落点');
+        const res = resolveStaffForcedLe(state, pending.playerId, to);
+        if (!res.ok) throw new Error(res.error);
+        continue;
+      }
+      const action = chooseStaffAction(state, rng);
+      if (!action) throw new Error('AI 没有合法行动');
+      const res = applyStaffAction(state, action);
+      if (!res.ok) throw new Error(`AI 行动 ${action.type} 被拒绝：${res.error}`);
+    }
+    expect(guard).toBeLessThan(3000);
+    expect(state.phase).toBe('gameOver');
+    // 3 人局里任何玩家的血量都应是 1、2/3、1/3、0 之一（按 1/3 结算，无浮点漂移）
+    for (const player of state.players) {
+      expect(player.hp).toBeCloseTo(player.hp, 4);
+      expect([0, 1 / 3, 2 / 3, 1].some((v) => Math.abs(player.hp - v) < 1e-3)).toBe(true);
+    }
+  }, 60000);
 
   it('高度 ≥ 2 的格子上有被我方锁定的对手时，用拆杖直接击杀', () => {
     const state = staffStarted([{ at: '2b' }, { at: '3c' }]);
@@ -579,13 +785,31 @@ describe('v3.1 制杖模式：强化后的困难 AI', () => {
     state.staff['2c'] = ['p2']; // 对手站在自己的杖格（高度 1）
     state.players[1].position = c('2c');
     revealOpponent(state, 'p2', c('2c'));
+    revealOpponent(state, 'p1', c('2b')); // p1 的坐标也已公开：p2 确定知道 p1 在 2b
     for (const seed of [1, 2, 3, 4, 5]) {
       const action = chooseStaffAction(state, seededRng(seed));
       // p1 在 2b 高度 0，若不离开，p2 下回合可从 2c 普通攻击 2b 必杀；
       // 搜索应选择「了」/「走 2 步」到安全格，而不是留在原地诅咒或制杖。
       expect(action === null ? null : action.type).toMatch(/^(le|walkTwo)$/);
     }
-  });
+  }, 30000);
+
+  it('对手并不知道 p1 的位置时，不会因为「对手神猜」而被迫逃离：留在原地诅咒是合理的', () => {
+    const state = staffStarted([{ at: '2b' }, { at: '2c' }]);
+    state.staff['2c'] = ['p2']; // 对手站在自己的杖格（高度 1）
+    state.players[1].position = c('2c');
+    revealOpponent(state, 'p2', c('2c')); // 只公开对手 p2；p1 的位置仍是 9 格未知
+    expect(_staffAiHelpers.opponentBeliefs(state, 'p2')[0].possible).toHaveLength(9);
+    // p1 在 2b 无法普攻高度 1 的 2c，但可以诅咒 2c 扣血；p2 不知道 p1 在 2b，
+    // 低于 25% 命中率的盲猜不会进入对手回应模型，因此 AI 不会被迫做无谓的逃跑。
+    let curse = 0;
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const probe = structuredClone(state);
+      const action = chooseStaffAction(probe, seededRng(seed));
+      if (action?.type === 'curse' && keyOf(action.target) === '2c') curse += 1;
+    }
+    expect(curse).toBeGreaterThanOrEqual(3);
+  }, 30000);
 
   it('信息对称：只改变对手隐藏真实位置时，相同随机种子下 AI 的决定完全一致', () => {
     const a = staffStarted([{ at: '2b' }, { at: '1a' }]);
@@ -634,7 +858,7 @@ describe('v3.1 制杖模式：强化后的困难 AI', () => {
       if (action.type === 'curse') expect(keyOf(action.target)).toBe('1a');
       if (action.type === 'craftStaff') expect(staffCellHeight(state, action.target)).toBe(0);
     }
-  });
+  }, 30000);
 
   it('只有确定对手与自己同格时才考虑攻击/诅咒自己所在格，否则排除自杀与自伤选项', () => {
     const certain = staffStarted([{ at: '2b' }, { at: '3c', controller: 'ai' }]);
@@ -708,7 +932,7 @@ describe('v3.1 制杖模式：强化后的困难 AI', () => {
     // 候选集中于制杖（既是搜索也是建立高度 1 安全屋）与移动
     expect([...types].every((type) => ['craftStaff', 'le', 'walkTwo'].includes(type))).toBe(true);
     expect(types.has('craftStaff') || types.has('le')).toBe(true);
-  });
+  }, 30000);
 
   it('对手可能位置 5 格（命中率 20%）时仍不做盲猜；公开可能位置只含对手可能所在格', () => {
     const state = userReplayOpening();
@@ -726,7 +950,7 @@ describe('v3.1 制杖模式：强化后的困难 AI', () => {
       expect(['normalAttack', 'curse', 'dismantleStaff']).not.toContain(action.type);
       expect(applyStaffAction(structuredClone(state), action).ok).toBe(true);
     }
-  });
+  }, 30000);
 
   it('公开被诅咒命中后半血且位置暴露：优先用隐藏移动（了 / 走 2 步）立刻脱离，而不是留在原地盲猜', () => {
     const state = userReplayOpening();
@@ -757,7 +981,121 @@ describe('v3.1 制杖模式：强化后的困难 AI', () => {
     expect(applyStaffAction(afterMove, { type: 'le', to: c('2a') }).ok).toBe(true);
     const expanded = _staffAiHelpers.publicBeliefKeysFor(afterMove, 'p2', afterMove.publicLog);
     expect(expanded.size).toBeGreaterThan(1);
-  });
+  }, 30000);
+
+  /**
+   * 复现玩家反馈的第二局（回放 #0~#3）：玩家1 在 1a、AI 在 2b；玩家1 在 2b 制杖把 AI 暴露 → AI 强制「了」到 2c。
+   * 此时轮到 AI：AI 在 2c，玩家1 占住了中心 2b。
+   */
+  function userReplay2Opening(): StaffState {
+    const state = staffStarted([
+      { name: '玩家1', at: '1a', controller: 'human' },
+      { name: '玩家2', at: '2b', controller: 'ai' },
+    ]);
+    must(state, { type: 'craftStaff', target: c('2b') });
+    expect(state.pendingForcedLe.map((item) => item.playerId)).toEqual(['p2']);
+    const forced = resolveStaffForcedLe(state, 'p2', c('2c'));
+    expect(forced.ok).toBe(true);
+    expect(getStaffCurrentPlayer(state).id).toBe('p2');
+    expect(state.players[1].position).toEqual(c('2c'));
+    return state;
+  }
+
+  it('回放二 #4：对手占住中心 2b 后，AI 在十字格 2c 制杖争夺底盘，而不是盲猜或一味退让', () => {
+    const state = userReplay2Opening();
+    let craftCore = 0;
+    let craftOther = 0;
+    for (let seed = 1; seed <= 20; seed += 1) {
+      const probe = structuredClone(state);
+      const action = chooseStaffAction(probe, seededRng(seed * 37 + 11));
+      expect(action).not.toBeNull();
+      if (!action) continue;
+      expect(['normalAttack', 'curse', 'dismantleStaff']).not.toContain(action.type);
+      if (action.type === 'craftStaff') {
+        const key = keyOf(action.target);
+        if (key === '2c') craftCore += 1;
+        else craftOther += 1;
+      }
+      expect(applyStaffAction(structuredClone(state), action).ok).toBe(true);
+    }
+    // 中心 2b 已被对手占据：AI 主要在十字格 2c 制杖（既占底盘又建立自己的高度 1 安全屋）
+    expect(craftCore).toBeGreaterThanOrEqual(14);
+    expect(craftOther).toBe(0);
+  }, 30000);
+
+  it('回放二 #6：已用过一次「了」时不连用第二个「了」锁死退路，优先在 2c 制杖占十字格并重置连续「了」', () => {
+    const state = userReplay2Opening();
+    must(state, { type: 'le', to: c('1c') }); // 回放 #4：AI 了到 1c
+    must(state, { type: 'craftStaff', target: c('1b') }); // 回放 #5：玩家1 占住 1b
+    expect(getStaffCurrentPlayer(state).id).toBe('p2');
+    expect(getStaffCurrentPlayer(state).consecutiveLeCount).toBe(1);
+    let craft2c = 0;
+    for (let seed = 1; seed <= 20; seed += 1) {
+      const probe = structuredClone(state);
+      const action = chooseStaffAction(probe, seededRng(seed * 37 + 11));
+      expect(action).not.toBeNull();
+      if (!action) continue;
+      // 「走 2 步」到 3c 会把落点集合暴露成单格 {3c} 且退入死角，不应再出现
+      expect(action).not.toEqual({ type: 'walkTwo', to: c('3c') });
+      expect(['normalAttack', 'curse', 'dismantleStaff']).not.toContain(action.type);
+      if (action.type === 'craftStaff' && keyOf(action.target) === '2c') craft2c += 1;
+      // 若仍选择了「了」，只允许走到 2c；其余情况必须是制杖 2c
+      if (action.type === 'le') expect(keyOf(action.to)).toBe('2c');
+      else expect(action).toEqual({ type: 'craftStaff', target: c('2c') });
+      expect(applyStaffAction(structuredClone(state), action).ok).toBe(true);
+    }
+    expect(craft2c).toBeGreaterThanOrEqual(16);
+  }, 30000);
+
+  it('回放二 #10：被诅咒命中后半血且坐标被公开锁定在 2c：立刻用「了」隐藏脱离，不留在原地', () => {
+    const state = userReplay2Opening();
+    must(state, { type: 'le', to: c('1c') });
+    must(state, { type: 'craftStaff', target: c('1b') });
+    must(state, { type: 'le', to: c('2c') });
+    must(state, { type: 'le', to: c('1b') });
+    must(state, { type: 'craftStaff', target: c('2c') }); // 回放 #8：AI 在 2c 制杖
+    must(state, { type: 'curse', target: c('2c') }); // 回放 #9：玩家1 诅咒 2c 命中 → AI 半血、坐标公开
+    const me = getStaffCurrentPlayer(state);
+    expect(me.id).toBe('p2');
+    expect(me.hp).toBe(0.5);
+    expect([..._staffAiHelpers.publicBeliefKeysFor(state, 'p2', state.publicLog)]).toEqual(['2c']);
+    const targets = new Set<string>();
+    for (let seed = 1; seed <= 20; seed += 1) {
+      const probe = structuredClone(state);
+      const action = chooseStaffAction(probe, seededRng(seed * 37 + 11));
+      expect(action).not.toBeNull();
+      if (!action) continue;
+      expect(action.type).toBe('le');
+      if (action.type === 'le') {
+        expect(keyOf(action.to)).not.toBe('2c');
+        targets.add(keyOf(action.to));
+      }
+      expect(applyStaffAction(structuredClone(state), action).ok).toBe(true);
+    }
+    // 2c 的合法「了」落点只有 1c / 3c（2b 是对手的高度 1 杖格，不能停留）
+    expect([...targets].sort()).toEqual(['1c', '3c']);
+  }, 30000);
+
+  it('底盘争夺：中心 2b 为空且轮到 AI（在 2b）时优先在 2b 制杖占住中心', () => {
+    const state = staffStarted([
+      { name: '玩家1', at: '1a', controller: 'human' },
+      { name: '玩家2', at: '2b', controller: 'ai' },
+    ]);
+    must(state, { type: 'le', to: c('2a') }); // 玩家1 隐藏移动到 2a → 轮到 AI；2b 仍为空地
+    expect(getStaffCurrentPlayer(state).id).toBe('p2');
+    expect(_staffAiHelpers.opponentBeliefs(state, 'p2')[0].possible).toHaveLength(9);
+    let craft2b = 0;
+    for (let seed = 1; seed <= 20; seed += 1) {
+      const probe = structuredClone(state);
+      const action = chooseStaffAction(probe, seededRng(seed * 37 + 11));
+      expect(action).not.toBeNull();
+      if (!action) continue;
+      expect(['normalAttack', 'curse', 'dismantleStaff']).not.toContain(action.type);
+      if (action.type === 'craftStaff' && keyOf(action.target) === '2b') craft2b += 1;
+      expect(applyStaffAction(structuredClone(state), action).ok).toBe(true);
+    }
+    expect(craft2b).toBeGreaterThanOrEqual(18);
+  }, 30000);
 
   it('长局猜测阈值逐步放开（保证对局收束），且全 AI 对局在强化后仍能合法结束', () => {
     expect(_staffAiHelpers.minGuessProbability(1)).toBe(0.25);

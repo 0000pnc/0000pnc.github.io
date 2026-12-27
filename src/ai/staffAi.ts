@@ -13,12 +13,20 @@
  *   不在已有杖的格子上叠高；**低命中率的「盲猜攻击」在开局与中局被过滤**（对手可能位置 ≥ 5 格时
  *   不把一步浪费在 1/5 以下命中率的猜测上），优先用制杖（既是搜索也是建设）、走位与藏身经营局面，
  *   随回合数增长逐步放开猜测以保证对局收束；
- * - 自身暴露管理：从公开事件推导「对手眼中的自己」（公开可能集合），行动后若自己的公开可能集合很小
- *   （尤其半血时）会被重罚——被公开坐标命中后及时用隐藏移动（了 / 走 2 步）脱离；
+ * - 自身暴露管理：从公开事件推导「对手眼中的自己」（公开可能集合），行动后与对手回应后若自己的
+ *   公开可能集合很小（尤其半血时）都会被重罚——被公开坐标命中后及时用隐藏移动（了 / 走 2 步）脱离；
+ *   连用两次「了」会让下一回合无法再「了」（被读过位置时失去主要脱离手段），也计入评估惩罚；
+ * - 争夺「底盘」：中心 2b（×3）与十字格 1b/2a/2c/3b（×2）上的杖权重更高，既压缩对手可停留/制杖的
+ *   范围，也给自己更多安全落点与机动方向；靠近中心的站位同样加分；
+ * - 信念世界用**分层采样**：每名对手的每个可能位置在世界集合中出现次数尽量均等，
+ *   避免「能近身秒杀的对手位置恰好没被抽中」导致评估剧烈摇摆；
  * - 二层对抗搜索：对候选中最有价值的行动，模拟下一位对手基于**其自身公开信念的期望**选择最佳回应
- *   （对手在若干「诱饵世界」上评估每个候选行动的平均收益，再在真实世界中结算该行动——对手不会
- *   偷看我们的真实位置来「神猜」），避免走出让对手下回合必杀或暴露破绽的棋；
- * - 强制「了」落点也通过同样的信念世界评估选择，优先高度 1 的自有杖格与安全位置。
+ *   （对手对每个目标按命中概率混合「命中世界」与「未命中世界」评估，再在真实采样世界结算——对手
+ *   不会偷看我们的真实位置来「神猜」），避免走出让对手下回合必杀或暴露破绽的棋；
+ * - 强制「了」落点也通过同样的信念世界评估选择，优先高度 1 的自有杖格与安全位置；
+ * - 诅咒伤害 = 1 / 初始人数（2 人 0.5、3 人 1/3、4 人 0.25）：所有血量阈值都按「还需几次诅咒
+ *   才能淘汰」判断（「再中一次诅咒即死」= 剩余血量 ≤ 1/初始人数），对手回应同样受命中率门槛约束
+ *   （对手不会用低命中率的盲猜赌中我们，因此收割残血对手不会被误判为送死）。
  */
 
 import {
@@ -38,6 +46,7 @@ import {
   applyStaffAction,
   canStaffStep,
   getStaffCraftTargets,
+  getStaffCurseDamage,
   getStaffCurrentPlayer,
   getStaffDismantleTargets,
   getStaffForcedLeDestinations,
@@ -60,10 +69,8 @@ const WORLD_COUNT = 36;
 const FORCED_LE_WORLDS = 24;
 /** 根行动束搜索：一步评分最高的若干行动 + 每个行动类别的最优行动（保证走位、制杖等经营行动进入搜索）。 */
 const SEARCH_TOP = 4;
-/** 二层搜索使用的信念世界数量。 */
-const SEARCH_WORLDS = 14;
-/** 对手回应评估时，按对手自身信念重采样其他玩家位置的诱饵世界数量（避免对手「神猜」真实位置）。 */
-const REPLY_DECOY_SAMPLES = 2;
+/** 二层搜索使用的信念世界数量（分层采样，世界数越多「对手可能恰好位于能秒杀我的格子」的方差越小）。 */
+const SEARCH_WORLDS = 36;
 
 function staffCoords(): Coord[] {
   return allCoords(3);
@@ -276,21 +283,47 @@ function buildConstraints(
   return { possibleKeys, certainKeys, selfKey: self?.position ? coordKey(self.position) : '' };
 }
 
-/** 在克隆状态中用信念集合随机采样对手位置（不读取真实隐藏位置）。 */
-function buildBeliefWorld(
+/**
+ * 用信念集合生成 count 个「分层采样」的信念世界（不读取真实隐藏位置）：
+ * 对每名对手，其每个可能位置在 count 个世界中出现次数尽量均等（每轮打乱集合后整体随机偏移），
+ * 既保留随机性，又避免随机采样恰好漏掉某个关键位置导致的评估方差（一个能近身秒杀的对手位置
+ * 在 1/6 概率下只出现在 1 个世界里，评估就会在「绝对安全」与「瞬间死亡」之间剧烈摇摆）。
+ */
+function buildBeliefWorlds(
   state: StaffState,
-  actorId: string,
   beliefs: OpponentBelief[],
+  count: number,
   rng: Rng,
-): StaffState {
-  void actorId;
-  const world = cloneStaffForSim(state);
+): StaffState[] {
+  const sequences: Coord[][] = [];
   for (const info of beliefs) {
-    const coord = info.possible[Math.floor(rng() * info.possible.length)] ?? info.possible[0];
-    const target = world.players.find((player) => player.id === info.player.id);
-    if (target) target.position = { ...coord };
+    const base = info.possible.length > 0 ? info.possible : staffCoords();
+    const seq: Coord[] = [];
+    while (seq.length < count) {
+      const round = base.slice();
+      for (let i = round.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(rng() * (i + 1));
+        const tmp = round[i];
+        round[i] = round[j];
+        round[j] = tmp;
+      }
+      seq.push(...round);
+    }
+    const offset = Math.floor(rng() * seq.length);
+    sequences.push(Array.from({ length: count }, (_, i) => seq[(i + offset) % seq.length]));
   }
-  return world;
+  const template = cloneStaffForSim(state);
+  const worlds: StaffState[] = [];
+  for (let w = 0; w < count; w += 1) {
+    const world = cloneWorld(template);
+    for (let idx = 0; idx < beliefs.length; idx += 1) {
+      const info = beliefs[idx];
+      const target = world.players.find((player) => player.id === info.player.id);
+      if (target) target.position = { ...sequences[idx][w] };
+    }
+    worlds.push(world);
+  }
+  return worlds;
 }
 
 /** 若存在多个可能世界，克隆一个已采样的世界用于模拟。 */
@@ -318,14 +351,18 @@ function evaluateStaffState(state: StaffState, actorId: string): number {
   const livingOpponents = opponents.filter((player) => player.alive);
   const livingOpponentIds = new Set(livingOpponents.map((player) => player.id));
 
-  // 击杀与血量价值：自己血量权重更高；残血对手（0.5 血）可被任意距离的诅咒收割，额外加价。
+  // 诅咒伤害 = 1 / 初始人数（2 人 0.5、3 人 1/3、4 人 0.25）；「再中一次诅咒即死」= 剩余血量 ≤ 一次诅咒伤害。
+  const curseDamage = getStaffCurseDamage(state);
+  const lethalInOneCurse = (hp: number): boolean => hp <= curseDamage + 1e-6;
+
+  // 击杀与血量价值：自己血量权重更高；再中一次诅咒即死的对手可被任意距离的诅咒收割，额外加价。
   score += (opponents.length - livingOpponents.length) * 16_000;
   for (const opponent of livingOpponents) {
     score += (1 - opponent.hp) * 5_200;
-    if (opponent.hp <= 0.5) score += 1_100;
+    if (lethalInOneCurse(opponent.hp)) score += 1_100;
   }
   score -= (1 - actor.hp) * 6_600;
-  if (actor.hp <= 0.5 && livingOpponents.length > 0) score -= 650;
+  if (lethalInOneCurse(actor.hp) && livingOpponents.length > 0) score -= 650;
 
   const actorPos = actor.position;
   let ownStaff = 0;
@@ -333,23 +370,32 @@ function evaluateStaffState(state: StaffState, actorId: string): number {
   let ownStacked = 0;
   let oppHeightOne = 0;
   let oppStacked = 0;
+  // 「底盘」权重：中心格 2b 最值钱（×3），十字格（1b/2a/2c/3b，×2），四角 ×1。
+  let ownCoreWeight = 0;
+  let oppCoreWeight = 0;
   for (const coord of staffCoords()) {
     const owners = staffCellOwners(state, coord);
     if (owners.length === 0) continue;
+    const coreWeight =
+      coord.row === 2 && coord.col === 1 ? 3 : coord.row === 2 || coord.col === 1 ? 2 : 1;
     const mine = owners.filter((id) => id === actorId).length;
     if (mine > 0) {
       ownStaff += mine;
+      ownCoreWeight += coreWeight;
       if (owners.length === 1) ownHeightOne += 1;
       if (owners.length >= 2) ownStacked += 1;
     } else if (owners.some((id) => livingOpponentIds.has(id))) {
       // 对手的杖：高度 1 的对方杖格为对手提供安全屋（我们无法站上去、0 高时也无法普攻到），计入对手资产。
+      oppCoreWeight += coreWeight;
       if (owners.length === 1) oppHeightOne += 1;
       else oppStacked += 1;
     }
   }
-  // 高度 1 的自有杖格：是安全屋（0 高对手无法普攻、制杖无法暴露、拆杖够不到），价值高于普通杖。
-  score += ownStaff * 68 + ownHeightOne * 112 - ownStacked * 140;
-  score -= oppHeightOne * 36 + oppStacked * 10;
+  // 高度 1 的自有杖格：是安全屋（0 高对手无法普攻、制杖无法暴露、拆杖够不到），价值高于普通杖；
+  // 中心与十字格上的杖更关键（v3.2 争夺「底盘」）：中心 2b 是全场枢纽，十字格控制最多出入路线，
+  // 抢在对手之前占住这些格子既压缩对手可停留/制杖的范围，也扩大自己的机动与安全落点。
+  score += ownStaff * 68 + ownHeightOne * 112 + ownCoreWeight * 40 - ownStacked * 140;
+  score -= oppHeightOne * 36 + oppCoreWeight * 58 + oppStacked * 10;
 
   if (actorPos) {
     const ownHeight = staffCellHeight(state, actorPos);
@@ -360,8 +406,9 @@ function evaluateStaffState(state: StaffState, actorId: string): number {
     } else if (ownHeight === 1 && ownersHere.includes(actorId)) {
       score += 380;
     }
+    // 位置分：越靠近中心/十字格，可制杖、可攻击、可撤退的方向越多（争夺「底盘」）。
     const centerDist = Math.abs(actorPos.row - 2) + Math.abs(actorPos.col - 1);
-    score += (2 - centerDist) * 18;
+    score += (2 - centerDist) * 30;
   }
 
   // 机动性：合法移动与制杖落点数量（可到达的空地 / 自有高度 1 杖格）。
@@ -370,8 +417,11 @@ function evaluateStaffState(state: StaffState, actorId: string): number {
   const emptyCraft = getStaffCraftTargets(state, actorId).filter(
     (coord) => staffCellHeight(state, coord) === 0,
   ).length;
-  score += le * 28 + walkTwo * 17 + emptyCraft * 10;
-  if (actor.consecutiveLeCount >= 2) score -= 70;
+  // 机动性：可走的落点越多越不容易被逼入死角（尤其半血、位置被猜时）。
+  score += le * 46 + walkTwo * 26 + emptyCraft * 10;
+  // 连续「了」的余量：连用两次「了」后下一回合无法再「了」，被对手读过位置时将失去最主要的隐藏脱离手段。
+  if (actor.consecutiveLeCount >= 2) score -= 300;
+  else if (actor.consecutiveLeCount === 1) score -= 50;
 
   // 本步公开的新信息（仅在模拟状态中 publicLog 只包含本步新增日志）
   for (const entry of state.publicLog ?? []) {
@@ -384,16 +434,18 @@ function evaluateStaffState(state: StaffState, actorId: string): number {
 
 /**
  * 行动后的「自身暴露惩罚」：从公开事件看，对手眼中的自己剩余可能位置越少（越容易被猜中），
- * 越容易被诅咒（半血直接致死）或定点攻击命中。半血惩罚更重；长局逐步衰减以避免无限避险。
+ * 越容易被诅咒或定点攻击命中。「再中一次诅咒即死」（剩余血量 ≤ 1/初始人数：2 人 0.5、
+ * 3 人 1/3、4 人 0.25）时惩罚更重；长局逐步衰减以避免无限避险。
  */
 function exposurePenaltyValue(
   exposure: number,
   actor: StaffPlayer | undefined,
   turnNumber: number,
+  curseDamage: number,
 ): number {
   if (!actor || !actor.alive) return 0;
   const patience = Math.max(0.3, 1 - Math.max(0, turnNumber - 20) * 0.018);
-  const base = actor.hp <= 0.5 ? 4_600 : 1_500;
+  const base = actor.hp <= curseDamage + 1e-6 ? 5_600 : 2_400;
   return exposure * base * patience;
 }
 
@@ -543,13 +595,11 @@ export function chooseStaffForcedLe(
   const beliefs = opponentBeliefs(state, playerId);
   let best = options[0];
   let bestScore = -Infinity;
-  const worlds: StaffState[] = [];
-  for (let i = 0; i < FORCED_LE_WORLDS; i += 1) {
-    const world = buildBeliefWorld(state, playerId, beliefs, rng);
+  const worlds = buildBeliefWorlds(state, beliefs, FORCED_LE_WORLDS, rng);
+  for (const world of worlds) {
     world.pendingForcedLe = [];
     world.resolvingCraft = false;
     world.craftActorId = null;
-    worlds.push(world);
   }
   for (const dest of options) {
     let total = 0;
@@ -569,28 +619,54 @@ export function chooseStaffForcedLe(
   return { ...best };
 }
 
-/** 在克隆状态中按「对手相信的其他玩家位置分布」重新采样其他存活玩家的位置（用于对手回应的诱饵世界）。 */
-function sampleDecoyWorld(
-  source: StaffState,
-  beliefList: OpponentBelief[],
-  rng: Rng,
-): StaffState {
-  const decoy = cloneWorld(source);
-  for (const info of beliefList) {
-    const coord = info.possible[Math.floor(rng() * info.possible.length)] ?? info.possible[0];
-    const target = decoy.players.find((player) => player.id === info.player.id);
-    if (target) target.position = { ...coord };
+/**
+ * 对手视角下，某行动「针对其他玩家可能所在格」的目标格：
+ * - 普通攻击 / 诅咒 / 拆杖：目标格；制杖：仅当目标格为空地（会暴露同格其他玩家）时算针对性格；
+ * - 了 / 走 2 步 / 在已有杖的格子上制杖：不针对其他玩家的位置。
+ */
+function replyTargetCoord(state: StaffState, action: StaffAction): Coord | null {
+  if (action.type === 'le' || action.type === 'walkTwo') return null;
+  if (action.type === 'craftStaff') {
+    return staffCellHeight(state, action.target) === 0 ? action.target : null;
   }
-  return decoy;
+  return action.target;
+}
+
+/**
+ * 按对手自己的可能位置集合重新采样「其他玩家」的位置：
+ * - avoidKey 非空时尽量避开该格（模拟猜错/未命中）；
+ * - force 指定某玩家固定在 forceCoord（模拟猜中/命中）。
+ */
+function resampleOthersForReply(
+  decoy: StaffState,
+  beliefList: OpponentBelief[],
+  options: { avoidKey?: string; forcePlayerId?: string; forceCoord?: Coord },
+  rng: Rng,
+): void {
+  for (const info of beliefList) {
+    const target = decoy.players.find((player) => player.id === info.player.id);
+    if (!target) continue;
+    if (options.forcePlayerId === info.player.id && options.forceCoord) {
+      target.position = { ...options.forceCoord };
+      continue;
+    }
+    const avoid = options.avoidKey;
+    const pool = avoid
+      ? info.possible.filter((coord) => coordKey(coord) !== avoid)
+      : info.possible;
+    const usable = pool.length > 0 ? pool : info.possible;
+    const coord = usable[Math.floor(rng() * usable.length)] ?? usable[0];
+    target.position = { ...coord };
+  }
 }
 
 /**
  * 在单个采样世界中模拟「下一名对手的最佳回应」：
  * - 对手只按自己的公开信息（公开日志 + 本步新增公开事件）维护其他玩家的可能位置集合；
- * - 对手在若干「诱饵世界」上评估每个候选行动的平均收益（其他玩家的位置按对手自己的可能位置集合
- *   重新采样，**不使用采样世界里的真实位置**），据此选出其认为最优的行动；
- * - 再把这个被选中的行动放回真实的采样世界中结算：若对手猜错我们的位置，攻击/诅咒就会落空。
- *   这样既不会让对手「神猜」隐藏位置，也能正确体现「位置已暴露时会被对手稳定击杀」。
+ * - 对每个候选行动，按对手自己的信念计算**期望收益**：针对某格 T 的攻击 / 诅咒 / 拆杖 / 空制杖，
+ *   以「命中概率 p = 1 − Π(1 − 1/|B_i|)」混合「命中世界」（把一名可能位于 T 的对手放到 T）与
+ *   「未命中世界」（其他玩家按对手信念重采样并避开 T）的评估值——对手不会偷看真实位置「神猜」；
+ * - 对手选择其期望收益最高的行动，再把这个行动放回真实采样世界结算：猜错则落空、猜中才生效。
  */
 function simulateOpponentReplyInWorld(
   stateAfterActor: StaffState,
@@ -607,34 +683,82 @@ function simulateOpponentReplyInWorld(
   if (!next.alive || !next.position) return stateAfterActor;
   const mergedLog = [...rootLog, ...stateAfterActor.publicLog];
   const opponentBeliefList = opponentBeliefs(stateAfterActor, next.id, mergedLog);
-  const opponentActions = enumerateStaffActions(
+  const opponentConstraints = buildConstraints(stateAfterActor, next.id, opponentBeliefList);
+  // 对手同样是「不盲猜」的强手：低于当前回合命中率门槛（<18 回合 25%、18~27 12%、≥28 0）的
+  // 攻击 / 诅咒 / 拆杖不会进入其候选，避免推演里对手拿 1/9 的彩票攻击赌中我们的真实位置
+  // （否则 AI 会误以为「杀死一个对手后，剩下那个会在 9 格里随手蒙中我」而不敢收人头）。
+  const opponentGuessLimit: GuessLimit = {
+    minProb: minGuessProbability(stateAfterActor.turnNumber),
+    hitProbAt: (coord) => hitProbabilityAt(opponentBeliefList, coord),
+  };
+  const constrainedOpponentActions = enumerateStaffActions(
     stateAfterActor,
     next,
-    buildConstraints(stateAfterActor, next.id, opponentBeliefList),
+    opponentConstraints,
+    opponentGuessLimit,
   );
+  const opponentActions =
+    constrainedOpponentActions.length > 0
+      ? constrainedOpponentActions
+      : enumerateStaffActions(stateAfterActor, next, opponentConstraints);
   if (opponentActions.length === 0) return stateAfterActor;
 
-  const decoys: StaffState[] = [];
-  for (let i = 0; i < REPLY_DECOY_SAMPLES; i += 1) {
-    decoys.push(sampleDecoyWorld(stateAfterActor, opponentBeliefList, rng));
-  }
+  /** 以指定「其他玩家位置布局」模拟对手行动并评估（从对手视角）。 */
+  const evalReplyInLayout = (
+    action: StaffAction,
+    layout: { avoidKey?: string; forcePlayerId?: string; forceCoord?: Coord },
+  ): number | null => {
+    const sim = cloneWorld(stateAfterActor);
+    sim.publicLog = []; // 只统计对手本步新增的公开事件
+    resampleOthersForReply(sim, opponentBeliefList, layout, rng);
+    const result = applyStaffAction(sim, action);
+    if (!result.ok) return null;
+    resolveSimulatedForcedLe(sim);
+    return evaluateStaffState(sim, next.id);
+  };
 
   let bestAction: StaffAction | null = null;
   let bestScore = -Infinity;
   for (const action of opponentActions) {
-    let total = 0;
-    let count = 0;
-    for (const decoyBase of decoys) {
-      const sim = cloneWorld(decoyBase);
-      sim.publicLog = []; // 只统计对手本步新增的公开事件
-      const result = applyStaffAction(sim, action);
-      if (!result.ok) continue;
-      resolveSimulatedForcedLe(sim);
-      total += evaluateStaffState(sim, next.id);
-      count += 1;
+    const target = replyTargetCoord(stateAfterActor, action);
+    let perceived: number | null;
+    if (!target) {
+      perceived = evalReplyInLayout(action, {});
+    } else {
+      const key = coordKey(target);
+      let noHit = 1;
+      let forced: OpponentBelief | null = null;
+      let certain = false;
+      for (const info of opponentBeliefList) {
+        const size = info.possible.length;
+        if (size <= 0) continue;
+        if (!info.possible.some((coord) => coordKey(coord) === key)) continue;
+        if (!forced) forced = info;
+        if (size === 1) certain = true;
+        noHit *= 1 - 1 / size;
+      }
+      const p = certain ? 1 : 1 - noHit;
+      if (!forced || p <= 0) {
+        // 对手认为该格不可能有其他人：行动只相当于未命中（仍可能自伤等）
+        perceived = evalReplyInLayout(action, { avoidKey: undefined });
+      } else {
+        const hitEval = evalReplyInLayout(action, {
+          avoidKey: key,
+          forcePlayerId: forced.player.id,
+          forceCoord: target,
+        });
+        if (hitEval === null) continue;
+        if (p >= 1 - 1e-9) {
+          perceived = hitEval;
+        } else {
+          const missEval = evalReplyInLayout(action, { avoidKey: key });
+          if (missEval === null) continue;
+          perceived = p * hitEval + (1 - p) * missEval;
+        }
+      }
     }
-    if (count === 0) continue;
-    const score = total / count + rng() * 1.2;
+    if (perceived === null) continue;
+    const score = perceived + rng() * 1.2;
     if (score > bestScore) {
       bestScore = score;
       bestAction = action;
@@ -660,10 +784,25 @@ function simulateOpponentReplyInWorld(
  * 3. 取一步评分最高的若干行动进入二层束搜索：对每个采样世界模拟下一名对手基于其自身信念的最佳回应，
  *    再以对手回应后的局面评分作为该行动的主要价值（极小极大），避免走出让对手下回合必杀的棋。
  */
-export function chooseStaffAction(state: StaffState, rng: Rng = Math.random): StaffAction | null {
-  if (state.phase !== 'normal' || state.pendingForcedLe.length > 0) return null;
+type StaffActionScore = {
+  action: StaffAction;
+  onePly: number;
+  lookahead?: number;
+  value: number;
+};
+
+/**
+ * 给全部候选行动打分（chooseStaffAction 的内部主干；返回 immediate 表示已能立即获胜）。
+ * 拆出为独立函数便于诊断/测试查看一歩评分与二层对抗评分。
+ */
+function scoreStaffActions(
+  state: StaffState,
+  rng: Rng,
+): { immediate: StaffAction | null; scores: StaffActionScore[] } {
+  const empty = { immediate: null, scores: [] as StaffActionScore[] };
+  if (state.phase !== 'normal' || state.pendingForcedLe.length > 0) return empty;
   const actor = getStaffCurrentPlayer(state);
-  if (!actor.alive || !actor.position) return null;
+  if (!actor.alive || !actor.position) return empty;
   const rootLog = state.publicLog ?? [];
   const beliefs = opponentBeliefs(state, actor.id);
   const constraints = buildConstraints(state, actor.id, beliefs);
@@ -674,12 +813,9 @@ export function chooseStaffAction(state: StaffState, rng: Rng = Math.random): St
   const filtered = enumerateStaffActions(state, actor, constraints, guessLimit);
   // 过滤后若确实没有任何候选（例如被堵死且没有空位制杖），退回全部合法行动，保证不会卡住。
   const actions = filtered.length > 0 ? filtered : enumerateStaffActions(state, actor, constraints);
-  if (actions.length === 0) return null;
+  if (actions.length === 0) return empty;
 
-  const worlds: StaffState[] = [];
-  for (let i = 0; i < WORLD_COUNT; i += 1) {
-    worlds.push(buildBeliefWorld(state, actor.id, beliefs, rng));
-  }
+  const worlds = buildBeliefWorlds(state, beliefs, WORLD_COUNT, rng);
 
   // 一步评估（全部候选行动）：局面分 − 自身公开暴露惩罚
   const onePly: Array<{ action: StaffAction; score: number }> = [];
@@ -697,7 +833,12 @@ export function chooseStaffAction(state: StaffState, rng: Rng = Math.random): St
         if (selfAfter && selfAfter.alive) {
           const mergedLog = [...rootLog, ...(sim.publicLog ?? [])];
           const publicBelief = publicBeliefKeysFor(sim, actor.id, mergedLog);
-          value -= exposurePenaltyValue(1 / Math.max(1, publicBelief.size), selfAfter, state.turnNumber);
+          value -= exposurePenaltyValue(
+            1 / Math.max(1, publicBelief.size),
+            selfAfter,
+            state.turnNumber,
+            getStaffCurseDamage(state),
+          );
         }
       }
       total += value;
@@ -706,21 +847,17 @@ export function chooseStaffAction(state: StaffState, rng: Rng = Math.random): St
     if (count === 0) continue;
     onePly.push({ action, score: total / count + rng() * 2.2 });
   }
-  if (onePly.length === 0) return actions[0];
+  if (onePly.length === 0) return { immediate: actions[0], scores: [] };
   onePly.sort((a, b) => b.score - a.score);
   // 已经能确定获胜的行动直接选择，无需进入回应搜索
-  if (onePly[0].score >= 900_000) return onePly[0].action;
+  if (onePly[0].score >= 900_000) return { immediate: onePly[0].action, scores: [] };
 
   // 二层束搜索：行动者行动 → 对手最佳回应 → 局面评估（从行动者视角）
   // 束中同时保留整体一步评分最高的行动与每个类别的最优行动，避免纯避险/走位行动因一步评分偏低而被剪掉。
-  const actionKey = (action: StaffAction): string => {
-    if (action.type === 'le' || action.type === 'walkTwo') return `${action.type}:${coordKey(action.to)}`;
-    return `${action.type}:${coordKey(action.target)}`;
-  };
   const beam: typeof onePly = [];
   const picked = new Set<string>();
   const addToBeam = (entry: (typeof onePly)[number]): void => {
-    const key = actionKey(entry.action);
+    const key = actionKeyOf(entry.action);
     if (picked.has(key)) return;
     picked.add(key);
     beam.push(entry);
@@ -758,17 +895,58 @@ export function chooseStaffAction(state: StaffState, rng: Rng = Math.random): St
           finalState = simulateOpponentReplyInWorld(sim, rootLog, rng);
         }
       }
-      total += evaluateStaffState(finalState, actor.id);
+      let finalValue = evaluateStaffState(finalState, actor.id);
+      if (finalState.phase !== 'gameOver') {
+        const selfAfter = finalState.players.find((player) => player.id === actor.id);
+        if (selfAfter && selfAfter.alive) {
+          // 对手回应后，自己下一回合仍要面对「公开可能位置集合」大小带来的被猜中风险。
+          const replyLogs = finalState !== sim ? (finalState.publicLog ?? []) : [];
+          const mergedLog = [...rootLog, ...(sim.publicLog ?? []), ...replyLogs];
+          const beliefKeys = publicBeliefKeysFor(finalState, actor.id, mergedLog);
+          finalValue -= exposurePenaltyValue(
+            1 / Math.max(1, beliefKeys.size),
+            selfAfter,
+            state.turnNumber + 1,
+            getStaffCurseDamage(state),
+          );
+        }
+      }
+      total += finalValue;
       count += 1;
     }
     const lookaheadScore = count > 0 ? total / count : entry.score;
     return {
       action: entry.action,
+      onePly: entry.score,
+      lookahead: lookaheadScore,
       value: lookaheadScore * 0.74 + entry.score * 0.26 + rng() * 1.5,
     };
   });
-  valued.sort((a, b) => b.value - a.value);
-  return valued[0]?.action ?? onePly[0].action;
+  const beamKeys = new Set(beam.map((entry) => actionKeyOf(entry.action)));
+  const nonBeamScores: StaffActionScore[] = onePly
+    .filter((entry) => !beamKeys.has(actionKeyOf(entry.action)))
+    .map((entry) => ({
+      action: entry.action,
+      onePly: entry.score,
+      value: -Infinity,
+    }));
+  return { immediate: null, scores: [...valued, ...nonBeamScores] };
+}
+
+function actionKeyOf(action: StaffAction): string {
+  if (action.type === 'le' || action.type === 'walkTwo') return `${action.type}:${coordKey(action.to)}`;
+  return `${action.type}:${coordKey(action.target)}`;
+}
+
+export function chooseStaffAction(state: StaffState, rng: Rng = Math.random): StaffAction | null {
+  const { immediate, scores } = scoreStaffActions(state, rng);
+  if (immediate) return immediate;
+  if (scores.length === 0) return null;
+  let best = scores[0];
+  for (const entry of scores) {
+    if (entry.value > best.value) best = entry;
+  }
+  return best.value === -Infinity ? scores[0].action : best.action;
 }
 
 export const _staffAiHelpers = {
@@ -781,6 +959,9 @@ export const _staffAiHelpers = {
   hitProbabilityAt,
   minGuessProbability,
   publicBeliefKeysFor,
+  scoreStaffActions,
+  simulateOpponentReplyInWorld,
+  buildBeliefWorlds,
 };
 
 // 保留导出以防外部引用

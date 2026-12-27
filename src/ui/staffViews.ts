@@ -16,6 +16,8 @@ import {
   StaffReplaySnapshot,
   StaffReplayStep,
   StaffState,
+  formatStaffCurseDamage,
+  formatStaffHp,
   getStaffCraftTargets,
   getStaffCurrentPicker,
   getStaffCurrentPlayer,
@@ -434,7 +436,7 @@ const STAFF_ACTION_META: Record<
   curse: {
     name: '诅咒',
     glyph: 'curse',
-    desc: '任意格：格内其他存活玩家各扣 0.5 血；只有自己时自己扣 0.5 血；无限制。',
+    desc: '任意格：格内其他存活玩家各扣 1/初始人数 血（2 人 0.5、3 人 1/3、4 人 0.25）；只有自己时自扣同等血量；无限制。',
     prompt: '选择任意一格作为诅咒目标。',
     tone: 'curse',
   },
@@ -453,6 +455,23 @@ const STAFF_ACTION_META: Record<
     tone: 'dismantle',
   },
 };
+
+/** 制杖模式诅咒伤害的展示文本：2 人「1/2（即 0.5）点」、3 人「1/3 点」、4 人「1/4（即 0.25）点」。 */
+function staffCurseDamagePhrase(totalPlayers: number): string {
+  const total = Math.max(2, Math.round(totalPlayers));
+  const decimal = formatStaffCurseDamage(total);
+  const fraction = `1/${total}`;
+  return decimal === fraction ? `${fraction} 点` : `${fraction}（即 ${decimal}）点`;
+}
+
+/** 当前对局下某个行动按钮的说明（诅咒的伤害随初始人数变化）。 */
+function staffActionDesc(state: StaffState, op: StaffActionType): string {
+  if (op === 'curse') {
+    const total = state.turnOrder.length;
+    return `任意格：格内其他存活玩家各扣 ${staffCurseDamagePhrase(total)}血；只有自己时自扣同等血量；无限制。`;
+  }
+  return STAFF_ACTION_META[op].desc;
+}
 
 function actionDisabledReason(state: StaffState, actor: StaffPlayer, op: StaffActionType): string | null {
   if (op === 'le') {
@@ -541,6 +560,7 @@ function renderStaffActionPanel(
   const isDebugHuman = state.debugMode;
   const actionButtons = STAFF_ACTION_ORDER.map((op) => {
     const meta = STAFF_ACTION_META[op];
+    const desc = staffActionDesc(state, op);
     const disabled = actionDisabledReason(state, actor, op);
     const isSkill = op === 'curse' || op === 'craftStaff' || op === 'dismantleStaff';
     return `
@@ -550,14 +570,14 @@ function renderStaffActionPanel(
         data-action="staff-select-op"
         data-op="${op}"
         data-focus-key="staff-op-${op}"
-        title="${escapeHtml(disabled ?? meta.desc)}"
+        title="${escapeHtml(disabled ?? desc)}"
         aria-pressed="${selected === op}"
         ${disabled ? 'disabled' : ''}
       >
         <span class="schro-action-icon">${icon(meta.glyph)}</span>
         <span class="schro-action-text">
           <b>${escapeHtml(meta.name)}${isSkill ? ` <small>${SKILL_USES_LABEL}</small>` : ''}</b>
-          <em>${escapeHtml(meta.desc)}</em>
+          <em>${escapeHtml(desc)}</em>
         </span>
       </button>`;
   }).join('');
@@ -623,7 +643,7 @@ function renderPlayerCard(state: StaffState, player: StaffPlayer, highlightId: s
         <span class="schro-player-skills">${staffSkillChipsHtml()}</span>
       </span>
       <span class="schro-player-stats">
-        <span class="schro-hp${player.hp <= 0 ? ' is-zero' : ''}">${icon('shield')} ${player.hp}</span>
+        <span class="schro-hp${player.hp <= 0 ? ' is-zero' : ''}">${icon('shield')} ${formatStaffHp(player.hp, state.turnOrder.length)}</span>
         <span class="staff-le-stat" title="连续「了」次数">${icon('le')} ${player.consecutiveLeCount}/2</span>
         <span class="schro-status ${player.alive ? (player.id === highlightId ? 'is-current' : 'is-alive') : 'is-out'}">${status}</span>
       </span>
@@ -684,7 +704,7 @@ function renderStaffReplayPlayersTable(
             </span>
           </td>
           <td><span class="ref-status ${player.alive ? 'ref-status--alive' : 'ref-status--dead'}">${player.alive ? '存活' : '已淘汰'}</span></td>
-          <td><span class="hp-badge${player.hp <= 0 ? ' is-zero' : ''}">${player.hp}</span></td>
+          <td><span class="hp-badge${player.hp <= 0 ? ' is-zero' : ''}">${formatStaffHp(player.hp, snapshot.turnOrder.length)}</span></td>
           <td><span class="coord-badge">${player.position ? formatCoord(player.position) : '—'}</span></td>
         </tr>`;
     })
@@ -999,7 +1019,7 @@ export function renderStaffRevealView(state: StaffState): string {
           ${tokenMarkup(player.name, player.seat, { size: 'sm', title: player.name, extraClass: player.alive ? '' : 'token--fallen' })}
           <span class="reveal-player-main">
             <b>${escapeHtml(player.name)}${player.isAi ? ' <small>AI · 困难</small>' : ''}</b>
-            <small>${player.alive ? '存活' : '已淘汰'} · 血量 ${player.hp} · 连续「了」${player.consecutiveLeCount}/2</small>
+            <small>${player.alive ? '存活' : '已淘汰'} · 血量 ${formatStaffHp(player.hp, state.turnOrder.length)} · 连续「了」${player.consecutiveLeCount}/2</small>
           </span>
           <span class="coord-badge">${player.position ? formatCoord(player.position) : '—'}</span>
         </li>`,
@@ -1114,7 +1134,7 @@ export function renderStaffRefereeModal(state: StaffState, ui: UiState): string 
         <tr class="${cx(!player.alive && 'is-dead')}">
           <td><span class="ref-player">${tokenMarkup(player.name, player.seat, { size: 'sm' })}<span><b>${escapeHtml(player.name)}</b><small>${player.id}${player.isAi ? ' · AI · 困难' : ''}</small></span></span></td>
           <td>${player.alive ? '存活' : '淘汰'}</td>
-          <td>${player.hp}</td>
+          <td>${formatStaffHp(player.hp, state.turnOrder.length)}</td>
           <td>${player.consecutiveLeCount}/2</td>
           <td><span class="coord-badge">${player.position ? formatCoord(player.position) : '—'}</span></td>
           <td><small>诅咒 ∞ / 制杖 ∞ / 拆杖 ∞</small></td>
@@ -1419,7 +1439,7 @@ export function renderStaffReplayModal(data: StaffReplayView, ui: UiState): stri
 /** 制杖模式下的技能说明（诅咒在制杖模式中不存在无敌，不显示「无敌可挡」）。 */
 export function staffSkillDescription(skillId: SkillId): string {
   if (skillId === 'curse') {
-    return '对任意一格施放诅咒：格内有其他存活玩家时，他们各扣 0.5 点血量；诅咒自己所在格且格内无其他玩家时，自己扣 0.5 点血量；空格无事发生。公开目标格与结果。';
+    return '对任意一格施放诅咒：格内有其他存活玩家时，他们各扣 1/初始人数 点血量（2 人 0.5、3 人 1/3、4 人 0.25）；诅咒自己所在格且格内无其他玩家时，自己扣同等血量；空格无事发生。公开目标格与结果。';
   }
   return SKILLS[skillId].description;
 }
@@ -1534,7 +1554,7 @@ export function renderStaffRulesModal(): string {
             <ul class="rules-list">
               <li><b>拆杖</b>：选择<b>任意一格高度至少为 2</b> 的格子：清除该格<b>全部</b>的杖（不论属于谁，高度归 0），并且站在那一格上的<b>所有玩家</b>（包括施放者自己）<b>全部死亡</b>。没有次数限制，也不受距离限制。</li>
               <li><b>高度不足 2 不能选择</b>：高度为 0 或 1 的格子不能作为拆杖目标。</li>
-              <li><b>诅咒</b>：选择<b>任意一格</b>（不受高度、距离与自己的位置限制，无次数限制）。目标格内有其他存活玩家时，他们<b>各扣 0.5 点血量</b>（自己不受影响，即使同格）；若诅咒的是自己所在格且格内没有其他存活玩家，则<b>自己扣 0.5 点血量</b>；空格无事发生。血量 ≤ 0 即死亡。</li>
+              <li><b>诅咒</b>：选择<b>任意一格</b>（不受高度、距离与自己的位置限制，无次数限制）。目标格内有其他存活玩家时，他们<b>各扣 1/初始人数 点血量</b>（2 人局 0.5、3 人局 1/3、4 人局 0.25；即 N 人局需中 N 次诅咒才淘汰）（自己不受影响，即使同格）；若诅咒的是自己所在格且格内没有其他存活玩家，则<b>自己扣同等血量</b>；空格无事发生。血量 ≤ 0 即死亡。</li>
             </ul>
           </section>
 
@@ -1544,7 +1564,7 @@ export function renderStaffRulesModal(): string {
               <h3>死亡、胜负与信息</h3>
             </div>
             <ul class="rules-list">
-              <li><b>初始血量</b>：每人 1 点血量，受到诅咒扣 0.5，死亡后永久淘汰。</li>
+              <li><b>初始血量</b>：每人 1 点血量，每次受到诅咒扣 <b>1/初始人数</b>（2 人局 0.5、3 人局 1/3、4 人局 0.25，按开局人数固定，不随淘汰减少），中 N 次诅咒后死亡并永久淘汰。</li>
               <li><b>胜负</b>：只剩 1 名存活者时该玩家立即获胜；若一次结算后无存活者，则本局平局。</li>
               <li><b>公开信息</b>：每格的杖数、每根杖的归属、被攻击格「×」、阵亡玩家的公开位置、公开日志（包括被强制「了」时公开的坐标）对所有玩家可见；玩家自己的位置只有自己知道，其他玩家的当前位置隐藏。</li>
             </ul>
