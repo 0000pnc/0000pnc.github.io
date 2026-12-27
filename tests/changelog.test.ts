@@ -33,13 +33,11 @@ function entryText(version: string): string {
 }
 
 describe('版本更新日志', () => {
-  it('更新日志已整合为 3 个里程碑：v3.1（当前版本）、v2.0（历史版本）与 v1.0（初版）', () => {
-    expect(CURRENT_VERSION).toBe('v3.1');
+  it('v3.1 后的修订已合并为 v3.2 里程碑：v3.2（当前版本）、v3.1 / v2.0（历史版本）与 v1.0（初版）', () => {
+    expect(CURRENT_VERSION).toBe('v3.2');
     expect(RULES_VERSION).toBe('v1.0');
-    expect(CHANGELOG.map((entry) => entry.version)).toEqual(['v3.1', 'v2.0', 'v1.0']);
-    expect(CHANGELOG[0].tag).toBe('当前版本');
-    expect(CHANGELOG[1].tag).toBe('历史版本');
-    expect(CHANGELOG[2].tag).toBe('初版');
+    expect(CHANGELOG.map((entry) => entry.version)).toEqual(['v3.2', 'v3.1', 'v2.0', 'v1.0']);
+    expect(CHANGELOG.map((entry) => entry.tag)).toEqual(['当前版本', '历史版本', '历史版本', '初版']);
     expect(latestChangelog()).toBe(CHANGELOG[0]);
     expect(new Set(CHANGELOG.map((entry) => entry.version)).size).toBe(CHANGELOG.length);
   });
@@ -64,6 +62,30 @@ describe('版本更新日志', () => {
   });
 
   it('整合后的各里程碑保留玩家向关键改动，不包含 AI 或技术实现条目', () => {
+    const v32Text = entryText('v3.2');
+    expect(v32Text).toContain('可能位置集合');
+    expect(v32Text).toContain('诅咒');
+    expect(v32Text).toContain('8×8/10×10');
+    expect(v32Text).toContain('中心对称');
+    expect(v32Text).toContain('详情');
+    expect(v32Text).toContain('玩家类型');
+    expect(v32Text).toContain('技能');
+    expect(v32Text).toContain('血量');
+    expect(v32Text).toContain('薛定谔模式');
+    expect(v32Text).toContain('搜区');
+    expect(v32Text).toContain('查行列');
+    expect(v32Text).toContain('手电');
+    expect(v32Text).toContain('制杖');
+    expect(v32Text).toContain('结算');
+    expect(v32Text).toContain('放慢');
+    expect(v32Text).toContain('2×2');
+    expect(v32Text).toContain('思考');
+    expect(v32Text).toContain('阵亡');
+    expect(v32Text).toContain('可行集合');
+    expect(v32Text).not.toContain('AI');
+    expect(v32Text).not.toContain('测试');
+    expect(v32Text).not.toContain('工程');
+
     const v31Text = entryText('v3.1');
     expect(v31Text).toContain('薛定谔模式');
     expect(v31Text).toContain('可能位置集合');

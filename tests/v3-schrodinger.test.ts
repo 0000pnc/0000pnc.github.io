@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { allCoords } from '../src/engine/state';
+import { allCoords, coordKey } from '../src/engine/state';
 import {
   SCHRODINGER_MAX_PLAYERS,
   SCHRODINGER_SKILL_POOL,
@@ -9,9 +9,14 @@ import {
   generateShrinkBatches,
   getSchrodingerCurrentPlayer,
   getSchrodingerPrompt,
+  isSchrodingerAiOnly,
+  nextShrinkCells,
+  nextShrinkLeaderTurnNumber,
   playableCells,
   safeCellCount,
+  shouldWarnShrink,
   startSchrodingerAction,
+  startShrinkPending,
   submitSchrodingerAnswer,
   validateSchrodingerConfig,
   type SchrodingerState,
@@ -24,8 +29,13 @@ import {
 import {
   buildSchrodingerReplayViewFromState,
   renderPublicBoard,
+  renderSchrodingerFinalView,
   renderSchrodingerReplayModal,
+  renderSchrodingerTurnView,
 } from '../src/ui/schrodingerViews';
+import { renderBattleFxLayer } from '../src/ui/board';
+import { buildSchroReplayBattleFx } from '../src/ui/modeFx';
+import type { SchrodingerReplaySnapshot } from '../src/engine/schrodinger';
 import type { UiState } from '../src/ui/types';
 import { renderRulesModal } from '../src/ui/views';
 import { c } from './helpers';
@@ -138,28 +148,30 @@ describe('v3.0 薛定谔模式：配置与缩圈批次', () => {
     expect(validateSchrodingerConfig(nine)).toContain('2~8');
   });
 
-  it('缩圈批次：6x6 为 4+8+8 留中央 4x4；4x4 不缩；8x8/10x10 逐层缩到 4x4', () => {
+  it('缩圈批次：所有尺寸逐层缩到中央 2x2（6x6 为 4+8+8+4+8；4x4 为 4+8）', () => {
     const b6 = generateShrinkBatches(6);
-    expect(b6.map((batch) => batch.length)).toEqual([4, 8, 8]);
+    expect(b6.map((batch) => batch.length)).toEqual([4, 8, 8, 4, 8]);
     expect(b6[0].map((x) => `${x.row}${String.fromCharCode(97 + x.col)}`).sort()).toEqual(
       ['1a', '1f', '6a', '6f'].sort(),
     );
-    expect(new Set(b6.flat().map((x) => `${x.row},${x.col}`)).size).toBe(20);
+    expect(new Set(b6.flat().map((x) => `${x.row},${x.col}`)).size).toBe(32);
 
-    expect(generateShrinkBatches(4)).toEqual([]);
-    for (const size of [8, 10]) {
+    const b4 = generateShrinkBatches(4);
+    expect(b4.map((batch) => batch.length)).toEqual([4, 8]);
+    expect(new Set(b4.flat().map((x) => `${x.row},${x.col}`)).size).toBe(12);
+    for (const size of [6, 8, 10]) {
       const batches = generateShrinkBatches(size);
       const removed = new Set(batches.flat().map((x) => `${x.row},${x.col}`));
-      expect(size * size - removed.size).toBe(16);
-      // 最后剩下的一定是中央 4x4
+      expect(size * size - removed.size).toBe(4);
+      // 最后剩下的一定是中央 2x2
       const remaining = allCoords(size).filter((x) => !removed.has(`${x.row},${x.col}`));
       expect(
         remaining.every(
           (x) =>
-            x.row >= size / 2 - 1 &&
-            x.row <= size / 2 + 2 &&
-            x.col >= size / 2 - 2 &&
-            x.col <= size / 2 + 1,
+            x.row >= size / 2 &&
+            x.row <= size / 2 + 1 &&
+            x.col >= size / 2 - 1 &&
+            x.col <= size / 2,
         ),
       ).toBe(true);
     }
@@ -308,7 +320,7 @@ describe('v3.0 薛定谔模式：报告自洽、可能位置集合与错误惩�
     expect(replayHtml).toContain('公开位于 3c');
   });
 
-  it('手电报告阶段只高亮被照射的行/列，不显示其他内容', () => {
+  it('手电在全部人报完信息后才显示光束与被照玩家，并只显示一回合后消失', () => {
     const state = createSchrodingerGame(
       {
         boardSize: 6,
@@ -322,14 +334,155 @@ describe('v3.0 薛定谔模式：报告自洽、可能位置集合与错误惩�
     start(state, 'flashlight');
     expect(renderPublicBoard(state, null)).not.toContain('schro-cell--flashlight');
     answer(state, { kind: 'lineChoice', lineType: 'row', index: 2 }); // 第 3 行
+    // 报告过程中（每个人逐一报坐标）不高亮、不闪烁
+    expect(renderPublicBoard(state, null)).not.toContain('schro-cell--flashlight');
+    let guard = 0;
+    while (state.pending && guard < 10) {
+      guard += 1;
+      const prompt = getSchrodingerPrompt(state)!;
+      if (prompt.kind !== 'linePresence') break;
+      // 第一次渲染同一个人报告前后，棋盘都不应提前出现手电高亮
+      expect(renderPublicBoard(state, null)).not.toContain('schro-cell--flashlight');
+      answer(state, {
+        kind: 'linePresence',
+        inLine: true,
+        coord: prompt.playerId === 'p1' ? c('3a') : c('3c'),
+      });
+    }
+    expect(state.pending).toBeNull();
     const html = renderPublicBoard(state, null);
     const highlightedKeys = Array.from(
       html.matchAll(/class="[^"]*schro-cell--flashlight[^"]*"\s+data-coord="([^"]+)"/g),
       (match) => match[1],
     ).sort();
     expect(highlightedKeys).toEqual(['3a', '3b', '3c', '3d', '3e', '3f']);
-    expect(html).not.toContain('schro-reveal-tag');
-    expect(html).not.toContain('可能位置');
+    expect(html).toContain('schro-beam');
+    expect(html).toContain('schro-reveal-tag');
+    expect(html).toContain('甲 公开位于 3a');
+    expect(html).toContain('乙 公开位于 3c');
+
+    // 显示一回合后消失
+    const expires = state.lastFlashlightDisplay!.expiresAtTurn;
+    expect(state.turnNumber).toBeLessThan(expires);
+    const expired = structuredClone(state);
+    expired.turnNumber = expires;
+    const expiredHtml = renderPublicBoard(expired, null);
+    expect(expiredHtml).not.toContain('schro-cell--flashlight');
+    expect(expiredHtml).not.toContain('schro-reveal-tag');
+  });
+
+  it('8x8/10x10 缩圈：每一批都中心对称，且预告格子与实际缩掉格子完全一致', () => {
+    for (const size of [8, 10]) {
+      const state = createSchrodingerGame(
+        {
+          boardSize: size,
+          players: [
+            { name: '甲', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'human' },
+            { name: '乙', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'human' },
+          ],
+        },
+        FIXED_RNG,
+      );
+      const batchCount = state.shrinkBatches.length;
+      expect(batchCount).toBeGreaterThan(3);
+      for (let b = 0; b < batchCount; b += 1) {
+        const preview = nextShrinkCells(state);
+        expect(preview.length).toBeGreaterThan(0);
+        // 中心对称：每个格子的 180° 旋转对应格也在同一批中
+        for (const cell of preview) {
+          const opposite = { row: size + 1 - cell.row, col: size - 1 - cell.col };
+          expect(preview.some((item) => item.row === opposite.row && item.col === opposite.col)).toBe(true);
+        }
+        const before = new Set(state.removedCells.map(coordKey));
+        startShrinkPending(state);
+        expect(state.pending?.kind).toBe('shrink');
+        expect(state.pending?.params.shrinkBatchIndex).toBe(b);
+        let guard = 0;
+        while (state.pending && guard < 20) {
+          guard += 1;
+          getSchrodingerPrompt(state);
+          answer(state, { kind: 'shrinkSafe', safe: true });
+        }
+        expect(state.pending).toBeNull();
+        const removedNow = state.removedCells
+          .filter((cell) => !before.has(coordKey(cell)))
+          .map(coordKey)
+          .sort();
+        expect(removedNow).toEqual(preview.map(coordKey).sort());
+      }
+      expect(state.removedCells.length).toBe(size * size - 4);
+    }
+  });
+
+  it('缩圈按首位存活玩家的回合数推进：即使其他玩家被淘汰，第 9 个自己的回合前仍会缩圈', () => {
+    const state = createSchrodingerGame(
+      {
+        boardSize: 8,
+        players: Array.from({ length: 8 }, (_, i) => ({
+          name: `玩家${i + 1}`,
+          skillIds: ['bow', 'flashlight', 'curse'] as ['bow', 'flashlight', 'curse'],
+          controller: 'human' as const,
+        })),
+      },
+      FIXED_RNG,
+    );
+    // 复现 8 人局淘汰至 2 人：初始行动顺序首位为玩家5，玩家5 与玩家1 存活
+    state.turnOrder = ['p5', 'p6', 'p8', 'p2', 'p4', 'p7', 'p3', 'p1'];
+    for (const deadId of ['p6', 'p8', 'p2', 'p4', 'p7', 'p3']) {
+      const dead = state.players.find((p) => p.id === deadId)!;
+      dead.alive = false;
+      dead.hp = 0;
+    }
+    state.players.find((p) => p.id === 'p5')!.turnsTaken = 8; // 首位存活玩家已行动 8 次
+    state.players.find((p) => p.id === 'p1')!.turnsTaken = 7;
+    state.currentPlayerIndex = 7; // 玩家1 即将结束自己的第 8 回合
+    state.completedTurns = 23; // 总回合数远小于旧的 8×8 阈值
+    state.pendingTurnEnd = true;
+    expect(confirmSchrodingerTurn(state).ok).toBe(true);
+    // 轮到玩家5 的第 9 回合前：立即进入首次缩圈，而不是继续拖延到 64 个回合
+    expect(getSchrodingerCurrentPlayer(state).id).toBe('p5');
+    expect(state.pending?.kind).toBe('shrink');
+    expect(state.shrinkBatchesApplied).toBe(0);
+    expect(state.players.find((p) => p.id === 'p1')!.turnsTaken).toBe(8);
+    // 两名存活玩家都确认在安全区 → 应用第一批缩圈（8×8 四角）
+    answer(state, { kind: 'shrinkSafe', safe: true });
+    answer(state, { kind: 'shrinkSafe', safe: true });
+    expect(state.pending).toBeNull();
+    expect(state.shrinkBatchesApplied).toBe(1);
+    expect(state.removedCells).toHaveLength(4);
+    expect(shouldWarnShrink(state)).toBe(true);
+    expect(nextShrinkLeaderTurnNumber(state)).toBe(11);
+  });
+
+  it('眩晕的额外回合与跳过回合都会计入对应玩家的回合数', () => {
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: 'AI-甲', skillIds: ['stun', 'flashlight', 'curse'], controller: 'ai' },
+          { name: 'AI-乙', skillIds: ['flashlight', 'sprint', 'curse'], controller: 'ai' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    expect(state.turnOrder).toEqual(['p1', 'p2']);
+    // 眩晕：甲立即获得 2 个额外行动回合，乙接下来 2 个回合被跳过
+    expect(startSchrodingerAction(state, 'stun').ok).toBe(true);
+    expect(state.players[0].turnsTaken).toBe(1);
+    expect(state.currentPlayerIndex).toBe(0);
+    expect(state.players[0].extraTurns).toBe(1);
+    expect(state.players[1].stunSkipTurns).toBe(2);
+    // 甲用掉第 1 个额外行动回合后仍有第 2 个额外行动回合
+    expect(startSchrodingerAction(state, 'le').ok).toBe(true);
+    expect(state.players[0].turnsTaken).toBe(2);
+    expect(getSchrodingerCurrentPlayer(state).id).toBe('p1');
+    expect(state.players[1].turnsTaken).toBe(0);
+    // 甲的额外回合结束后轮到乙：乙的 2 个跳过回合计入乙的回合数
+    expect(startSchrodingerAction(state, 'le').ok).toBe(true);
+    expect(state.players[0].turnsTaken).toBe(3);
+    expect(state.players[1].turnsTaken).toBe(2);
+    expect(state.players[1].stunSkipTurns).toBe(0);
+    expect(getSchrodingerCurrentPlayer(state).id).toBe('p2');
   });
 
   it('缩圈：玩家自报不在安全区/无安全可能位置则直接死亡；安全区收缩并记入回放', () => {
@@ -343,7 +496,10 @@ describe('v3.0 薛定谔模式：报告自洽、可能位置集合与错误惩�
       },
       FIXED_RNG,
     );
-    state.completedTurns = 15; // 2 人局第 8 轮结束（16 回合）后第一次缩圈
+    // 首位存活玩家（甲）已完成 8 个自己的回合；乙即将结束其第 8 回合，随后轮到甲的第 9 回合前 → 首次缩圈
+    state.players[0].turnsTaken = 8;
+    state.players[1].turnsTaken = 7;
+    state.currentPlayerIndex = 1;
     state.players[0].possible = [c('1a')]; // 本批缩掉四角，甲只有 1a
     state.players[1].possible = [c('1a'), c('2b')]; // 乙有安全位置 2b
     state.pendingTurnEnd = true;
@@ -457,6 +613,75 @@ describe('v3.0 薛定谔模式：强化后的困难 AI', () => {
     expect(quadrantAnswer).toEqual({ kind: 'quadrant', quadrant: '左上' });
   });
 
+  it('对手仅剩单格且双方可能位置重叠在同一格时，直接普通攻击击杀而不是选择呐喊', () => {
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: 'AI-甲', skillIds: ['flashlight', 'sprint', 'stun'], controller: 'ai' },
+          { name: 'AI-乙', skillIds: ['flashlight', 'sprint', 'curse'], controller: 'ai' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    state.players[0].possible = [c('2b')];
+    state.players[1].possible = [c('2b')];
+    const action = chooseSchrodingerActionType(state, FIXED_RNG);
+    expect(action).toBe('normalAttack');
+    start(state, action);
+    let guard = 0;
+    while (state.pending && guard < 20) {
+      guard += 1;
+      answer(state, chooseSchrodingerPromptAnswer(state, getSchrodingerPrompt(state)!, FIXED_RNG));
+    }
+    expect(state.phase).toBe('gameOver');
+    expect(state.winnerIds).toEqual(['p1']);
+  });
+
+  it('对手仅剩单格、我方只能从与其重叠的可能位置攻击该格时，仍然直接攻击击杀而不是呐喊', () => {
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: 'AI-甲', skillIds: ['flashlight', 'sprint', 'stun'], controller: 'ai' },
+          { name: 'AI-乙', skillIds: ['flashlight', 'sprint', 'curse'], controller: 'ai' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    state.players[0].possible = [c('2b'), c('6f')]; // 能攻击 2b 的可能起点只有 2b 自身
+    state.players[1].possible = [c('2b')];
+    const action = chooseSchrodingerActionType(state, FIXED_RNG);
+    expect(action).not.toBe('shout');
+    expect(action).toBe('normalAttack');
+    start(state, action);
+    let guard = 0;
+    while (state.pending && guard < 20) {
+      guard += 1;
+      answer(state, chooseSchrodingerPromptAnswer(state, getSchrodingerPrompt(state)!, FIXED_RNG));
+    }
+    expect(state.phase).toBe('gameOver');
+    expect(state.winnerIds).toEqual(['p1']);
+  });
+
+  it('拥有补刀时不会故意普通攻击对手不可能在的格子来空挥触发补刀', () => {
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: 'AI-甲', skillIds: ['finisher', 'flashlight', 'sprint'], controller: 'ai' },
+          { name: 'AI-乙', skillIds: ['flashlight', 'sprint', 'curse'], controller: 'ai' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    state.players[0].possible = [c('6c')];
+    state.players[1].possible = [c('1a'), c('1b')]; // 普通攻击完全够不到
+    const action = chooseSchrodingerActionType(state, FIXED_RNG);
+    expect(action).not.toBe('normalAttack');
+    expect(action).not.toBe('finisherAttack');
+  });
+
   it('报告回答：有其他可能位置时不承认在攻击格/手电线上，并保持自洽', () => {
     const state = createSchrodingerGame(
       {
@@ -487,6 +712,704 @@ describe('v3.0 薛定谔模式：强化后的困难 AI', () => {
       targets: [c('1a')],
     });
     expect(lineAnswer).toEqual({ kind: 'linePresence', inLine: false });
+  });
+});
+
+describe('v3.1 薛定谔模式：回放手电/淘汰灰色与 AI 观战', () => {
+  it('回放显示手电光束与被照到的玩家；已淘汰玩家使用灰色样式', () => {
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: '甲', skillIds: ['flashlight', 'bow', 'sprint'], controller: 'human' },
+          { name: '乙', skillIds: ['flashlight', 'bow', 'sprint'], controller: 'human' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    start(state, 'flashlight');
+    answer(state, { kind: 'lineChoice', lineType: 'row', index: 2 }); // 第 3 行
+    let guard = 0;
+    while (state.pending && guard < 10) {
+      guard += 1;
+      const prompt = getSchrodingerPrompt(state)!;
+      if (prompt.kind !== 'linePresence') break;
+      answer(state, {
+        kind: 'linePresence',
+        inLine: true,
+        coord: prompt.playerId === 'p1' ? c('3a') : c('3c'),
+      });
+    }
+    expect(state.pending).toBeNull();
+    const step = state.replay[state.replay.length - 1];
+    expect(step.snapshot.flashlightLine).toMatchObject({
+      lineType: 'row',
+      index: 2,
+      actorId: 'p1',
+    });
+    expect(
+      step.snapshot.publicMarks.some(
+        (mark) => mark.kind === 'reveal' && mark.playerId === 'p1' && mark.coord.row === 3 && mark.coord.col === 0,
+      ),
+    ).toBe(true);
+    expect(
+      step.snapshot.publicMarks.some(
+        (mark) => mark.kind === 'reveal' && mark.playerId === 'p2' && mark.coord.row === 3 && mark.coord.col === 2,
+      ),
+    ).toBe(true);
+
+    const ui = {
+      replayOpen: true,
+      replayStep: state.replay.length - 1,
+      replayPlaying: false,
+      sharedReplay: null,
+    } as unknown as UiState;
+    const view = buildSchrodingerReplayViewFromState(state);
+    const replayHtml = renderSchrodingerReplayModal(view, ui);
+    expect(replayHtml).toContain('schro-beam');
+    expect(replayHtml).toContain('schro-beam--row');
+    expect(replayHtml).toContain('schro-cell-flashlight');
+    expect(replayHtml).toContain('schro-reveal-tag');
+    expect(replayHtml).toContain('甲 公开位于 3a');
+    expect(replayHtml).toContain('乙 公开位于 3c');
+    expect(replayHtml).toContain('replay-step-result');
+    // 回放右侧完整信息：玩家类型、技能、血量等，并提供时间线详情查看按钮
+    expect(replayHtml).toContain('replay-player-type');
+    expect(replayHtml).toContain('人类');
+    expect(replayHtml).toContain('手电');
+    expect(replayHtml).toContain('data-action="replay-step-detail"');
+    const detailHtml = renderSchrodingerReplayModal(view, {
+      ...ui,
+      replayDetailStep: state.replay.length - 1,
+    } as UiState);
+    expect(detailHtml).toContain('replay-detail-modal');
+    expect(detailHtml).toContain('完整操作结果');
+    expect(detailHtml).toContain('replay-detail-text');
+
+    // 已淘汰玩家在回放中使用灰色样式（表格行与公开坐标标记）
+    const deadView = structuredClone(view);
+    const deadSnapshot = deadView.replay[deadView.replay.length - 1].snapshot;
+    deadSnapshot.players[1].alive = false;
+    const deadHtml = renderSchrodingerReplayModal(deadView, ui);
+    expect(deadHtml).toContain('tr class="is-dead"');
+    expect(deadHtml).toContain('schro-reveal-tag--dead');
+  });
+
+  it('薛定谔模式取消 AI 观战：仅剩 AI 玩家时仍使用正常回合视图', () => {
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: 'AI-甲', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'ai' },
+          { name: 'AI-乙', skillIds: ['goldenBlade', 'sprint', 'spikes'], controller: 'ai' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    expect(isSchrodingerAiOnly(state)).toBe(true);
+    const action = chooseSchrodingerActionType(state, FIXED_RNG);
+    start(state, action);
+    let guard = 0;
+    while (state.pending && guard < 30) {
+      guard += 1;
+      const prompt = getSchrodingerPrompt(state)!;
+      answer(state, chooseSchrodingerPromptAnswer(state, prompt, FIXED_RNG));
+    }
+    const ui = {
+      error: null,
+      schroCrushCells: [],
+      pendingTurnEnd: false,
+    } as unknown as UiState;
+    const html = renderSchrodingerTurnView(state, ui);
+    expect(html).not.toContain('ai-spectate');
+    expect(html).not.toContain('AI 观战');
+    expect(html).toContain('schro-action-column');
+    expect(html).toContain('AI-甲');
+    expect(html).toContain('AI-乙');
+
+    // 对局结束的最后一击动画帧仍可用于播放最后一步动画，但不使用“观战”模式
+    const finalHtml = renderSchrodingerFinalView(state, ui);
+    expect(finalHtml).toContain('最后一击');
+    expect(finalHtml).not.toContain('AI 观战');
+  });
+});
+
+describe('v3.1 薛定谔模式：回放/局内搜区与查行列标注', () => {
+  const config: SchrodingerConfig = {
+    boardSize: 6,
+    players: [
+      { name: '甲', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'human' },
+      { name: '乙', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'human' },
+    ],
+  };
+  const specUi = { error: null, schroCrushCells: [] } as unknown as UiState;
+
+  it('搜区回放与观战高亮被搜玩家所在分区并标注目标', () => {
+    const state = createSchrodingerGame(config, FIXED_RNG);
+    start(state, 'searchArea');
+    answer(state, { kind: 'targetPlayer', targetId: 'p2' });
+    // 目标尚未报完分区前，不显示本次信息标注
+    expect(renderSchrodingerTurnView(state, specUi)).not.toContain('info-highlight');
+    answer(state, { kind: 'quadrant', quadrant: '右下' });
+    expect(state.pending).toBeNull();
+    const snapshot = state.replay[state.replay.length - 1].snapshot;
+    expect(snapshot.infoHighlight).toMatchObject({
+      kind: 'quadrant',
+      quadrant: '右下',
+      targetName: '乙',
+    });
+    const replayHtml = renderSchrodingerReplayModal(buildSchrodingerReplayViewFromState(state), {
+      replayOpen: true,
+      replayStep: state.replay.length - 1,
+      replayPlaying: false,
+      sharedReplay: null,
+    } as unknown as UiState);
+    expect(replayHtml).toContain('info-highlight--quadrant');
+    expect(replayHtml).toContain('乙 · 右下');
+    const liveHtml = renderSchrodingerTurnView(state, specUi);
+    expect(liveHtml).toContain('info-highlight--quadrant');
+    expect(liveHtml).toContain('乙 · 右下');
+    expect(liveHtml).toContain('class="info-highlight-layer"');
+    // 只显示一回合：到达失效回合后消失
+    const expires = state.lastInfoHighlight!.expiresAtTurn;
+    expect(state.turnNumber).toBeLessThan(expires);
+    const expired = structuredClone(state);
+    expired.turnNumber = expires;
+    expect(renderSchrodingerTurnView(expired, specUi)).not.toContain('info-highlight');
+  });
+
+  it('查行列回放与局内同时高亮目标的对应行/列与询问者的对应列/行', () => {
+    const state = createSchrodingerGame(config, FIXED_RNG);
+    start(state, 'inspectLine');
+    let guard = 0;
+    while (state.pending && guard < 10) {
+      guard += 1;
+      const prompt = getSchrodingerPrompt(state)!;
+      if (prompt.kind === 'targetPlayer') {
+        answer(state, { kind: 'targetPlayer', targetId: 'p2' });
+      } else if (prompt.kind === 'lineType') {
+        answer(state, { kind: 'lineType', lineType: 'row' });
+      } else if (prompt.kind === 'lineAnswer') {
+        // 全部人报完前不显示本次查行列标注
+        expect(renderSchrodingerTurnView(state, specUi)).not.toContain('info-highlight');
+        // 乙报告第 5 行；甲同时公开自己所在 b 列
+        answer(state, { kind: 'lineAnswer', index: prompt.lineType === 'row' ? 5 : 1 });
+      } else {
+        break;
+      }
+    }
+    expect(state.pending).toBeNull();
+    const snapshot = state.replay[state.replay.length - 1].snapshot;
+    expect(snapshot.infoHighlight).toMatchObject({
+      kind: 'lines',
+      targetName: '乙',
+      targetLineType: 'row',
+      targetIndex: 4,
+      actorName: '甲',
+      actorLineType: 'col',
+      actorIndex: 1,
+    });
+    const replayHtml = renderSchrodingerReplayModal(buildSchrodingerReplayViewFromState(state), {
+      replayOpen: true,
+      replayStep: state.replay.length - 1,
+      replayPlaying: false,
+      sharedReplay: null,
+    } as unknown as UiState);
+    expect(replayHtml).toContain('info-highlight--line');
+    expect(replayHtml).toContain('info-highlight--target');
+    expect(replayHtml).toContain('info-highlight--actor');
+    expect(replayHtml).toContain('乙 · 第 5 行');
+    expect(replayHtml).toContain('甲 · b 列');
+    expect(replayHtml.match(/info-highlight info-highlight--line/g)?.length).toBe(2);
+    const liveHtml = renderSchrodingerTurnView(state, specUi);
+    expect(liveHtml).toContain('info-highlight--line');
+    expect(liveHtml).toContain('乙 · 第 5 行');
+    expect(liveHtml).toContain('甲 · b 列');
+    const expires = state.lastInfoHighlight!.expiresAtTurn;
+    const expired = structuredClone(state);
+    expired.turnNumber = expires;
+    expect(renderSchrodingerTurnView(expired, specUi)).not.toContain('info-highlight');
+  });
+});
+
+describe('v3.1 薛定谔模式：被诅咒格子的紫色显示', () => {
+  it('局内与回放中诅咒格使用紫色标记而不是攻击“×”', () => {
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: '甲', skillIds: ['curse', 'bow', 'sprint'], controller: 'human' },
+          { name: '乙', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'human' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    start(state, 'curse');
+    answer(state, { kind: 'targetCoord', coord: c('2b') });
+    let guard = 0;
+    while (state.pending && guard < 10) {
+      guard += 1;
+      const prompt = getSchrodingerPrompt(state)!;
+      if (prompt.kind !== 'cellPresence') break;
+      answer(state, { kind: 'presence', inCells: false });
+    }
+    expect(state.pending).toBeNull();
+    const step = state.replay[state.replay.length - 1];
+    expect(
+      step.snapshot.publicMarks.some(
+        (mark) => mark.kind === 'curse' && mark.coord.row === 2 && mark.coord.col === 1,
+      ),
+    ).toBe(true);
+    expect(
+      step.snapshot.publicMarks.some(
+        (mark) => mark.kind === 'attack' && mark.coord.row === 2 && mark.coord.col === 1,
+      ),
+    ).toBe(false);
+    const replayHtml = renderSchrodingerReplayModal(buildSchrodingerReplayViewFromState(state), {
+      replayOpen: true,
+      replayStep: state.replay.length - 1,
+      replayPlaying: false,
+      sharedReplay: null,
+    } as unknown as UiState);
+    expect(replayHtml).toContain('schro-cell--cursed');
+    expect(replayHtml).not.toContain('schro-cell-curse');
+    const liveHtml = renderSchrodingerTurnView(state, {
+      error: null,
+      schroCrushCells: [],
+    } as unknown as UiState);
+    expect(liveHtml).toContain('schro-cell--cursed');
+    expect(liveHtml).not.toContain('schro-cell-curse');
+    // 诅咒标记只显示一回合
+    const curseMark = step.snapshot.publicMarks.find(
+      (mark) => mark.kind === 'curse' && mark.coord.row === 2 && mark.coord.col === 1,
+    );
+    expect(curseMark?.expiresAtTurn).toBeDefined();
+    const expired = structuredClone(state);
+    expired.turnNumber = curseMark!.expiresAtTurn!;
+    expect(
+      renderSchrodingerTurnView(expired, {
+        error: null,
+        schroCrushCells: [],
+      } as unknown as UiState),
+    ).not.toContain('schro-cell--cursed');
+  });
+
+  it('攻击“×”标记也只显示一回合后消失', () => {
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: '甲', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'human' },
+          { name: '乙', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'human' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    start(state, 'normalAttack');
+    answer(state, { kind: 'targetCoord', coord: c('2b') });
+    let guard = 0;
+    while (state.pending && guard < 10) {
+      guard += 1;
+      const prompt = getSchrodingerPrompt(state)!;
+      if (prompt.kind !== 'cellPresence') break;
+      answer(state, { kind: 'presence', inCells: false });
+    }
+    expect(state.pending).toBeNull();
+    const step = state.replay[state.replay.length - 1];
+    const attackMark = step.snapshot.publicMarks.find(
+      (mark) => mark.kind === 'attack' && mark.coord.row === 2 && mark.coord.col === 1,
+    );
+    expect(attackMark).toBeTruthy();
+    expect(attackMark?.expiresAtTurn).toBeDefined();
+    const activeHtml = renderSchrodingerTurnView(state, {
+      error: null,
+      schroCrushCells: [],
+    } as unknown as UiState);
+    expect(activeHtml).toContain('schro-cell--attacked');
+    const expired = structuredClone(state);
+    expired.turnNumber = attackMark!.expiresAtTurn!;
+    const expiredHtml = renderSchrodingerTurnView(expired, {
+      error: null,
+      schroCrushCells: [],
+    } as unknown as UiState);
+    expect(expiredHtml).not.toContain('schro-cell--attacked');
+  });
+
+  it('报告信息栏位于棋盘下方', () => {
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: '甲', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'human' },
+          { name: '乙', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'human' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    const html = renderSchrodingerTurnView(state, {
+      error: null,
+      schroCrushCells: [],
+    } as unknown as UiState);
+    const boardIndex = html.indexOf('schro-board-panel');
+    const reportIndex = html.indexOf('schro-report-box');
+    expect(boardIndex).toBeGreaterThan(-1);
+    expect(reportIndex).toBeGreaterThan(boardIndex);
+  });
+
+  it('缩圈预警位于棋盘下方、报告信息框上方', () => {
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: '甲', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'human' },
+          { name: '乙', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'human' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    // 把首位存活玩家的已进行回合数推到缩圈预警回合，触发预警横幅。
+    const leader = state.players.find((p) => p.id === state.turnOrder[0])!;
+    leader.turnsTaken = 6; // 轮到首位存活玩家：当前轮 = 6 + 1 = 7 = 首次缩圈（9）前两轮 → 预警
+    expect(shouldWarnShrink(state)).toBe(true);
+    expect(nextShrinkLeaderTurnNumber(state)).toBe(9);
+    const html = renderSchrodingerTurnView(state, {
+      error: null,
+      schroCrushCells: [],
+    } as unknown as UiState);
+    const boardIndex = html.indexOf('schro-board-panel');
+    const warningIndex = html.indexOf('shrink-banner shrink-banner--warning');
+    const reportIndex = html.indexOf('schro-report-box');
+    expect(boardIndex).toBeGreaterThan(-1);
+    expect(warningIndex).toBeGreaterThan(boardIndex);
+    expect(reportIndex).toBeGreaterThan(warningIndex);
+  });
+});
+
+describe('v3.2 薛定谔模式：击杀产生一回合阵亡公开标记', () => {
+  it('攻击击杀会在阵亡坐标写入 death publicMark，只显示一回合并进入回放快照', () => {
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: '甲', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'human' },
+          { name: '乙', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'human' },
+          { name: '丙', skillIds: ['sprint', 'invincible', 'bow'], controller: 'human' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    start(state, 'bow');
+    answer(state, { kind: 'targetCoord', coord: c('2b') });
+    let guard = 0;
+    while (state.pending && guard < 12) {
+      guard += 1;
+      const prompt = getSchrodingerPrompt(state)!;
+      if (prompt.kind !== 'cellPresence') break;
+      if (prompt.playerId === 'p2') {
+        answer(state, { kind: 'presence', inCells: true, coord: c('2b') });
+      } else {
+        answer(state, { kind: 'presence', inCells: false });
+      }
+    }
+    expect(state.pending).toBeNull();
+    expect(state.players[1].alive).toBe(false);
+    const deathMark = state.publicMarks.find((mark) => mark.kind === 'death');
+    expect(deathMark).toBeTruthy();
+    expect(deathMark!.coord).toEqual(c('2b'));
+    expect(deathMark!.label).toBe('乙');
+    expect(deathMark!.playerId).toBe('p2');
+    expect(deathMark!.expiresAtTurn).toBeGreaterThan(state.turnNumber);
+    // 回放快照包含阵亡公开标记
+    const step = state.replay[state.replay.length - 1];
+    expect(
+      step.snapshot.publicMarks.some(
+        (mark) => mark.kind === 'death' && mark.coord.row === 2 && mark.coord.col === 1,
+      ),
+    ).toBe(true);
+    // 局内棋盘在阵亡格显示阵亡标记（紫色框 + ✕）
+    const liveUi = { error: null, schroCrushCells: [] } as unknown as UiState;
+    const liveHtml = renderSchrodingerTurnView(state, liveUi);
+    expect(liveHtml).toMatch(/schro-cell--death[^"]*" data-coord="2b"|data-coord="2b"[^>]*schro-cell--death/);
+    expect(liveHtml).toContain('schro-cell-death');
+    expect(liveHtml).toContain('阵亡公开位置：乙');
+    // 一回合后过期：不再渲染
+    const expired = structuredClone(state);
+    expired.turnNumber = deathMark!.expiresAtTurn!;
+    const expiredHtml = renderSchrodingerTurnView(expired, liveUi);
+    expect(expiredHtml).not.toContain('schro-cell--death');
+    expect(expiredHtml).not.toContain('schro-cell-death');
+    // 回放同样显示阵亡公开标记
+    const replayHtml = renderSchrodingerReplayModal(buildSchrodingerReplayViewFromState(state), {
+      replayOpen: true,
+      replayStep: state.replay.length - 1,
+      replayPlaying: false,
+      sharedReplay: null,
+    } as unknown as UiState);
+    expect(replayHtml).toContain('schro-cell--death');
+    expect(replayHtml).toContain('schro-cell-death');
+  });
+});
+
+describe('v3.2 薛定谔模式：查行列 / 搜区 / 手电与经典一致的动态效果', () => {
+  const baseSnapshot = (over: Partial<SchrodingerReplaySnapshot>): SchrodingerReplaySnapshot => ({
+    boardSize: 6,
+    turnNumber: 1,
+    completedTurns: 1,
+    currentPlayerIndex: 0,
+    players: [],
+    removedCells: [],
+    shrinkBatchesApplied: 0,
+    nextShrinkCells: [],
+    publicMarks: [],
+    flashlightLine: null,
+    infoHighlight: null,
+    ...over,
+  });
+  const stepOf = (label: string, snapshot: SchrodingerReplaySnapshot) => ({
+    index: 0,
+    kind: 'action' as const,
+    actorId: 'p1',
+    actorName: '甲',
+    label,
+    detail: label,
+    snapshot,
+  });
+
+  it('手电：贯穿光束 + 整行/列格子脉冲 + 公开浮标，不暴露行动者坐标', () => {
+    const fx = buildSchroReplayBattleFx(
+      stepOf(
+        '手电 第 2 行',
+        baseSnapshot({ flashlightLine: { lineType: 'row', index: 1, actorId: 'p1', actorName: '甲' } }),
+      ),
+      null,
+    );
+    expect(fx).not.toBeNull();
+    expect(fx!.actionType).toBe('flashlight');
+    expect(fx!.from).toBeNull();
+    expect(fx!.cells).toHaveLength(6);
+    expect(fx!.infoLabel).toBe('手电！');
+    const html = renderBattleFxLayer(fx, 6);
+    expect(html).toContain('data-fx="flashlight"');
+    expect(html).toContain('fx-beam fx-beam--row');
+    expect(html).toContain('fx-floating-label');
+    expect(html).toContain('手电！');
+    expect((html.match(/fx-cell-pulse/g) ?? []).length).toBe(6);
+  });
+
+  it('搜区：目标分区全部格子脉冲 + 分区中心扫描环与「搜区！」浮标', () => {
+    const fx = buildSchroReplayBattleFx(
+      stepOf(
+        '搜区 乙→右下',
+        baseSnapshot({
+          infoHighlight: {
+            kind: 'quadrant',
+            quadrant: '右下',
+            actorId: 'p1',
+            actorName: '甲',
+            targetId: 'p2',
+            targetName: '乙',
+          },
+        }),
+      ),
+      null,
+    );
+    expect(fx!.actionType).toBe('searchArea');
+    expect(fx!.from).toBeNull();
+    expect(fx!.cells).toHaveLength(9);
+    const html = renderBattleFxLayer(fx, 6);
+    expect(html).toContain('data-fx="searchArea"');
+    expect(html).toContain('fx-scan');
+    expect(html).toContain('搜区！');
+    expect((html.match(/fx-cell-pulse/g) ?? []).length).toBe(9);
+  });
+
+  it('查行列：目标行/列（金色）与行动者行/列（青色）双光束 + 扫描环', () => {
+    const fx = buildSchroReplayBattleFx(
+      stepOf(
+        '查行列 乙 位于第 2 行',
+        baseSnapshot({
+          infoHighlight: {
+            kind: 'lines',
+            targetId: 'p2',
+            targetName: '乙',
+            targetLineType: 'row',
+            targetIndex: 1,
+            actorId: 'p1',
+            actorName: '甲',
+            actorLineType: 'col',
+            actorIndex: 2,
+          },
+        }),
+      ),
+      null,
+    );
+    expect(fx!.actionType).toBe('inspectLine');
+    expect(fx!.from).toBeNull();
+    expect(fx!.beams).toEqual([
+      { lineType: 'row', lineIndex: 1, tone: 'target' },
+      { lineType: 'col', lineIndex: 2, tone: 'actor' },
+    ]);
+    // 行与列相交一格，共 6 + 6 - 1 = 11 格
+    expect(fx!.cells).toHaveLength(11);
+    const html = renderBattleFxLayer(fx, 6);
+    expect(html).toContain('data-fx="inspectLine"');
+    expect(html).toContain('fx-beam--row fx-beam--target');
+    expect(html).toContain('fx-beam--col fx-beam--actor');
+    expect(html).toContain('fx-scan');
+    expect(html).toContain('查行列！');
+  });
+
+  it('攻击与击杀：目标格脉冲、命中爆裂与击杀闪光；局内传入 battleFx 时渲染到棋盘上', () => {
+    const fx = buildSchroReplayBattleFx(
+      stepOf(
+        '弓箭 2b',
+        baseSnapshot({
+          players: [{ id: 'p2', name: '乙', alive: false } as SchrodingerReplaySnapshot['players'][number]],
+          publicMarks: [
+            { kind: 'attack', coord: c('2b'), expiresAtTurn: 3 },
+            { kind: 'death', coord: c('2b'), label: '乙', playerId: 'p2', expiresAtTurn: 3 },
+          ],
+        }),
+      ),
+      baseSnapshot({ players: [{ id: 'p2', name: '乙', alive: true } as SchrodingerReplaySnapshot['players'][number]] }),
+    );
+    expect(fx!.actionType).toBe('normalAttack');
+    expect(fx!.target).toEqual(c('2b'));
+    expect(fx!.killedIds).toEqual(['p2']);
+    const html = renderBattleFxLayer(fx, 6);
+    expect(html).toContain('data-fx="normalAttack"');
+    expect(html).toContain('fx-hit-burst');
+    expect(html).toContain('fx-kill-flash');
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: '甲', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'human' },
+          { name: '乙', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'human' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    const liveHtml = renderSchrodingerTurnView(state, {
+      error: null,
+      schroCrushCells: [],
+      battleFx: fx,
+    } as unknown as UiState);
+    expect(liveHtml).toContain('board-fx-layer');
+    expect(liveHtml).toContain('data-fx="normalAttack"');
+  });
+
+  it('回放布局：控制区位于棋盘下方，右侧玩家表直接列出可行集合（可能位置集合）与血量', () => {
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: '甲', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'human' },
+          { name: '乙', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'human' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    start(state, 'le'); // 了无需报告，直接结算
+    expect(state.pending).toBeNull();
+    const html = renderSchrodingerReplayModal(buildSchrodingerReplayViewFromState(state), {
+      replayOpen: true,
+      replayStep: state.replay.length - 1,
+      replayPlaying: false,
+      sharedReplay: null,
+    } as unknown as UiState);
+    const boardIdx = html.indexOf('replay-board-panel');
+    const controlsIdx = html.indexOf('panel replay-controls');
+    const sideIdx = html.indexOf('class="replay-side"');
+    expect(boardIdx).toBeGreaterThan(-1);
+    expect(controlsIdx).toBeGreaterThan(boardIdx);
+    expect(sideIdx).toBeGreaterThan(controlsIdx);
+    // 可行集合列直接显示在右侧玩家表内，不需要横向滚动
+    expect(sideIdx).toBeGreaterThan(-1);
+    expect(html.indexOf('schro-possible-cell')).toBeGreaterThan(sideIdx);
+    expect(html).toContain('可能位置集合（可行集合）');
+    expect(html).toContain('schro-possible-text');
+    expect(html).toContain('<th>血量</th>');
+    expect(html).toContain('hp-badge');
+  });
+});
+
+describe('v3.1 薛定谔模式：AI 制止对手呐喊', () => {
+  it('对手已开始呐喊或接近靠呐喊获胜时，AI 不再对喊（除非自己立即获胜）', () => {
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: 'AI-甲', skillIds: ['flashlight', 'sprint', 'curse'], controller: 'ai' },
+          { name: 'AI-乙', skillIds: ['flashlight', 'sprint', 'curse'], controller: 'ai' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    state.players[0].possible = [c('1a')];
+    state.players[1].possible = [c('6f')];
+    state.players[0].normalAttacksPerformed = 2;
+    state.players[1].shoutStreak = 1;
+    state.players[1].victoryPoints = 0;
+    for (let seed = 1; seed <= 5; seed += 1) {
+      const action = chooseSchrodingerActionType(state, () => (seed % 4) / 4 + 0.05);
+      expect(action).not.toBeNull();
+      expect(action).not.toBe('shout');
+    }
+    // 若自己再喊一次即可直接获胜，仍然立即获胜
+    state.players[0].shoutStreak = 1;
+    state.players[0].victoryPoints = 2;
+    expect(chooseSchrodingerActionType(state, () => 0.5)).toBe('shout');
+  });
+});
+
+describe('v3.1 薛定谔模式：AI 不做无意义的信息询问', () => {
+  it('对手可能位置已收敛到单格时，AI 不再选择搜区或查行列', () => {
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: 'AI-甲', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'ai' },
+          { name: 'AI-乙', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'ai' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    state.players[0].possible = [c('1a')];
+    state.players[1].possible = [c('3c')];
+    for (let seed = 1; seed <= 6; seed += 1) {
+      const action = chooseSchrodingerActionType(state, () => (seed % 5) / 5 + 0.05);
+      expect(action).not.toBeNull();
+      expect(action).not.toBe('searchArea');
+      expect(action).not.toBe('inspectLine');
+    }
+  });
+});
+
+describe('v3.1 薛定谔模式：AI 对诅咒致死风险的考虑', () => {
+  it('半血时对手的诅咒会对可能位置集合带来可评估的致死风险，可能位置越少风险越高', () => {
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: 'AI-甲', skillIds: ['bow', 'curse', 'sprint'], controller: 'ai' },
+          { name: 'AI-乙', skillIds: ['bow', 'curse', 'sprint'], controller: 'ai' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    state.players[0].hp = 0.5;
+    const small = _schrodingerAiHelpers.curseGuessRisk(state, 'p1', [c('1a'), c('1b')]);
+    const large = _schrodingerAiHelpers.curseGuessRisk(
+      state,
+      'p1',
+      allCoords(6).slice(0, 12),
+    );
+    expect(small).toBeGreaterThan(0);
+    expect(large).toBeGreaterThan(0);
+    expect(small).toBeGreaterThan(large);
+    state.players[0].hp = 1;
+    expect(_schrodingerAiHelpers.curseGuessRisk(state, 'p1', [c('1a'), c('1b')])).toBe(0);
   });
 });
 

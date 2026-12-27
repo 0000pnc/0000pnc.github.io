@@ -96,6 +96,8 @@ export type SchrodingerPlayer = {
   skills: SchrodingerSkill[];
   /** 当前可能位置集合（始终非空，除非已死亡）。 */
   possible: Coord[];
+  /** 已结束的自己的回合数（含眩晕跳过回合与眩晕额外回合），用于按首位存活玩家的回合数计算缩圈。 */
+  turnsTaken: number;
   consecutiveLeCount: number;
   invincibleTurns: number;
   extraTurns: number;
@@ -107,11 +109,13 @@ export type SchrodingerPlayer = {
 };
 
 export type SchrodingerMark = {
-  kind: 'attack' | 'reveal' | 'death';
+  kind: 'attack' | 'curse' | 'reveal' | 'death';
   coord: Coord;
   label?: string;
   /** reveal 标记对应的玩家（用于回放按玩家编号/颜色显示，并在隐藏移动后清除旧的公开坐标）。 */
   playerId?: string;
+  /** 攻击「×」与诅咒标记的失效回合（不含）：到 turnNumber >= expiresAtTurn 后不再显示，只保留一回合。 */
+  expiresAtTurn?: number;
 };
 
 export type SchrodingerReplayPlayer = {
@@ -130,6 +134,29 @@ export type SchrodingerReplayPlayer = {
   searchUsesLeft: number;
 };
 
+export type SchrodingerInfoHighlight =
+  | {
+      kind: 'quadrant';
+      quadrant: Quadrant;
+      actorId: string;
+      actorName: string;
+      targetId: string;
+      targetName: string;
+    }
+  | {
+      kind: 'lines';
+      targetId: string;
+      targetName: string;
+      targetLineType: LineType;
+      /** 0 起的行/列序号。 */
+      targetIndex: number;
+      actorId: string;
+      actorName: string;
+      actorLineType: LineType;
+      /** 0 起的行/列序号。 */
+      actorIndex: number;
+    };
+
 export type SchrodingerReplaySnapshot = {
   boardSize: number;
   turnNumber: number;
@@ -140,6 +167,15 @@ export type SchrodingerReplaySnapshot = {
   shrinkBatchesApplied: number;
   nextShrinkCells: Coord[];
   publicMarks: SchrodingerMark[];
+  /** 该步骤为「手电」时，记录被照射的行/列（供回放与 AI 观战显示光束与受照玩家）。 */
+  flashlightLine?: {
+    lineType: LineType;
+    index: number;
+    actorId: string;
+    actorName: string;
+  } | null;
+  /** 该步骤为「搜区 / 查行列」时，记录公开报告中确认的分区或双方行列（供回放与观战标注）。 */
+  infoHighlight?: SchrodingerInfoHighlight | null;
 };
 
 export type SchrodingerReplayStep = {
@@ -239,6 +275,29 @@ export type SchrodingerState = {
   shrinkBatches: Coord[][];
   shrinkBatchesApplied: number;
   publicMarks: SchrodingerMark[];
+  /** 最近一次已结算「手电」的照射行/列；仅在对应回放快照中展示，下一次行动/缩圈后清空。 */
+  replayFlashlight: {
+    lineType: LineType;
+    index: number;
+    actorId: string;
+    actorName: string;
+  } | null;
+  /** 最近一次已结算「搜区 / 查行列」的公开结果标注；仅在对应回放快照中展示。 */
+  replayInfoHighlight: SchrodingerInfoHighlight | null;
+  /** 局内展示的最近一次搜区 / 查行列公开结果：全部人报完后显示一回合（到 expiresAtTurn 失效）。 */
+  lastInfoHighlight: {
+    highlight: SchrodingerInfoHighlight;
+    expiresAtTurn: number;
+  } | null;
+  /** 局内展示的最近一次手电结果（光束与被照到的玩家）：全部人报完后显示一回合。 */
+  lastFlashlightDisplay: {
+    lineType: LineType;
+    index: number;
+    actorId: string;
+    actorName: string;
+    revealed: Array<{ coord: Coord; label?: string; playerId?: string }>;
+    expiresAtTurn: number;
+  } | null;
   replay: SchrodingerReplayStep[];
   nextPendingId: number;
 };
@@ -317,10 +376,11 @@ function coordSetKey(coords: Coord[]): string {
     .join(',');
 }
 
-/** 生成缩圈批次：逐层（外→内）先 4 个角，再与角正交相邻的 8 格，再每次 8 格；最终留下 4×4。 */
+/** 生成缩圈批次：逐层（外→内）先 4 个角，再与角正交相邻的 8 格，再每次 8 格；最终留下中央 2×2。 */
 export function generateShrinkBatches(boardSize: number): Coord[][] {
   const batches: Coord[][] = [];
-  const layers = Math.max(0, boardSize / 2 - 2);
+  // 4×4 也会继续缩圈：先缩 4 个角，再缩剩下 8 格，最终保留中央 2×2。
+  const layers = Math.max(0, boardSize / 2 - 1);
   for (let layer = 0; layer < layers; layer += 1) {
     const min = 1 + layer;
     const max = boardSize - layer;
@@ -359,10 +419,30 @@ export function generateShrinkBatches(boardSize: number): Coord[][] {
       }
     }
     if (adjacent.length > 0) batches.push(adjacent);
-    // 当前外圈剩余格子，每次最多 8 个（按顺时针环顺序）
+    // 当前外圈剩余格子按中心对称配对，每批取 4 对（8 格）：
+    // 每一批都关于棋盘中心 180° 对称，且与预警/回放快照中的 nextShrinkCells 完全一致。
     const remaining = ring.filter((coord) => !removed.has(coordKey(coord)));
-    for (let i = 0; i < remaining.length; i += 8) {
-      batches.push(remaining.slice(i, i + 8));
+    const visited = new Set<string>();
+    const oppositePairs: Coord[][] = [];
+    for (const cell of remaining) {
+      const key = coordKey(cell);
+      if (visited.has(key)) continue;
+      visited.add(key);
+      const opposite: Coord = {
+        row: boardSize + 1 - cell.row,
+        col: boardSize - 1 - cell.col,
+      };
+      const oppositeKey = coordKey(opposite);
+      if (oppositeKey === key) {
+        oppositePairs.push([cell]);
+        continue;
+      }
+      visited.add(oppositeKey);
+      oppositePairs.push([cell, opposite]);
+    }
+    for (let i = 0; i < oppositePairs.length; i += 4) {
+      const batch = oppositePairs.slice(i, i + 4).flat();
+      if (batch.length > 0) batches.push(batch);
     }
   }
   return batches;
@@ -384,6 +464,7 @@ export function createSchrodingerGame(config: SchrodingerConfig, rng: Rng = Math
       usesLeft: initialSkillUses(skillId),
     })),
     possible: baseCells.map(cloneCoord),
+    turnsTaken: 0,
     consecutiveLeCount: 0,
     invincibleTurns: 0,
     extraTurns: 0,
@@ -420,6 +501,10 @@ export function createSchrodingerGame(config: SchrodingerConfig, rng: Rng = Math
     shrinkBatches: generateShrinkBatches(boardSize),
     shrinkBatchesApplied: 0,
     publicMarks: [],
+    replayFlashlight: null,
+    replayInfoHighlight: null,
+    lastInfoHighlight: null,
+    lastFlashlightDisplay: null,
     replay: [],
     nextPendingId: 1,
   };
@@ -429,7 +514,7 @@ export function createSchrodingerGame(config: SchrodingerConfig, rng: Rng = Math
     pushLog(
       state,
       'system',
-      `本局共有 ${state.shrinkBatches.length} 次缩圈，最终安全区为中央 4×4；第 ${SCHRODINGER_INITIAL_ROUNDS + 1} 轮开始前第一次缩圈。`,
+      `本局共有 ${state.shrinkBatches.length} 次缩圈，最终安全区为中央 2×2；首位存活玩家的第 ${SCHRODINGER_INITIAL_ROUNDS + 1} 个自己的回合开始前第一次缩圈（之后每 ${SCHRODINGER_ROUND_STEP} 轮一批，跳过与额外回合均计入）。`,
     );
   }
   return state;
@@ -452,6 +537,12 @@ function playerById(state: SchrodingerState, id: string): SchrodingerPlayer {
 export function getSchrodingerCurrentPlayer(state: SchrodingerState): SchrodingerPlayer {
   const id = state.turnOrder[state.currentPlayerIndex];
   return getSchrodingerPlayer(state, id);
+}
+
+/** 仅剩 AI 玩家：所有存活玩家均为 AI（含全 AI 对局，以及人类玩家全部淘汰后）。 */
+export function isSchrodingerAiOnly(state: SchrodingerState): boolean {
+  const alive = state.players.filter((player) => player.alive);
+  return alive.length > 0 && alive.every((player) => player.isAi);
 }
 
 export function getSchrodingerAlivePlayers(state: SchrodingerState): SchrodingerPlayer[] {
@@ -501,22 +592,63 @@ function safeCellsForBatch(state: SchrodingerState, batchIndex: number): Coord[]
   return allCoords(state.boardSize).filter((coord) => !removed.has(coordKey(coord)));
 }
 
-export function nextShrinkThreshold(state: SchrodingerState): number | null {
-  if (state.shrinkBatchesApplied >= state.shrinkBatches.length) return null;
-  return state.initialPlayerCount * (SCHRODINGER_INITIAL_ROUNDS + SCHRODINGER_ROUND_STEP * state.shrinkBatchesApplied);
+/** 按初始行动顺序，第一位仍存活的玩家（每一轮从他/她的回合开始）。 */
+export function getShrinkLeader(state: SchrodingerState): SchrodingerPlayer | null {
+  for (const id of state.turnOrder) {
+    const player = playerById(state, id);
+    if (player.alive) return player;
+  }
+  return null;
 }
 
-/** 距下一次缩圈是否已进入“提前两轮提醒”窗口。 */
-export function shouldWarnShrink(state: SchrodingerState): boolean {
-  const threshold = nextShrinkThreshold(state);
-  if (threshold === null) return false;
-  const lead = state.initialPlayerCount * SCHRODINGER_ROUND_STEP;
-  return state.completedTurns >= threshold - lead;
+/**
+ * 当前所处的「轮」号：以首位仍存活玩家的回合数为准。
+ * 轮到该玩家时为其下一次（即将开始的）回合数；轮到其他存活玩家时为其刚完成的回合数。
+ */
+export function currentRoundNumber(state: SchrodingerState): number {
+  const leader = getShrinkLeader(state);
+  if (!leader) return 1;
+  const currentId = state.turnOrder[state.currentPlayerIndex];
+  return leader.turnsTaken + (currentId === leader.id ? 1 : 0);
 }
 
 export function nextShrinkRoundNumber(state: SchrodingerState): number | null {
   if (state.shrinkBatchesApplied >= state.shrinkBatches.length) return null;
   return SCHRODINGER_INITIAL_ROUNDS + 1 + SCHRODINGER_ROUND_STEP * state.shrinkBatchesApplied;
+}
+
+/** 下一批缩圈实际发生在首位存活玩家的第几个自己的回合开始前。 */
+export function nextShrinkLeaderTurnNumber(state: SchrodingerState): number | null {
+  const round = nextShrinkRoundNumber(state);
+  const leader = getShrinkLeader(state);
+  if (round === null || !leader) return null;
+  return Math.max(round, leader.turnsTaken + 1);
+}
+
+/** 兼容导出：返回下一批缩圈对应的轮次阈值。 */
+export function nextShrinkThreshold(state: SchrodingerState): number | null {
+  return nextShrinkRoundNumber(state);
+}
+
+/**
+ * 是否已到缩圈时点：仅在首位仍存活玩家的回合即将开始、且其回合数达到 9 / 11 / 13… 时触发。
+ * 其他玩家被淘汰不会延后缩圈；眩晕跳过回合与额外回合都会计入该玩家的回合数。
+ */
+export function isShrinkDue(state: SchrodingerState): boolean {
+  if (state.phase === 'gameOver' || state.pending?.kind === 'shrink') return false;
+  const round = nextShrinkRoundNumber(state);
+  const leader = getShrinkLeader(state);
+  if (round === null || !leader) return false;
+  const currentId = state.turnOrder[state.currentPlayerIndex];
+  if (currentId !== leader.id) return false;
+  return leader.turnsTaken + 1 >= round;
+}
+
+/** 距下一次缩圈是否已进入“提前两轮提醒”窗口（以首位存活玩家的回合数为准）。 */
+export function shouldWarnShrink(state: SchrodingerState): boolean {
+  const round = nextShrinkRoundNumber(state);
+  if (round === null) return false;
+  return currentRoundNumber(state) >= round - SCHRODINGER_ROUND_STEP;
 }
 
 export function nextShrinkCells(state: SchrodingerState): Coord[] {
@@ -1520,6 +1652,7 @@ function validateShrinkRound(state: SchrodingerState, pending: SchrodingerPendin
 
   const label = `缩圈：缩掉 ${batch.map(formatCoord).join('、')}`;
   const detail = collectLogsFrom(state, pending.logStartId).join(' ');
+  state.replayFlashlight = null;
   pushReplayStep(
     state,
     'shrink',
@@ -1535,11 +1668,8 @@ function validateShrinkRound(state: SchrodingerState, pending: SchrodingerPendin
     state.pendingTurnEnd = false;
     return ok(state);
   }
-  // 如果缩圈导致连续跨过阈值（例如多次跳过回合），继续下一次缩圈
-  const nextThreshold = nextShrinkThreshold(state);
-  if (nextThreshold !== null && state.completedTurns >= nextThreshold) {
-    startShrinkPending(state);
-  }
+  // 如果缩圈结算时已经跨过下一批缩圈时点（例如跳过回合使首位玩家回合数连跨两轮），继续下一次缩圈
+  maybeStartShrink(state);
   return ok(state);
 }
 
@@ -1625,11 +1755,15 @@ function playersReportingInCells(
   return result;
 }
 
+export type SchrodingerDeathMarkInput = { coord: Coord; label: string; playerId: string };
+
 function addAttackMarks(
   state: SchrodingerState,
   attacked: Coord[],
   reveals: Array<{ coord: Coord; label?: string; playerId?: string }> = [],
   hiddenMoverId?: string,
+  cursed: Coord[] = [],
+  killed: SchrodingerDeathMarkInput[] = [],
 ): void {
   const newRevealPlayerIds = new Set(
     reveals.map((item) => item.playerId).filter((id): id is string => !!id),
@@ -1642,14 +1776,37 @@ function addAttackMarks(
     if (mark.playerId && hiddenMoverId && mark.playerId === hiddenMoverId) return false;
     return true;
   });
-  const deaths = state.publicMarks.filter((mark) => mark.kind === 'death');
-  const keptAttacks =
-    attacked.length > 0 || reveals.length > 0
-      ? []
-      : state.publicMarks.filter((mark) => mark.kind === 'attack');
+  const activeAttackOrCurse = (mark: SchrodingerMark): boolean =>
+    mark.expiresAtTurn === undefined || state.turnNumber < mark.expiresAtTurn;
+  const newDeathPlayerIds = new Set(killed.map((item) => item.playerId));
+  // 阵亡公开标记同样只保留一回合（到 expiresAtTurn 失效）。
+  const keptDeaths = state.publicMarks.filter(
+    (mark) =>
+      mark.kind === 'death' &&
+      activeAttackOrCurse(mark) &&
+      !(mark.playerId && newDeathPlayerIds.has(mark.playerId)),
+  );
+  const hasNewBoardMarks = attacked.length > 0 || reveals.length > 0 || cursed.length > 0;
+  const keptAttacks = hasNewBoardMarks
+    ? []
+    : state.publicMarks.filter((mark) => mark.kind === 'attack' && activeAttackOrCurse(mark));
+  const keptCurses = hasNewBoardMarks
+    ? []
+    : state.publicMarks.filter((mark) => mark.kind === 'curse' && activeAttackOrCurse(mark));
+  const expiresAtTurn = state.turnNumber + 2;
   state.publicMarks = [
     ...keptAttacks,
-    ...uniqueSortedCoords(attacked).map((coord) => ({ kind: 'attack' as const, coord: cloneCoord(coord) })),
+    ...uniqueSortedCoords(attacked).map((coord) => ({
+      kind: 'attack' as const,
+      coord: cloneCoord(coord),
+      expiresAtTurn,
+    })),
+    ...keptCurses,
+    ...uniqueSortedCoords(cursed).map((coord) => ({
+      kind: 'curse' as const,
+      coord: cloneCoord(coord),
+      expiresAtTurn,
+    })),
     ...keptReveals,
     ...reveals.map((item) => ({
       kind: 'reveal' as const,
@@ -1657,7 +1814,14 @@ function addAttackMarks(
       ...(item.label ? { label: item.label } : {}),
       ...(item.playerId ? { playerId: item.playerId } : {}),
     })),
-    ...deaths,
+    ...keptDeaths,
+    ...killed.map((item) => ({
+      kind: 'death' as const,
+      coord: cloneCoord(item.coord),
+      label: item.label,
+      playerId: item.playerId,
+      expiresAtTurn,
+    })),
   ];
 }
 
@@ -1675,15 +1839,24 @@ function finalizeAction(
 ): SchrodingerResult {
   const actor = getSchrodingerPlayer(state, pending.actorId);
   const actionType = pending.actionType!;
+  state.replayFlashlight = null;
+  state.replayInfoHighlight = null;
   const labelParts: string[] = [];
   const killed: SchrodingerPlayer[] = [];
   const blocked: SchrodingerPlayer[] = [];
   let outcomeText = '';
   let attacked: Coord[] = [];
+  let cursed: Coord[] = [];
   let reveals: Array<{ coord: Coord; label?: string; playerId?: string }> = [];
   let hiddenMoverId: string | undefined;
 
-  const hitOne = (target: SchrodingerPlayer, cause: string, lethal: boolean): void => {
+  const killMarks: SchrodingerDeathMarkInput[] = [];
+  const hitOne = (
+    target: SchrodingerPlayer,
+    cause: string,
+    lethal: boolean,
+    coord?: Coord,
+  ): void => {
     if (!target.alive) return;
     if (target.invincibleTurns > 0) {
       pushLog(state, 'combat', `${target.name} 处于无敌状态，挡下了${cause}。`);
@@ -1693,9 +1866,17 @@ function finalizeAction(
     if (lethal) {
       killPlayer(state, target, cause);
       killed.push(target);
+      if (coord) {
+        killMarks.push({ coord: cloneCoord(coord), label: target.name, playerId: target.id });
+      }
     } else {
       const died = halfHit(state, target, cause);
-      if (died) killed.push(target);
+      if (died) {
+        killed.push(target);
+        if (coord) {
+          killMarks.push({ coord: cloneCoord(coord), label: target.name, playerId: target.id });
+        }
+      }
     }
   };
 
@@ -1728,7 +1909,7 @@ function finalizeAction(
       if (schrodingerPlayerHasSkill(actor, 'returnSpear')) {
         const occupants = playersReportingInCell(state, resolved, origin).filter((p) => p.id !== actor.id);
         attacked = [origin];
-        for (const target of occupants) hitOne(target, '「回马枪」攻击出发点', true);
+        for (const target of occupants) hitOne(target, '「回马枪」攻击出发点', true, origin);
         outcomeText = describeHitSummary(killed, blocked);
         pushLog(
           state,
@@ -1774,6 +1955,18 @@ function finalizeAction(
       const answer = resolved[target.id];
       const quadrant = answer && answer.kind === 'quadrant' ? answer.quadrant : '左上';
       actor.searchUsesLeft -= 1;
+      state.replayInfoHighlight = {
+        kind: 'quadrant',
+        quadrant,
+        actorId: actor.id,
+        actorName: actor.name,
+        targetId: target.id,
+        targetName: target.name,
+      };
+      state.lastInfoHighlight = {
+        highlight: { ...state.replayInfoHighlight },
+        expiresAtTurn: state.turnNumber + 2,
+      };
       labelParts.push(`搜区 ${target.name}→${quadrant}`);
       pushLog(
         state,
@@ -1790,6 +1983,23 @@ function finalizeAction(
       const actorAnswer = resolved[actor.id];
       const targetLineText = formatLineAnswer(lineType, targetAnswer);
       const actorLineText = formatLineAnswer(opposite, actorAnswer);
+      if (targetAnswer?.kind === 'lineAnswer' && actorAnswer?.kind === 'lineAnswer') {
+        state.replayInfoHighlight = {
+          kind: 'lines',
+          targetId: target.id,
+          targetName: target.name,
+          targetLineType: lineType,
+          targetIndex: lineType === 'row' ? targetAnswer.index - 1 : targetAnswer.index,
+          actorId: actor.id,
+          actorName: actor.name,
+          actorLineType: opposite,
+          actorIndex: opposite === 'row' ? actorAnswer.index - 1 : actorAnswer.index,
+        };
+        state.lastInfoHighlight = {
+          highlight: { ...state.replayInfoHighlight },
+          expiresAtTurn: state.turnNumber + 2,
+        };
+      }
       labelParts.push(`查行列 ${target.name} ${targetLineText}`);
       pushLog(
         state,
@@ -1802,6 +2012,12 @@ function finalizeAction(
       const lineType = pending.params.lineType ?? 'row';
       const index = pending.params.index ?? 0;
       const lineText = lineType === 'row' ? `第 ${index + 1} 行` : ` ${COL_LETTERS[index]} 列`;
+      state.replayFlashlight = {
+        lineType,
+        index,
+        actorId: actor.id,
+        actorName: actor.name,
+      };
       labelParts.push(`手电 ${lineText}`);
       const revealed: string[] = [];
       for (const player of getSchrodingerOrderedPlayers(state)) {
@@ -1812,6 +2028,18 @@ function finalizeAction(
           reveals.push({ coord: answer.coord, label: player.name, playerId: player.id });
         }
       }
+      state.lastFlashlightDisplay = {
+        lineType,
+        index,
+        actorId: actor.id,
+        actorName: actor.name,
+        revealed: reveals.map((item) => ({
+          coord: cloneCoord(item.coord),
+          ...(item.label ? { label: item.label } : {}),
+          ...(item.playerId ? { playerId: item.playerId } : {}),
+        })),
+        expiresAtTurn: state.turnNumber + 2,
+      };
       pushLog(
         state,
         'skill',
@@ -1827,7 +2055,11 @@ function finalizeAction(
     case 'bow':
     case 'curse': {
       const target = pending.params.target!;
-      attacked = [target];
+      if (actionType === 'curse') {
+        cursed = [target];
+      } else {
+        attacked = [target];
+      }
       const occupants = playersReportingInCell(state, resolved, target);
       reveals = occupants.map((p) => ({ coord: target, label: p.name, playerId: p.id }));
       if (actionType === 'curse') {
@@ -1840,7 +2072,7 @@ function finalizeAction(
           targets.push(actor);
         }
         for (const targetPlayer of targets) {
-          hitOne(targetPlayer, '「诅咒」扣血', false);
+          hitOne(targetPlayer, '「诅咒」扣血', false, target);
         }
         outcomeText =
           targets.length > 0
@@ -1858,7 +2090,7 @@ function finalizeAction(
         const hitTargets: SchrodingerPlayer[] = [...others];
         if (others.length === 0 && actorInside) hitTargets.push(actor);
         for (const targetPlayer of hitTargets) {
-          hitOne(targetPlayer, '攻击命中', true);
+          hitOne(targetPlayer, '攻击命中', true, target);
         }
         outcomeText = describeHitSummary(killed, blocked);
         if (actionType === 'goldenBlade') {
@@ -1915,7 +2147,7 @@ function finalizeAction(
         const selfCoord = pending.params.coord!;
         reveals.push({ coord: selfCoord, label: actor.name, playerId: actor.id });
       }
-      for (const item of occupants) hitOne(item.player, '范围攻击命中', true);
+      for (const item of occupants) hitOne(item.player, '范围攻击命中', true, item.coord);
       outcomeText = describeHitSummary(killed, blocked);
       const name = actionType === 'heavyStrike' ? '重击' : actionType === 'spikes' ? '尖刺' : '大压';
       labelParts.push(
@@ -1984,8 +2216,14 @@ function finalizeAction(
   if (actionType !== 'shout' && actor.alive) actor.shoutStreak = 0;
   if (actionType !== 'le' && actor.alive) actor.consecutiveLeCount = 0;
 
-  if (attacked.length > 0 || reveals.length > 0 || hiddenMoverId) {
-    addAttackMarks(state, attacked, reveals, hiddenMoverId);
+  if (
+    attacked.length > 0 ||
+    cursed.length > 0 ||
+    reveals.length > 0 ||
+    hiddenMoverId ||
+    killMarks.length > 0
+  ) {
+    addAttackMarks(state, attacked, reveals, hiddenMoverId, cursed, killMarks);
   }
 
   const label = labelParts.join(' · ') || describeActionName(actionType);
@@ -2093,15 +2331,11 @@ function nextAliveIndex(state: SchrodingerState, fromIndex: number): number {
 }
 
 function maybeStartShrink(state: SchrodingerState): void {
-  if (state.phase === 'gameOver') return;
-  const threshold = nextShrinkThreshold(state);
-  if (threshold === null) return;
-  if (state.completedTurns >= threshold) {
-    startShrinkPending(state);
-  }
+  if (isShrinkDue(state)) startShrinkPending(state);
 }
 
 export function startShrinkPending(state: SchrodingerState): void {
+  if (state.phase === 'gameOver' || state.pending) return;
   const batchIndex = state.shrinkBatchesApplied;
   if (batchIndex >= state.shrinkBatches.length) return;
   const batch = state.shrinkBatches[batchIndex];
@@ -2145,6 +2379,7 @@ function finishSchrodingerTurnAfterAction(
   forceEndExtraTurns = false,
 ): void {
   const current = actor ?? getSchrodingerCurrentPlayer(state);
+  current.turnsTaken += 1;
   if (current.alive) {
     if (current.invincibleTurns > 0) current.invincibleTurns -= 1;
   }
@@ -2163,6 +2398,7 @@ function finishSchrodingerTurnAfterAction(
     if (next.alive) {
       while (next.stunSkipTurns > 0) {
         next.stunSkipTurns -= 1;
+        next.turnsTaken += 1;
         pushLog(
           state,
           'stun',
@@ -2231,11 +2467,20 @@ function captureSnapshot(state: SchrodingerState): SchrodingerReplaySnapshot {
     removedCells: state.removedCells.map(cloneCoord),
     shrinkBatchesApplied: state.shrinkBatchesApplied,
     nextShrinkCells: nextShrinkCells(state),
-    publicMarks: state.publicMarks.map((mark) => ({
-      kind: mark.kind,
-      coord: cloneCoord(mark.coord),
-      ...(mark.label ? { label: mark.label } : {}),
-    })),
+    publicMarks: state.publicMarks
+      .filter(
+        (mark) =>
+          mark.expiresAtTurn === undefined || state.turnNumber < mark.expiresAtTurn,
+      )
+      .map((mark) => ({
+        kind: mark.kind,
+        coord: cloneCoord(mark.coord),
+        ...(mark.label ? { label: mark.label } : {}),
+        ...(mark.playerId ? { playerId: mark.playerId } : {}),
+        ...(mark.expiresAtTurn !== undefined ? { expiresAtTurn: mark.expiresAtTurn } : {}),
+      })),
+    flashlightLine: state.replayFlashlight ? { ...state.replayFlashlight } : null,
+    infoHighlight: state.replayInfoHighlight ? { ...state.replayInfoHighlight } : null,
   };
 }
 
@@ -2256,6 +2501,9 @@ function pushReplayStep(
     detail,
     snapshot: captureSnapshot(state),
   });
+  // 手电光束与搜区/查行列标注只属于刚刚记录的这一步；后续步骤不再沿用。
+  state.replayFlashlight = null;
+  state.replayInfoHighlight = null;
 }
 
 // ---------------------------------------------------------------------------

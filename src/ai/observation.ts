@@ -27,9 +27,11 @@ import {
   coordKey,
   coordsInCol,
   coordsInRow,
+  diagonalNeighbors,
   getCurrentPicker,
   getCurrentPlayer,
   manhattan,
+  orthogonalNeighbors,
   quadrantOf,
   requirePlayer,
 } from '../engine/state';
@@ -281,6 +283,53 @@ function applyEvent(state: GameState, tracker: Tracker, event: PublicEvent): voi
         candidates,
         exact: candidates !== null && candidates.length === 1,
       });
+      return;
+    }
+
+    case 'attack_declared': {
+      // 公开攻击方式与目标/方向会暴露攻击者的可能起点：
+      // - 普通攻击/补刀只能打自己所在格或上下左右相邻格；
+      // - 金刀只能打斜对角相邻格；
+      // - 大压从起点沿一个方向覆盖 1~3 格，由首格与方向反推起点；
+      // - 弓箭/诅咒可打任意格，重击/尖刺已公开确切位置，这里不额外限制。
+      const previous = map.get(event.actorId) ?? unknownBelief();
+      let origins: Coord[] | null = null;
+      if ((event.kind === 'normalAttack' || event.kind === 'finisherAttack') && event.target) {
+        origins = [
+          { ...event.target },
+          ...orthogonalNeighbors(event.target, size),
+        ];
+      } else if (event.kind === 'goldenBlade' && event.target) {
+        origins = diagonalNeighbors(event.target, size);
+      } else if (event.kind === 'crush' && event.direction && event.cells && event.cells.length > 0) {
+        const delta: Record<string, [number, number]> = {
+          up: [-1, 0],
+          right: [0, 1],
+          down: [1, 0],
+          left: [0, -1],
+        };
+        const [dr, dc] = delta[event.direction];
+        const origin = {
+          row: event.cells[0].row - dr,
+          col: event.cells[0].col - dc,
+        };
+        if (
+          origin.row >= 1 &&
+          origin.row <= size &&
+          origin.col >= 0 &&
+          origin.col < size
+        ) {
+          origins = [origin];
+        }
+      }
+      if (!origins || origins.length === 0) return;
+      const allowed = new Set(origins.map(coordKey));
+      const next = previous.candidates
+        ? previous.candidates.filter((coord) => allowed.has(coordKey(coord)))
+        : origins;
+      if (next.length > 0) {
+        map.set(event.actorId, { candidates: next, exact: next.length === 1 });
+      }
       return;
     }
 

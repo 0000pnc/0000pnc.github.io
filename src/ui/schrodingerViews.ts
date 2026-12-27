@@ -12,6 +12,7 @@ import {
 import {
   SCHRODINGER_SKILL_POOL,
   SchrodingerPlayer,
+  SchrodingerInfoHighlight,
   SchrodingerPrompt,
   SchrodingerReplaySnapshot,
   SchrodingerReplayStep,
@@ -22,6 +23,7 @@ import {
   getSchrodingerPrompt,
   getSchrodingerPlayer,
   nextShrinkCells,
+  nextShrinkLeaderTurnNumber,
   nextShrinkRoundNumber,
   playableCells,
   schrodingerRequiredVictoryPoints,
@@ -31,7 +33,17 @@ import {
 } from '../engine/schrodinger';
 import { SKILLS, SKILL_ORDER } from '../engine/skillRules';
 import type { SharedReplay } from '../share/replayLink';
+import { lineLabel } from '../engine/infoRules';
+import {
+  renderBattleFxLayer,
+  renderInfoHighlightLayer,
+  renderSpectateFxLayer,
+  type InfoBoardHighlight,
+  type SpectateFxMark,
+} from './board';
 import { escapeHtml, cx } from './dom';
+import { buildSchroReplayBattleFx } from './modeFx';
+import { renderReplayDetailModal, replayPlayerTypeLabel } from './replayDetail';
 import { icon, SKILL_ICONS, type IconName } from './icons';
 import { colorVars, tokenMarkup } from './theme';
 import type { UiState } from './types';
@@ -102,6 +114,7 @@ function playerCard(state: SchrodingerState, player: SchrodingerPlayer, currentI
 function renderPublicBoard(
   state: SchrodingerState | null,
   snapshot: SchrodingerReplaySnapshot | null,
+  fxHtml = '',
 ): string {
   const boardSize = snapshot?.boardSize ?? state?.boardSize ?? 6;
   const removed = new Set((snapshot?.removedCells ?? state?.removedCells ?? []).map(coordKey));
@@ -115,24 +128,47 @@ function renderPublicBoard(
             ),
           )
         : new Set<string>();
-  const marks = snapshot?.publicMarks ?? state?.publicMarks ?? [];
+  const rawMarks = snapshot?.publicMarks ?? state?.publicMarks ?? [];
+  // 攻击 / 诅咒 / 阵亡公开标记均只显示一回合（带 expiresAtTurn 的标记到期后不再渲染）。
+  const marks = snapshot
+    ? rawMarks
+    : rawMarks.filter(
+        (mark) =>
+          mark.expiresAtTurn === undefined ||
+          state === null ||
+          state.turnNumber < mark.expiresAtTurn,
+      );
   const attacks = new Set(marks.filter((m) => m.kind === 'attack').map((m) => coordKey(m.coord)));
-  // 游戏内棋盘不显示“已公开坐标”标记（只在回放里显示，并以玩家编号与颜色标识）。
-  // 薛定谔模式手电报告阶段：仅高亮正在照射的那一行/列，不显示任何其他内容。
-  const flashlightCells = new Set<string>();
-  if (
+  const curses = new Set(marks.filter((m) => m.kind === 'curse').map((m) => coordKey(m.coord)));
+  // 局内手电：仅在全部玩家报完信息后展示一回合；报告过程中不高亮，也不随每次回答重绘闪烁。
+  const activeFlashlight =
     !snapshot &&
-    state?.pending?.kind === 'action' &&
-    state.pending.actionType === 'flashlight'
-  ) {
-    const lineType = state.pending.params.lineType;
-    const lineIndex = state.pending.params.index;
-    if (lineType && typeof lineIndex === 'number') {
-      for (const coord of allCoords(boardSize)) {
-        const inLine = lineType === 'row' ? coord.row === lineIndex + 1 : coord.col === lineIndex;
-        if (inLine) flashlightCells.add(coordKey(coord));
-      }
+    state?.lastFlashlightDisplay &&
+    state.turnNumber < state.lastFlashlightDisplay.expiresAtTurn
+      ? state.lastFlashlightDisplay
+      : null;
+  const flashlightCells = new Set<string>();
+  if (activeFlashlight) {
+    for (const coord of allCoords(boardSize)) {
+      const inLine =
+        activeFlashlight.lineType === 'row'
+          ? coord.row === activeFlashlight.index + 1
+          : coord.col === activeFlashlight.index;
+      if (inLine) flashlightCells.add(coordKey(coord));
     }
+  }
+  const liveReveals = new Map<string, Array<{ seat: number; name: string; alive: boolean }>>();
+  for (const item of activeFlashlight?.revealed ?? []) {
+    const key = coordKey(item.coord);
+    let seat = item.playerId
+      ? (state?.players.findIndex((player) => player.id === item.playerId) ?? -1)
+      : -1;
+    if (seat < 0 && item.label) {
+      seat = state?.players.findIndex((player) => player.name === item.label) ?? -1;
+    }
+    if (seat < 0) seat = 0;
+    const name = item.label ?? state?.players[seat]?.name ?? `玩家${seat + 1}`;
+    liveReveals.set(key, [...(liveReveals.get(key) ?? []), { seat, name, alive: true }]);
   }
   const deaths = new Map<string, string[]>();
   for (const mark of marks) {
@@ -151,35 +187,57 @@ function renderPublicBoard(
       const isRemoved = removed.has(key);
       const isPreview = previewCells.has(key) && !isRemoved;
       const deathNames = deaths.get(key) ?? [];
+      const revealPlayers = liveReveals.get(key) ?? [];
       return `
         <div class="${cx(
           'schro-cell',
           isRemoved && 'schro-cell--removed',
           isPreview && 'schro-cell--preview',
           attacks.has(key) && 'schro-cell--attacked',
+          curses.has(key) && 'schro-cell--cursed',
           flashlightCells.has(key) && 'schro-cell--flashlight',
+          revealPlayers.length > 0 && 'schro-cell--revealed',
           deathNames.length > 0 && 'schro-cell--death',
         )}" data-coord="${key}">
           <span class="schro-cell-coord">${key}</span>
-          ${attacks.has(key) ? '<span class="schro-cell-attack" title="被攻击的格子">×</span>' : ''}
+          ${!curses.has(key) && attacks.has(key) ? '<span class="schro-cell-attack" title="被攻击的格子">×</span>' : ''}
           ${isRemoved ? '<span class="schro-cell-removed-mark" title="已缩掉的格子">✕</span>' : ''}
+          ${flashlightCells.has(key) ? `<span class="schro-cell-flashlight" title="手电照射">${icon('flashlight')}</span>` : ''}
+          ${revealPlayers.length ? `<span class="schro-cell-reveals">${revealPlayers.map((item) => `<span class="schro-reveal-tag" style="${colorVars(item.seat)}" title="${escapeHtml(item.name)} 公开位于 ${key}">${item.seat + 1}</span>`).join('')}</span>` : ''}
           ${deathNames.length > 0 ? `<span class="schro-cell-death" title="阵亡公开位置：${escapeHtml(deathNames.join('、'))}">${icon('close')}</span>` : ''}
         </div>`;
     })
     .join('');
 
+  const beamHtml = activeFlashlight
+    ? (() => {
+        const start = (activeFlashlight.index / boardSize) * 100;
+        const span = 100 / boardSize;
+        const style =
+          activeFlashlight.lineType === 'row'
+            ? `top:calc(${start}% + 2px);height:calc(${span}% - 4px);`
+            : `left:calc(${start}% + 2px);width:calc(${span}% - 4px);`;
+        return `<span class="schro-beam schro-beam--${activeFlashlight.lineType}" style="${style}" aria-hidden="true"><b>${icon('flashlight')} 手电</b></span>`;
+      })()
+    : '';
+  const activeInfo = snapshot
+    ? snapshot.infoHighlight
+    : state?.lastInfoHighlight && state.turnNumber < state.lastInfoHighlight.expiresAtTurn
+      ? state.lastInfoHighlight.highlight
+      : null;
+  const infoHtml = renderInfoHighlightLayer(schroInfoHighlights(activeInfo), boardSize);
   return `
     <div class="schro-board-wrap">
       <div class="schro-board-top">
         <span></span>
-        <div class="schro-col-labels" style="grid-template-columns:repeat(${boardSize},1fr)">
+        <div class="schro-col-labels" style="grid-template-columns:repeat(${boardSize},minmax(0,1fr))">
           ${letters.map((letter) => `<span>${letter}</span>`).join('')}
         </div>
       </div>
       <div class="schro-board-main">
         <div class="schro-row-labels">${rows.map((row) => `<span>${row}</span>`).join('')}</div>
-        <div class="schro-board" style="grid-template-columns:repeat(${boardSize},1fr)">
-          ${cells}
+        <div class="schro-board" style="--schro-size:${boardSize};grid-template-columns:repeat(${boardSize},minmax(0,1fr));grid-template-rows:repeat(${boardSize},minmax(0,1fr));">
+          ${cells}${beamHtml}${infoHtml}${fxHtml}
         </div>
       </div>
     </div>`;
@@ -197,16 +255,17 @@ function renderShrinkBanner(state: SchrodingerState): string {
   const round = nextShrinkRoundNumber(state);
   const cells = nextShrinkCells(state);
   if (round === null || cells.length === 0) {
-    return `<div class="shrink-banner shrink-banner--done"><span class="shrink-badge">${icon('domain')} 安全区</span><span>所有缩圈已完成，剩余中央 4×4 安全区。</span></div>`;
+    return `<div class="shrink-banner shrink-banner--done"><span class="shrink-badge">${icon('domain')} 安全区</span><span>所有缩圈已完成，剩余中央 2×2 安全区。</span></div>`;
   }
   if (!shouldWarnShrink(state)) return '';
   const leader = state.turnOrder
     .map((id) => getSchrodingerPlayer(state, id))
     .find((p) => p.alive);
+  const leaderTurn = nextShrinkLeaderTurnNumber(state) ?? round;
   return `
     <div class="shrink-banner shrink-banner--warning" role="status">
       <span class="shrink-badge">${icon('domain')} 缩圈预警</span>
-      <span>下一次缩圈：<b>${leader ? escapeHtml(leader.name) : '首位存活玩家'} 的第 ${round} 回合开始前（第 ${round} 轮开始前）</b>；本批将缩掉：<b>${escapeHtml(coordText(cells))}</b>。棋盘上已标出即将缩掉的格子。</span>
+      <span>下一次缩圈：<b>${leader ? escapeHtml(leader.name) : '首位存活玩家'} 的第 ${leaderTurn} 回合开始前（第 ${round} 轮开始前）</b>；本批将缩掉：<b>${escapeHtml(coordText(cells))}</b>。棋盘上已标出即将缩掉的格子。</span>
     </div>`;
 }
 
@@ -398,7 +457,7 @@ function renderActionPanel(state: SchrodingerState, ui: UiState): string {
             <div><span class="eyebrow">报告阶段</span><h2>${state.pending.kind === 'shrink' ? '缩圈确认' : '等待报告完成'}</h2></div>
             <span class="panel-kicker">按顺序回答</span>
           </div>
-          <p class="selection-desc">请所有玩家依次在棋盘上方的「报告信息」框回答。全部玩家报完后系统统一检验：不自洽的玩家扣 0.5 血并重新报告；行动者的报告导致自己死亡会取消行动并直接进入下一位玩家。</p>
+          <p class="selection-desc">请所有玩家依次在棋盘下方的「报告信息」框回答。全部玩家报完后系统统一检验：不自洽的玩家扣 0.5 血并重新报告；行动者的报告导致自己死亡会取消行动并直接进入下一位玩家。</p>
         </div>
       </aside>`;
   }
@@ -542,6 +601,210 @@ function renderActionButton(
     </button>`;
 }
 
+function schroSnapshotFromState(state: SchrodingerState): SchrodingerReplaySnapshot {
+  return {
+    boardSize: state.boardSize,
+    turnNumber: state.turnNumber,
+    completedTurns: state.completedTurns,
+    currentPlayerIndex: state.currentPlayerIndex,
+    players: state.players.map((player) => ({
+      id: player.id,
+      name: player.name,
+      isAi: player.isAi,
+      hp: player.hp,
+      alive: player.alive,
+      skills: player.skills.map((entry) => ({ ...entry })),
+      possible: player.possible.map((coord) => ({ ...coord })),
+      victoryPoints: player.victoryPoints,
+      normalAttacksPerformed: player.normalAttacksPerformed,
+      shoutStreak: player.shoutStreak,
+      invincibleTurns: player.invincibleTurns,
+      consecutiveLeCount: player.consecutiveLeCount,
+      searchUsesLeft: player.searchUsesLeft,
+    })),
+    removedCells: state.removedCells.map((coord) => ({ ...coord })),
+    shrinkBatchesApplied: state.shrinkBatchesApplied,
+    nextShrinkCells: nextShrinkCells(state).map((coord) => ({ ...coord })),
+    publicMarks: state.publicMarks.map((mark) => ({
+      kind: mark.kind,
+      coord: { ...mark.coord },
+      ...(mark.label ? { label: mark.label } : {}),
+      ...(mark.playerId ? { playerId: mark.playerId } : {}),
+    })),
+    flashlightLine: state.replayFlashlight ? { ...state.replayFlashlight } : null,
+    infoHighlight: state.replayInfoHighlight ? { ...state.replayInfoHighlight } : null,
+  };
+}
+
+function buildSchroSpectateFxMarks(
+  snapshot: SchrodingerReplaySnapshot,
+  prev: SchrodingerReplaySnapshot | null,
+): SpectateFxMark[] {
+  const marks: SpectateFxMark[] = [];
+  const prevRevealKeys = new Set<string>();
+  const prevDeathKeys = new Set<string>();
+  for (const mark of prev?.publicMarks ?? []) {
+    const key = `${mark.kind}:${coordKey(mark.coord)}:${mark.label ?? ''}`;
+    if (mark.kind === 'reveal') prevRevealKeys.add(key);
+    if (mark.kind === 'death') prevDeathKeys.add(key);
+  }
+  for (const mark of snapshot.publicMarks) {
+    const key = `${mark.kind}:${coordKey(mark.coord)}:${mark.label ?? ''}`;
+    if (mark.kind === 'attack') marks.push({ coord: mark.coord, tone: 'attack' });
+    else if (mark.kind === 'curse') marks.push({ coord: mark.coord, tone: 'curse' });
+    else if (mark.kind === 'death' && !prevDeathKeys.has(key)) marks.push({ coord: mark.coord, tone: 'death' });
+    else if (mark.kind === 'reveal' && !prevRevealKeys.has(key)) marks.push({ coord: mark.coord, tone: 'reveal' });
+  }
+  const prevRemoved = new Set((prev?.removedCells ?? []).map(coordKey));
+  for (const coord of snapshot.removedCells) {
+    if (!prevRemoved.has(coordKey(coord))) marks.push({ coord, tone: 'shrink' });
+  }
+  return marks;
+}
+
+type SchroFallbackPlayer = { id: string; name: string; isAi?: boolean; aiDifficulty?: 'easy' | 'normal' | 'hard' };
+
+function renderSchroReplayPlayersTable(
+  snapshot: SchrodingerReplaySnapshot,
+  fallbackPlayers: SchroFallbackPlayer[] = [],
+): string {
+  const rows = snapshot.players
+    .map((player) => {
+      const fallback = fallbackPlayers.find((item) => item.id === player.id);
+      const isAi = player.isAi ?? fallback?.isAi;
+      const typeLabel = replayPlayerTypeLabel(isAi, isAi ? 'hard' : undefined);
+      const seat = snapshot.players.findIndex((item) => item.id === player.id);
+      return `
+        <tr class="${cx(!player.alive && 'is-dead')}">
+          <td>
+            <span class="replay-player-cell">
+              ${tokenMarkup(player.name, seat, { size: 'xs', title: player.name, extraClass: player.alive ? '' : 'token--fallen' })}
+              <span>
+                <b>${escapeHtml(player.name)}</b>
+                <small class="replay-player-meta"><em class="replay-player-type ${isAi === true ? 'is-ai' : isAi === false ? 'is-human' : 'is-unknown'}">${escapeHtml(typeLabel)}</em><span>${escapeHtml(escapedSkills(player))}</span></small>
+                <small class="replay-player-stats">胜点 ${player.victoryPoints} · 普攻 ${player.normalAttacksPerformed} · 无敌 ${player.invincibleTurns} · 连续了 ${player.consecutiveLeCount}/2</small>
+              </span>
+            </span>
+          </td>
+          <td><span class="ref-status ${player.alive ? 'ref-status--alive' : 'ref-status--dead'}">${player.alive ? '存活' : '淘汰'}</span></td>
+          <td><span class="hp-badge${player.hp <= 0 ? ' is-zero' : ''}">${player.hp}</span></td>
+          <td class="schro-possible-cell"><span class="schro-possible-text">${escapeHtml(possibleText(player))}</span></td>
+        </tr>`;
+    })
+    .join('');
+  return `<table class="ref-table replay-table schro-replay-table">
+    <thead>
+      <tr><th>玩家 / 类型 / 战绩</th><th>状态</th><th>血量</th><th>可能位置集合（可行集合）</th></tr>
+    </thead>
+    <tbody>${rows}</tbody>
+  </table>`;
+}
+
+/** 对局结束后的最后一击动画帧：展示最终公开棋盘与最后一步公开行动结果，随后自动进入结算页。 */
+export function renderSchrodingerFinalView(state: SchrodingerState, _ui: UiState): string {
+  const steps = state.replay;
+  const latest = steps.length > 0 ? steps[steps.length - 1] : null;
+  const prev = steps.length > 1 ? steps[steps.length - 2] : null;
+  const snapshot = latest ? latest.snapshot : schroSnapshotFromState(state);
+  const boardSize = snapshot.boardSize;
+  const battleFxHtml = latest
+    ? renderBattleFxLayer(buildSchroReplayBattleFx(latest, prev?.snapshot ?? null), boardSize)
+    : '';
+  const fxHtml = latest
+    ? `${renderSpectateFxLayer(
+        buildSchroSpectateFxMarks(snapshot, prev?.snapshot ?? null),
+        boardSize,
+        latest.label,
+      )}${battleFxHtml}`
+    : '';
+  const boardHtml = renderReplayPublicBoard(snapshot, boardSize, fxHtml);
+  const actor = getSchrodingerCurrentPlayer(state);
+  const currentName = latest?.actorName ?? actor.name;
+  const stepLabel = latest?.label ?? '对局结束';
+  const stepDetail = latest?.detail ?? '对局结束，正在展示最后一步公开结果。';
+  const playersTableHtml = renderSchroReplayPlayersTable(snapshot);
+  const timelineHtml = steps
+    .slice(-8)
+    .map((item, index, arr) => {
+      const stepIndex = steps.length - arr.length + index;
+      const isCurrent = stepIndex === steps.length - 1;
+      return `<li class="spectate-timeline-item${isCurrent ? ' is-current' : ''}">
+        <span class="replay-step-no">${String(stepIndex + 1).padStart(2, '0')}</span>
+        <span class="spectate-timeline-main">
+          <b>${escapeHtml(item.actorName ?? '缩圈')} · ${escapeHtml(item.label)}</b>
+          <small>${escapeHtml(item.detail)}</small>
+        </span>
+      </li>`;
+    })
+    .join('');
+
+  return `
+    <div class="page turn-page ai-spectate-page schro-final-page">
+      <div class="turn-heading schro-heading ai-spectate-heading">
+        <div>
+          <div class="eyebrow">
+            <span class="turn-chip">${icon('crown')} 对局结束</span>
+            <span>薛定谔模式 · 最后一击</span>
+            ${state.debugMode ? '<span class="debug-chip">DEBUG</span>' : ''}
+          </div>
+          <h1><span class="name-accent">${escapeHtml(currentName)}</span> 的最后一击</h1>
+        </div>
+        <span class="privacy-pill">${icon('eye')} 最终公开棋盘</span>
+      </div>
+      <div class="ai-spectate-lead">
+        <span>${icon('info')}</span>
+        <p>对局结束：先展示最终公开棋盘、所有玩家的可能位置集合与最后一步公开行动动画，随后自动进入结算页。</p>
+      </div>
+      <div class="ai-spectate-grid">
+        <section class="panel board-panel schro-board-panel ai-spectate-board-panel">
+          <div class="replay-board-head">
+            <div class="replay-board-chips">
+              <span class="turn-chip">主棋盘 ${boardSize}×${boardSize}</span>
+              <span class="meta-chip">${statePhaseLabel(snapshot)}</span>
+              <span class="meta-chip">第 ${steps.length} 步</span>
+            </div>
+          </div>
+          ${boardHtml}
+          <div class="schro-board-legend">
+            <span><i class="lg-attack">×</i> 被攻击格</span>
+            <span><i class="lg-curse"></i> 被诅咒格</span>
+            <span><i class="lg-preview"></i> 即将缩掉</span>
+            <span><i class="lg-removed">✕</i> 已缩掉</span>
+            <span><i class="lg-reveal"></i> 公开坐标 / 被手电照到</span>
+          </div>
+          <div class="board-caption">${icon('eye')}<span>与回放信息相同：只显示公开棋盘标记与每位 AI 的可能位置集合；手电会显示光束与被照到的玩家。</span></div>
+        </section>
+        <aside class="ai-spectate-side">
+          <section class="panel replay-step-card replay-step-card--${latest?.kind === 'shrink' ? 'duelAction' : 'action'}">
+            <div class="replay-step-card-head">
+              <em class="replay-kind replay-kind--${latest?.kind === 'shrink' ? 'duelAction' : 'action'}">${latest?.kind === 'shrink' ? '缩圈' : '回合行动'}</em>
+              <b>${escapeHtml(currentName)}</b>
+              <span class="replay-step-card-label">${escapeHtml(stepLabel)}</span>
+            </div>
+            <p>${escapeHtml(stepDetail)}</p>
+          </section>
+          <section class="panel replay-players">
+            <div class="panel-title-row">
+              <h3>${icon('users')} 全部玩家信息（与回放一致）</h3>
+              <span class="muted">与回放一致</span>
+            </div>
+            <div class="table-scroll replay-table-scroll">
+              ${playersTableHtml}
+            </div>
+          </section>
+          <section class="panel replay-timeline-card ai-spectate-timeline">
+            <div class="panel-title-row">
+              <h3>${icon('history')} 最近操作</h3>
+              <span class="muted">与回放一致</span>
+            </div>
+            <ol class="replay-timeline">${timelineHtml}</ol>
+          </section>
+        </aside>
+      </div>
+    </div>
+  `;
+}
+
 export function renderSchrodingerTurnView(state: SchrodingerState, ui: UiState): string {
   const actor = getSchrodingerCurrentPlayer(state);
   const currentId = actor.id;
@@ -580,7 +843,13 @@ export function renderSchrodingerTurnView(state: SchrodingerState, ui: UiState):
         })()
       : '';
 
-  const boardHtml = renderPublicBoard(state, null);
+  // 刚结算的行动播放一次与经典模式一致的动态效果（搜区/查行列/手电/攻击/击杀等）；
+  // 动效只含公开信息，不暴露行动者真实坐标。
+  const fxHtml =
+    ui.battleFx && !ui.battleFx.inDuel && ui.battleFx.boardSize === state.boardSize
+      ? renderBattleFxLayer(ui.battleFx, state.boardSize)
+      : '';
+  const boardHtml = renderPublicBoard(state, null, fxHtml);
 
   return `
     <div class="page schro-page" style="${colorVars(seatIndex(state, currentId))}">
@@ -616,8 +885,22 @@ export function renderSchrodingerTurnView(state: SchrodingerState, ui: UiState):
             </div>
             <span class="privacy-pill">${icon('eye')} 单屏 · 所有信息相同</span>
           </div>
-          ${renderShrinkBanner(state)}
           ${pendingEndBar}
+          <div class="panel board-panel schro-board-panel">
+            ${boardHtml}
+            <div class="schro-board-legend">
+              <span><i class="lg-attack">×</i> 被攻击格</span>
+              <span><i class="lg-curse"></i> 被诅咒格</span>
+              <span><i class="lg-death">✕</i> 阵亡公开标记</span>
+              <span><i class="lg-preview"></i> 即将缩掉</span>
+              <span><i class="lg-removed">✕</i> 已缩掉</span>
+            </div>
+            <div class="board-caption">
+              ${icon('info')}
+              <span>棋盘只显示公开信息（被攻击格、被诅咒格、缩圈区域与阵亡公开标记，均只显示一回合）；可能位置集合不直接显示，由玩家自行计算。</span>
+            </div>
+          </div>
+          ${renderShrinkBanner(state)}
           ${
             prompt
               ? renderReportBox(state, prompt, ui)
@@ -635,18 +918,6 @@ export function renderSchrodingerTurnView(state: SchrodingerState, ui: UiState):
                   }</p>
                 </section>`
           }
-          <div class="panel board-panel schro-board-panel">
-            ${boardHtml}
-            <div class="schro-board-legend">
-              <span><i class="lg-attack">×</i> 被攻击格</span>
-              <span><i class="lg-preview"></i> 即将缩掉</span>
-              <span><i class="lg-removed">✕</i> 已缩掉</span>
-            </div>
-            <div class="board-caption">
-              ${icon('info')}
-              <span>棋盘只显示公开信息（被攻击格、缩圈区域与阵亡公开标记）；可能位置集合不直接显示，由玩家自行计算。</span>
-            </div>
-          </div>
         </section>
 
         ${renderActionPanel(state, ui)}
@@ -852,7 +1123,7 @@ export type SchrodingerReplayView = {
   replay: SchrodingerReplayStep[];
   result: 'winner' | 'draw';
   winnerIds: string[];
-  players: Array<{ id: string; name: string }>;
+  players: Array<{ id: string; name: string; isAi?: boolean; aiDifficulty?: 'easy' | 'normal' | 'hard' }>;
   initialPlayerCount: number;
   createdAt?: string;
 };
@@ -884,23 +1155,12 @@ export function renderSchrodingerReplayModal(data: SchrodingerReplayView, ui: Ui
   const atEnd = index >= total - 1;
   const boardSize = data.boardSize;
 
-  const possibleRows = snapshot.players
-    .map(
-      (player) => `
-        <tr class="${cx(!player.alive && 'is-dead')}">
-          <td>${escapeHtml(player.name)}${player.isAi ? ' <small>AI</small>' : ''}</td>
-          <td>${player.alive ? '存活' : '淘汰'}</td>
-          <td>${player.hp}</td>
-          <td>${player.victoryPoints}</td>
-          <td><span class="schro-possible-text">${escapeHtml(possibleText(player))}</span></td>
-        </tr>`,
-    )
-    .join('');
+  const playersTableHtml = renderSchroReplayPlayersTable(snapshot, data.players);
 
   const timelineHtml = steps
     .map(
       (item, stepIndex) => `
-        <li>
+        <li class="replay-timeline-item">
           <button type="button"
             class="replay-step${stepIndex === index ? ' is-current' : ''}"
             data-action="replay-step"
@@ -915,13 +1175,55 @@ export function renderSchrodingerReplayModal(data: SchrodingerReplayView, ui: Ui
                 <em class="replay-kind replay-kind--${item.kind === 'shrink' ? 'duelAction' : 'action'}">${item.kind === 'shrink' ? '缩圈' : '回合行动'}</em>
               </span>
               <span class="replay-step-label">${escapeHtml(item.label)}</span>
+              <span class="replay-step-result">${escapeHtml(item.detail)}</span>
             </span>
           </button>
+          <button
+            type="button"
+            class="replay-step-detail-btn"
+            data-action="replay-step-detail"
+            data-step="${stepIndex}"
+            data-focus-key="replay-step-detail-${stepIndex}"
+            aria-label="查看第 ${stepIndex + 1} 步详细操作"
+            title="详细查看"
+          >${icon('eye')}<span>详情</span></button>
         </li>`,
     )
     .join('');
 
-  const boardHtml = renderReplayPublicBoard(snapshot, boardSize);
+  const detailStepIndex =
+    ui.replayDetailStep !== null &&
+    ui.replayDetailStep >= 0 &&
+    ui.replayDetailStep < total
+      ? ui.replayDetailStep
+      : null;
+  const detailStep = detailStepIndex !== null ? steps[detailStepIndex] : null;
+  const detailSnapshotPlayer = detailStep?.snapshot.players.find(
+    (player) => player.id === detailStep.actorId,
+  );
+  const detailFallbackPlayer = detailStep
+    ? data.players.find((player) => player.id === detailStep.actorId)
+    : undefined;
+  const detailActorIsAi = detailSnapshotPlayer?.isAi ?? detailFallbackPlayer?.isAi;
+  const detailHtml =
+    detailStep && detailStepIndex !== null
+      ? renderReplayDetailModal({
+          stepIndex: detailStepIndex,
+          total,
+          kindLabel: detailStep.kind === 'shrink' ? '缩圈' : '回合行动',
+          kindClass: detailStep.kind === 'shrink' ? 'duelAction' : 'action',
+          actorName: detailStep.actorName ?? '系统',
+          actorType: replayPlayerTypeLabel(detailActorIsAi, detailActorIsAi ? 'hard' : undefined),
+          label: detailStep.label,
+          detail: detailStep.detail,
+          snapshotHtml: renderSchroReplayPlayersTable(detailStep.snapshot, data.players),
+        })
+      : '';
+
+  const prevSnapshot = index > 0 ? steps[index - 1].snapshot : null;
+  const replayFx = buildSchroReplayBattleFx(step, prevSnapshot);
+  const fxHtml = renderBattleFxLayer(replayFx, boardSize);
+  const boardHtml = renderReplayPublicBoard(snapshot, boardSize, fxHtml);
 
   return `
     <div class="modal-backdrop replay-backdrop" data-action="replay-backdrop">
@@ -930,7 +1232,7 @@ export function renderSchrodingerReplayModal(data: SchrodingerReplayView, ui: Ui
           <div class="replay-head-main">
             <span class="eyebrow">${icon('history')} 薛定谔模式 · 对局回放${ui.sharedReplay ? '（分享链接）' : ''}</span>
             <h2 id="replay-title">《雾里棋》对局回放</h2>
-            <p class="replay-lead">${escapeHtml(resultText)} · 共 ${total} 步。薛定谔模式回放不播放技能/攻击/移动动画；棋盘只显示公开信息，文字部分显示每一步结束后所有玩家的可能位置集合。</p>
+            <p class="replay-lead">${escapeHtml(resultText)} · 共 ${total} 步。棋盘只显示公开信息，并在每一步还原查行列、搜区、手电等公开信息的动态效果；右侧直接列出所有玩家的可能位置集合（可行集合）。</p>
           </div>
           <button type="button" class="icon-btn replay-close" data-action="close-replay" data-focus-key="replay-close" aria-label="关闭对局回放" title="关闭（Esc）">${icon('close')}</button>
         </header>
@@ -947,17 +1249,6 @@ export function renderSchrodingerReplayModal(data: SchrodingerReplayView, ui: Ui
               </div>
               ${boardHtml}
             </div>
-            <div class="panel replay-step-card replay-step-card--${step.kind === 'shrink' ? 'duelAction' : 'action'}">
-              <div class="replay-step-card-head">
-                <em class="replay-kind replay-kind--${step.kind === 'shrink' ? 'duelAction' : 'action'}">${step.kind === 'shrink' ? '缩圈' : '回合行动'}</em>
-                <b>${escapeHtml(step.actorName ?? '系统')}</b>
-                <span class="replay-step-card-label">${escapeHtml(step.label)}</span>
-              </div>
-              <p>${escapeHtml(step.detail)}</p>
-            </div>
-          </div>
-
-          <aside class="replay-side">
             <div class="panel replay-controls">
               <div class="replay-progress"><span>回放进度</span><b>${index + 1} / ${total}</b></div>
               <div class="replay-progress-bar" aria-hidden="true"><i style="width:${total > 1 ? (index / (total - 1)) * 100 : 100}%"></i></div>
@@ -973,16 +1264,24 @@ export function renderSchrodingerReplayModal(data: SchrodingerReplayView, ui: Ui
               <p class="replay-shortcut-hint">${icon('info')} 键盘 ← / → 切换步骤，空格播放或暂停</p>
             </div>
 
+            <div class="panel replay-step-card replay-step-card--${step.kind === 'shrink' ? 'duelAction' : 'action'}">
+              <div class="replay-step-card-head">
+                <em class="replay-kind replay-kind--${step.kind === 'shrink' ? 'duelAction' : 'action'}">${step.kind === 'shrink' ? '缩圈' : '回合行动'}</em>
+                <b>${escapeHtml(step.actorName ?? '系统')}</b>
+                <span class="replay-step-card-label">${escapeHtml(step.label)}</span>
+              </div>
+              <p>${escapeHtml(step.detail)}</p>
+            </div>
+          </div>
+
+          <aside class="replay-side">
             <div class="panel replay-players">
               <div class="panel-title-row">
-                <h3>${icon('users')} 当前步骤状态与可能位置集合</h3>
+                <h3>${icon('users')} 当前步骤状态与可行集合（可能位置集合）</h3>
                 <span class="muted">${statePhaseLabel(snapshot)}</span>
               </div>
               <div class="table-scroll replay-table-scroll">
-                <table class="ref-table replay-table schro-replay-table">
-                  <thead><tr><th>玩家</th><th>状态</th><th>血量</th><th>胜点</th><th>可能位置集合</th></tr></thead>
-                  <tbody>${possibleRows}</tbody>
-                </table>
+                ${playersTableHtml}
               </div>
             </div>
 
@@ -997,29 +1296,79 @@ export function renderSchrodingerReplayModal(data: SchrodingerReplayView, ui: Ui
         </div>
 
         <footer class="replay-foot">
-          <span class="replay-foot-note">${icon('eye')} 薛定谔模式回放：棋盘只显示公开信息，可能位置集合列在文字中</span>
+          <span class="replay-foot-note">${icon('eye')} 薛定谔模式回放：棋盘只显示公开信息；右侧直接列出每一步所有玩家的可能位置集合</span>
           <span class="replay-foot-actions">
             <button type="button" class="btn btn-secondary" data-action="share-replay" data-focus-key="replay-share">${icon('arrowRight')}<span>分享回放链接</span></button>
             <button type="button" class="btn btn-ghost" data-action="close-replay" data-focus-key="replay-close-primary">关闭回放 ${icon('close')}</button>
           </span>
         </footer>
       </div>
-    </div>`;
+    </div>
+    ${detailHtml}`;
 }
 
 function statePhaseLabel(snapshot: SchrodingerReplaySnapshot): string {
   return `第 ${snapshot.turnNumber} 回合 · 已缩圈 ${snapshot.shrinkBatchesApplied} 批`;
 }
 
-function renderReplayPublicBoard(snapshot: SchrodingerReplaySnapshot, boardSize: number): string {
-  // 复用公开棋盘渲染，构造一个临时 state 形状供 renderPublicBoard 使用
-  const fakeState = null;
+function schroInfoHighlights(
+  info: SchrodingerInfoHighlight | null | undefined,
+): InfoBoardHighlight[] {
+  if (!info) return [];
+  if (info.kind === 'quadrant') {
+    return [
+      {
+        kind: 'quadrant',
+        quadrant: info.quadrant,
+        label: `${info.targetName} · ${info.quadrant}`,
+        tone: 'target',
+      },
+    ];
+  }
+  return [
+    {
+      kind: 'line',
+      lineType: info.targetLineType,
+      index: info.targetIndex,
+      label: `${info.targetName} · ${lineLabel(info.targetLineType, info.targetIndex)}`,
+      tone: 'target',
+    },
+    {
+      kind: 'line',
+      lineType: info.actorLineType,
+      index: info.actorIndex,
+      label: `${info.actorName} · ${lineLabel(info.actorLineType, info.actorIndex)}`,
+      tone: 'actor',
+    },
+  ];
+}
+
+function renderReplayPublicBoard(
+  snapshot: SchrodingerReplaySnapshot,
+  boardSize: number,
+  fxHtml = '',
+): string {
   const removed = new Set(snapshot.removedCells.map(coordKey));
   const preview = new Set(snapshot.nextShrinkCells.map(coordKey));
   const attacks = new Set(
     snapshot.publicMarks.filter((m) => m.kind === 'attack').map((m) => coordKey(m.coord)),
   );
-  const reveals = new Map<string, Array<{ seat: number; name: string }>>();
+  const curses = new Set(
+    snapshot.publicMarks.filter((m) => m.kind === 'curse').map((m) => coordKey(m.coord)),
+  );
+  // 手电光束：回放快照记录了被照射的行/列，高亮整条光束与当时被照到的玩家。
+  const flashlightLine = snapshot.flashlightLine ?? null;
+  const flashlightCells = new Set<string>();
+  if (flashlightLine) {
+    for (const coord of allCoords(boardSize)) {
+      const inLine =
+        flashlightLine.lineType === 'row'
+          ? coord.row === flashlightLine.index + 1
+          : coord.col === flashlightLine.index;
+      if (inLine) flashlightCells.add(coordKey(coord));
+    }
+  }
+  const reveals = new Map<string, Array<{ seat: number; name: string; alive: boolean }>>();
   for (const mark of snapshot.publicMarks) {
     if (mark.kind !== 'reveal') continue;
     const key = coordKey(mark.coord);
@@ -1030,8 +1379,12 @@ function renderReplayPublicBoard(snapshot: SchrodingerReplaySnapshot, boardSize:
       seat = snapshot.players.findIndex((player) => player.name === mark.label);
     }
     if (seat < 0) seat = 0;
-    const name = mark.label ?? snapshot.players[seat]?.name ?? `玩家${seat + 1}`;
-    reveals.set(key, [...(reveals.get(key) ?? []), { seat, name }]);
+    const player = snapshot.players[seat];
+    const name = mark.label ?? player?.name ?? `玩家${seat + 1}`;
+    reveals.set(key, [
+      ...(reveals.get(key) ?? []),
+      { seat, name, alive: player?.alive !== false },
+    ]);
   }
   const deaths = new Map<string, string[]>();
   for (const mark of snapshot.publicMarks) {
@@ -1045,16 +1398,38 @@ function renderReplayPublicBoard(snapshot: SchrodingerReplaySnapshot, boardSize:
     .map((coord) => {
       const key = coordKey(coord);
       const revealPlayers = reveals.get(key) ?? [];
-      return `<div class="${cx('schro-cell', removed.has(key) && 'schro-cell--removed', preview.has(key) && !removed.has(key) && 'schro-cell--preview', attacks.has(key) && 'schro-cell--attacked', revealPlayers.length > 0 && 'schro-cell--revealed', (deaths.get(key) ?? []).length > 0 && 'schro-cell--death')}" data-coord="${key}">
+      return `<div class="${cx(
+        'schro-cell',
+        removed.has(key) && 'schro-cell--removed',
+        preview.has(key) && !removed.has(key) && 'schro-cell--preview',
+        attacks.has(key) && 'schro-cell--attacked',
+        curses.has(key) && 'schro-cell--cursed',
+        flashlightCells.has(key) && 'schro-cell--flashlight',
+        revealPlayers.length > 0 && 'schro-cell--revealed',
+        (deaths.get(key) ?? []).length > 0 && 'schro-cell--death',
+      )}" data-coord="${key}">
         <span class="schro-cell-coord">${key}</span>
-        ${attacks.has(key) ? '<span class="schro-cell-attack">×</span>' : ''}
+        ${!curses.has(key) && attacks.has(key) ? '<span class="schro-cell-attack">×</span>' : ''}
         ${removed.has(key) ? '<span class="schro-cell-removed-mark">✕</span>' : ''}
-        ${revealPlayers.length ? `<span class="schro-cell-reveals">${revealPlayers.map((item) => `<span class="schro-reveal-tag" style="${colorVars(item.seat)}" title="${escapeHtml(item.name)} 公开位于 ${key}">${item.seat + 1}</span>`).join('')}</span>` : ''}
+        ${flashlightCells.has(key) ? `<span class="schro-cell-flashlight" title="手电照射">${icon('flashlight')}</span>` : ''}
+        ${revealPlayers.length ? `<span class="schro-cell-reveals">${revealPlayers.map((item) => `<span class="${cx('schro-reveal-tag', !item.alive && 'schro-reveal-tag--dead')}" style="${colorVars(item.seat)}" title="${escapeHtml(item.name)} 公开位于 ${key}${item.alive ? '' : '（已淘汰）'}">${item.seat + 1}</span>`).join('')}</span>` : ''}
+        ${(deaths.get(key) ?? []).length > 0 ? `<span class="schro-cell-death" title="阵亡公开位置：${escapeHtml((deaths.get(key) ?? []).join('、'))}">${icon('close')}</span>` : ''}
       </div>`;
     })
     .join('');
-  void fakeState;
-  return `<div class="schro-board-wrap"><div class="schro-board-top"><span></span><div class="schro-col-labels" style="grid-template-columns:repeat(${boardSize},1fr)">${letters.map((l) => `<span>${l}</span>`).join('')}</div></div><div class="schro-board-main"><div class="schro-row-labels">${rows.map((r) => `<span>${r}</span>`).join('')}</div><div class="schro-board" style="grid-template-columns:repeat(${boardSize},1fr)">${cells}</div></div></div>`;
+  const beamHtml = flashlightLine
+    ? (() => {
+        const start = (flashlightLine.index / boardSize) * 100;
+        const span = 100 / boardSize;
+        const style =
+          flashlightLine.lineType === 'row'
+            ? `top:calc(${start}% + 2px);height:calc(${span}% - 4px);`
+            : `left:calc(${start}% + 2px);width:calc(${span}% - 4px);`;
+        return `<span class="schro-beam schro-beam--${flashlightLine.lineType}" style="${style}" aria-hidden="true"><b>${icon('flashlight')} 手电</b></span>`;
+      })()
+    : '';
+  const infoHtml = renderInfoHighlightLayer(schroInfoHighlights(snapshot.infoHighlight), boardSize);
+  return `<div class="schro-board-wrap${flashlightLine ? ' schro-board-wrap--flashlight' : ''}"><div class="schro-board-top"><span></span><div class="schro-col-labels" style="grid-template-columns:repeat(${boardSize},minmax(0,1fr))">${letters.map((l) => `<span>${l}</span>`).join('')}</div></div><div class="schro-board-main"><div class="schro-row-labels">${rows.map((r) => `<span>${r}</span>`).join('')}</div><div class="schro-board" style="--schro-size:${boardSize};grid-template-columns:repeat(${boardSize},minmax(0,1fr));grid-template-rows:repeat(${boardSize},minmax(0,1fr));">${cells}${beamHtml}${fxHtml}${infoHtml}</div></div></div>`;
 }
 
 export function buildSchrodingerReplayViewFromState(state: SchrodingerState): SchrodingerReplayView {
@@ -1063,7 +1438,12 @@ export function buildSchrodingerReplayViewFromState(state: SchrodingerState): Sc
     replay: state.replay,
     result: state.result === 'winner' ? 'winner' : 'draw',
     winnerIds: [...state.winnerIds],
-    players: state.players.map((p) => ({ id: p.id, name: p.name })),
+    players: state.players.map((p) => ({
+      id: p.id,
+      name: p.name,
+      isAi: p.isAi,
+      ...(p.isAi ? { aiDifficulty: 'hard' as const } : {}),
+    })),
     initialPlayerCount: state.initialPlayerCount,
   };
 }
@@ -1114,7 +1494,7 @@ export function renderSchrodingerRulesModal(): string {
           <div class="rules-head-main">
             <span class="eyebrow">${icon('eye')} 雾中手札 · 薛定谔模式规则</span>
             <h2 id="rules-title">《雾里棋》薛定谔模式怎么玩</h2>
-            <p class="rules-lead">没有初始坐标，只有可能位置集合；每次涉及信息的行动都由信息所有者本人手动报告，所有报告必须自洽；第 9 轮开始前开始缩圈，最终安全区为中央 4×4。</p>
+            <p class="rules-lead">没有初始坐标，只有可能位置集合；每次涉及信息的行动都由信息所有者本人手动报告，所有报告必须自洽；第 9 轮开始前开始缩圈，最终安全区为中央 2×2。</p>
           </div>
           <button
             type="button"
@@ -1142,7 +1522,7 @@ export function renderSchrodingerRulesModal(): string {
             <div class="rules-flow-step">
               <span aria-hidden="true">贰</span>
               <b>信息所有者手动报告</b>
-              <p>在棋盘上方报告信息框依次回答；所有玩家报完后统一检验自洽。</p>
+              <p>在棋盘下方报告信息框依次回答；所有玩家报完后统一检验自洽。</p>
             </div>
             <div class="rules-flow-arrow" aria-hidden="true">${icon('chevronRight')}</div>
             <div class="rules-flow-step">
@@ -1161,7 +1541,7 @@ export function renderSchrodingerRulesModal(): string {
               <li><b>没有真实初始坐标</b>：开局不选点，也不存在隐藏的真实坐标；每名玩家初始可能位于棋盘任意一格。</li>
               <li><b>可能位置集合</b>：你的每一次报告都会约束自己的可能位置集合；只要还存在至少一个初始位置（或当前时点位置）满足你报过的全部信息，该报告就自洽。</li>
               <li><b>单屏共享</b>：该模式不需要热座交接，也不需要 AI 遮罩；所有玩家盯着同一个屏幕，掌握的信息完全相同。</li>
-              <li><b>自己计算</b>：棋盘只显示公开信息（被攻击格、缩圈区域、阵亡公开标记）；可能位置集合需要玩家自行计算。回放文字会显示每一步后所有玩家的可能位置集合。</li>
+              <li><b>自己计算</b>：棋盘只显示公开信息（被攻击格、被诅咒格、缩圈区域、阵亡公开标记）；可能位置集合需要玩家自行计算。回放文字会显示每一步后所有玩家的可能位置集合。</li>
               <li><b>移除内容</b>：该模式没有「领域」与 2×2 死斗，没有击杀奖励；击杀只淘汰对手，不会学习新技能或获得额外行动。</li>
             </ul>
           </section>
@@ -1173,11 +1553,11 @@ export function renderSchrodingerRulesModal(): string {
             </div>
             <ul class="rules-list">
               <li><b>人数</b>：支持 2~8 人。</li>
-              <li><b>棋盘</b>：4~10 的偶数（4/6/8/10，默认 6×6）；4×4 不缩圈，8×8/10×10 逐层缩到中央 4×4。</li>
+              <li><b>棋盘</b>：4~10 的偶数（4/6/8/10，默认 6×6）；所有尺寸逐层缩圈到中央 2×2（4×4 也会先缩 4 个角，再缩剩下 8 格）。</li>
               <li><b>三个技能</b>：每名玩家开局选择 <b>3 个不同技能</b>；技能次数各自独立；允许多个被动技能同时存在；「眩晕」仅双人模式可选。</li>
               <li><b>技能池</b>：不包含「领域」；补刀、回马枪、隐秘、眩晕刷新机制等与普通模式规则一致。</li>
               <li><b>机器对手</b>：固定为困难难度，初始 3 个技能仍由人类在设置页为 AI 选择；AI 与所有玩家信息相同，只依据公开报告推导出的可能位置集合行动与报告。</li>
-              <li><b>调试与回放</b>：支持调试模式（公开裁判面板 + 连续行动 + 确认结束回合）；回放不播放技能/攻击/移动动画，棋盘只显示公开信息，公开坐标以玩家编号与对应颜色标记，文字显示可能位置集合。</li>
+              <li><b>调试与回放</b>：支持调试模式（公开裁判面板 + 连续行动 + 确认结束回合）；回放以与经典模式一致的动态效果（查行列光束、搜区扫描、手电光束、攻击/诅咒/击杀等）还原公开信息，棋盘只显示公开信息，公开坐标以玩家编号与对应颜色标记，右侧直接列出每一步的可能位置集合。</li>
             </ul>
           </section>
 
@@ -1187,7 +1567,7 @@ export function renderSchrodingerRulesModal(): string {
               <h3>手动报告与自洽检验</h3>
             </div>
             <ul class="rules-list">
-              <li><b>报告信息框</b>：每次行动后，棋盘上方会出现报告信息框，按顺序向需要报告信息的玩家提问；<b>每个玩家分别报信息，其他玩家最好不要看（非强制遮挡）</b>，因为一个玩家报的信息可能影响后续玩家报信息的决策。</li>
+              <li><b>报告信息框</b>：每次行动后，棋盘下方会出现报告信息框（缩圈预警位于棋盘与报告框之间），按顺序向需要报告信息的玩家提问；<b>每个玩家分别报信息，其他玩家最好不要看（非强制遮挡）</b>，因为一个玩家报的信息可能影响后续玩家报信息的决策。</li>
               <li><b>所有者本人报告</b>：任何涉及信息的报告必须由信息所有者自己完成（例如走 2 步由走的人报出发点；手电由每位玩家报自己是否在这一行/列，若在则报坐标；攻击由所有玩家逐一报自己是否在被攻击格）。</li>
               <li><b>统一检验</b>：一个行动内全部玩家报完后系统统一检验；不自洽的玩家扣 0.5 血并公开错误，只重新报告自己的问题；其余玩家的有效回答保留。</li>
               <li><b>扣血可致死</b>：反复报错会反复扣 0.5 血直到淘汰；若行动者因报错扣血死亡，则本次行动取消（不产生效果、不扣技能次数），直接进入下一位玩家。重报本身不消耗额外回合。</li>
@@ -1220,9 +1600,9 @@ export function renderSchrodingerRulesModal(): string {
               <h3>缩圈规则</h3>
             </div>
             <ul class="rules-list">
-              <li><b>时机</b>：第 9 轮开始前首次缩圈（即完成 8 × 玩家数 个回合后，第一个仍存活玩家按初始顺序开始其第 9 回合前）；之后每 2 轮缩一批。被跳过的回合与眩晕额外回合都计入回合数。</li>
+              <li><b>时机</b>：第 9 轮开始前首次缩圈——以按初始顺序第一位仍存活的玩家的回合数为准，在其第 9 个自己的回合开始前缩圈；之后每 2 轮一批（即该玩家第 11、13… 个自己的回合开始前）。被跳过的回合与眩晕额外回合都计入该玩家的回合数；即使其他玩家被淘汰，也不会延后缩圈。</li>
               <li><b>提前两轮预警</b>：缩圈前两轮显示预警，标出下一次缩圈的回合（例如“玩家 X 的第 N 回合开始前”）以及即将缩掉的格子，并在棋盘上高亮预览。</li>
-              <li><b>缩圈顺序</b>：逐层从外向内：先缩 4 个角 → 再缩与角正交相邻的 8 格 → 再每次缩当前外圈剩余的 8 格，直到该层缩完，再进入下一层；最终保留中央 4×4。6×6 为 4+8+8 三批；4×4 不缩；8×8、10×10 逐层缩到中央 4×4。</li>
+              <li><b>缩圈顺序</b>：逐层从外向内：先缩 4 个角 → 再缩与角正交相邻的 8 格 → 再每次缩当前外圈剩余的 8 格（中心对称），直到该层缩完，再进入下一层；最终保留中央 2×2。6×6 为 4+8+8+4+8 五批；4×4 也会先缩 4 个角，再缩剩下 8 格，留下中央 2×2。</li>
               <li><b>安全区自报</b>：缩圈时所有存活玩家依次在报告信息框中确认自己是否在缩圈后的安全区内；回答“不在安全区”直接淘汰；回答“在安全区”但可能位置集合与安全区无交集也直接淘汰；否则存活并把可能位置集合与安全区取交集。</li>
             </ul>
           </section>

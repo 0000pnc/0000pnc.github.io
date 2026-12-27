@@ -6,7 +6,9 @@ import {
   Coord,
   DUEL_SIZE,
   GameState,
+  LineType,
   PlayerState,
+  Quadrant,
   ReplayPlayerSnapshot,
   ReplaySnapshot,
   activePosition,
@@ -17,7 +19,7 @@ import {
   getPlayerIndex,
   quadrantOf,
 } from '../engine/state';
-import { cx } from './dom';
+import { cx, escapeHtml } from './dom';
 import { isReplayDuelSnapshot } from './replayFx';
 import { colorVars, tokenMarkup } from './theme';
 import type { BattleFx } from './types';
@@ -38,14 +40,23 @@ export type BoardHighlight = {
  */
 export type BoardPublicMarks = {
   attacks: Set<string>;
+  curses: Set<string>;
   deaths: Map<string, Array<{ name: string; seatIndex: number }>>;
 };
 
 function publicMarkHtml(
   key: string,
   marks?: BoardPublicMarks,
-): { x: string; tokens: string; hasAttack: boolean; hasDeath: boolean } {
+): {
+  x: string;
+  curse: string;
+  tokens: string;
+  hasAttack: boolean;
+  hasCurse: boolean;
+  hasDeath: boolean;
+} {
   const hasAttack = marks?.attacks.has(key) ?? false;
+  const hasCurse = marks?.curses.has(key) ?? false;
   const deaths = marks?.deaths.get(key) ?? [];
   const tokens = deaths
     .map((item) =>
@@ -59,7 +70,9 @@ function publicMarkHtml(
   const x = hasAttack
     ? `<span class="cell-attack-mark" aria-label="被攻击的格子" title="本轮被攻击的格子">×</span>`
     : '';
-  return { x, tokens, hasAttack, hasDeath: deaths.length > 0 };
+  // 被诅咒格只保留紫色框/紫色底，不再显示「咒」文字标记。
+  const curse = '';
+  return { x, curse, tokens, hasAttack, hasCurse, hasDeath: deaths.length > 0 };
 }
 
 function boardShell(
@@ -204,6 +217,20 @@ export function renderBattleFxLayer(fx: BattleFx | null | undefined, size: numbe
       `<span class="fx-floating-label fx-floating-label--flashlight" style="${styleAt(fx.from)}">手电！</span>`,
     );
   }
+  // 额外公开光束（薛定谔查行列：目标行/列 + 行动者行/列）。
+  for (const beam of fx.beams ?? []) {
+    if (beam.lineType === 'row') {
+      const top = ((beam.lineIndex + 0.5) / size) * 100;
+      parts.push(
+        `<span class="fx-beam fx-beam--row fx-beam--${beam.tone ?? 'target'}" style="top:${top}%;"></span>`,
+      );
+    } else {
+      const left = ((beam.lineIndex + 0.5) / size) * 100;
+      parts.push(
+        `<span class="fx-beam fx-beam--col fx-beam--${beam.tone ?? 'target'}" style="left:${left}%;"></span>`,
+      );
+    }
+  }
 
   // 位移轨迹（了 / 走 2 步 / 疾跑）+ 被动特化。
   if ((fx.actionType === 'le' || fx.actionType === 'walkTwo' || fx.actionType === 'sprint') && fx.from && fx.to) {
@@ -302,10 +329,7 @@ export function renderBattleFxLayer(fx: BattleFx | null | undefined, size: numbe
 
   // 诅咒：目标格整格染成紫色并浮现咒印。
   if (fx.actionType === 'curse' && fx.target) {
-    parts.push(
-      `<span class="fx-curse-cell" style="${styleAt(fx.target)}"><i></i><i></i></span>`,
-      `<span class="fx-curse-mark" style="${styleAt(fx.target)}">咒</span>`,
-    );
+    parts.push(`<span class="fx-curse-cell" style="${styleAt(fx.target)}"><i></i><i></i></span>`);
   }
 
   // 重击：以行动者为中心的地震冲击波 + 12 道放射裂纹。
@@ -412,6 +436,35 @@ export function renderBattleFxLayer(fx: BattleFx | null | undefined, size: numbe
     }
   }
 
+  // 不公开行动者位置的信息行动 / 制杖模式效果：扫描环与浮标放在公开结果区域。
+  if (fx.infoAt) {
+    const defaultLabels: Partial<Record<BattleFx['actionType'], string>> = {
+      searchArea: '搜区！',
+      inspectLine: '查行列！',
+      flashlight: '手电！',
+      craftStaff: '制杖！',
+      dismantleStaff: '拆杖！',
+    };
+    const label = fx.infoLabel ?? defaultLabels[fx.actionType];
+    if (
+      fx.actionType === 'searchArea' ||
+      fx.actionType === 'inspectLine' ||
+      fx.actionType === 'craftStaff'
+    ) {
+      parts.push(`<span class="fx-scan" style="${styleAt(fx.infoAt)}"><i></i><i></i><i></i></span>`);
+    }
+    if (fx.actionType === 'dismantleStaff') {
+      parts.push(
+        `<span class="fx-hit-burst" style="${styleAt(fx.infoAt)}"><i></i><i></i><i></i><i></i><i></i><i></i></span>`,
+      );
+    }
+    if (label) {
+      parts.push(
+        `<span class="fx-floating-label fx-floating-label--info" style="${styleAt(fx.infoAt)}">${escapeHtml(label)}</span>`,
+      );
+    }
+  }
+
   if (fx.killedIds.length > 0) {
     parts.push(`<span class="fx-kill-flash"></span>`);
   }
@@ -449,7 +502,7 @@ export function renderPickBoard(
       cells.push(`
         <button
           type="button"
-          class="${cx('cell', 'cell--pick', isSelected && 'is-selected', publicMarks.hasAttack && 'has-attack-mark', publicMarks.hasDeath && 'has-death-mark')}"
+          class="${cx('cell', 'cell--pick', isSelected && 'is-selected', publicMarks.hasAttack && 'has-attack-mark', publicMarks.hasCurse && 'has-curse-mark', publicMarks.hasDeath && 'has-death-mark')}"
           data-action="pick-cell"
           data-coord="${key}"
           data-focus-key="pick-${key}"
@@ -458,7 +511,7 @@ export function renderPickBoard(
         >
           ${cellQuadrantHtml(coord, size)}
           ${cellCoordHtml(key)}
-          ${publicMarks.x}
+          ${publicMarks.x}${publicMarks.curse}
           <span class="cell-content">${publicMarks.tokens}${token}</span>
         </button>
       `);
@@ -505,7 +558,7 @@ export function renderTurnBoard(
         })
       : '';
     const publicMarks = publicMarkHtml(key, marks);
-    const content = `${cellQuadrantHtml(coord, size)}${cellCoordHtml(key)}${publicMarks.x}<span class="cell-content">${publicMarks.tokens}${token}</span>`;
+    const content = `${cellQuadrantHtml(coord, size)}${cellCoordHtml(key)}${publicMarks.x}${publicMarks.curse}<span class="cell-content">${publicMarks.tokens}${token}</span>`;
 
     if (highlight && highlight.interactive !== false) {
       const toneLabel =
@@ -527,6 +580,7 @@ export function renderTurnBoard(
             isOwn && 'is-own',
             highlight.selected && 'is-selected',
             publicMarks.hasAttack && 'has-attack-mark',
+            publicMarks.hasCurse && 'has-curse-mark',
             publicMarks.hasDeath && 'has-death-mark',
           )}"
           data-action="board-target"
@@ -550,6 +604,7 @@ export function renderTurnBoard(
             isOwn && 'is-own',
             highlight.selected && 'is-selected',
             publicMarks.hasAttack && 'has-attack-mark',
+            publicMarks.hasCurse && 'has-curse-mark',
             publicMarks.hasDeath && 'has-death-mark',
           )}"
           data-coord="${key}"
@@ -560,7 +615,7 @@ export function renderTurnBoard(
       `);
     } else {
       cells.push(`
-        <div class="${cx('cell', isPreview && 'is-preview', isOwn && 'is-own', publicMarks.hasAttack && 'has-attack-mark', publicMarks.hasDeath && 'has-death-mark')}" data-coord="${key}">
+        <div class="${cx('cell', isPreview && 'is-preview', isOwn && 'is-own', publicMarks.hasAttack && 'has-attack-mark', publicMarks.hasCurse && 'has-curse-mark', publicMarks.hasDeath && 'has-death-mark')}" data-coord="${key}">
           ${content}
         </div>
       `);
@@ -654,11 +709,14 @@ export function replayMarksForSnapshot(
   );
   if (marks.length === 0) return undefined;
   const attacks = new Set<string>();
+  const curses = new Set<string>();
   const deaths = new Map<string, Array<{ name: string; seatIndex: number }>>();
   for (const mark of marks) {
     const key = coordKey(mark.coord);
     if (mark.kind === 'attack') {
       attacks.add(key);
+    } else if (mark.kind === 'curse') {
+      curses.add(key);
     } else if (mark.playerId) {
       const seatIndex = snapshot.players.findIndex((player) => player.id === mark.playerId);
       const player = snapshot.players[seatIndex];
@@ -668,8 +726,8 @@ export function replayMarksForSnapshot(
       deaths.set(key, list);
     }
   }
-  if (attacks.size === 0 && deaths.size === 0) return undefined;
-  return { attacks, deaths };
+  if (attacks.size === 0 && curses.size === 0 && deaths.size === 0) return undefined;
+  return { attacks, curses, deaths };
 }
 
 /**
@@ -677,10 +735,63 @@ export function replayMarksForSnapshot(
  * 并遵循与局内相同的显示原则：攻击格显示「×」、阵亡玩家位置公开显示一轮。
  * 死斗阶段（选位中出现死斗站位或死斗进行中）使用 2×2 棋盘；其余时候使用 N×N 主棋盘。
  */
+export type InfoBoardHighlight =
+  | {
+      kind: 'quadrant';
+      quadrant: Quadrant;
+      label: string;
+      tone?: 'target' | 'actor';
+    }
+  | {
+      kind: 'line';
+      lineType: LineType;
+      /** 行/列均为 0 起的序号（与 infoRules 的 index 约定一致）。 */
+      index: number;
+      label: string;
+      tone?: 'target' | 'actor';
+    };
+
+/**
+ * 搜区 / 查行列的信息结果标注层：
+ * - 搜区：高亮被搜玩家所在分区并标注玩家名；
+ * - 查行列：同时高亮被问目标所在的行/列与询问者公开的相反行/列。
+ * 使用 `.board-fx-layer` 类，配合 render() 的旧层移除逻辑在每一步重新播放。
+ */
+export function renderInfoHighlightLayer(highlights: InfoBoardHighlight[], size: number): string {
+  if (highlights.length === 0) return '';
+  const parts = highlights
+    .map((item) => {
+      let left = 0;
+      let top = 0;
+      let width = 100;
+      let height = 100;
+      if (item.kind === 'quadrant') {
+        const half = size / 2;
+        const topHalf = item.quadrant === '左上' || item.quadrant === '右上';
+        const leftHalf = item.quadrant === '左上' || item.quadrant === '左下';
+        left = leftHalf ? 0 : (half / size) * 100;
+        top = topHalf ? 0 : (half / size) * 100;
+        width = (half / size) * 100;
+        height = (half / size) * 100;
+      } else if (item.lineType === 'row') {
+        top = (item.index / size) * 100;
+        height = 100 / size;
+      } else {
+        left = (item.index / size) * 100;
+        width = 100 / size;
+      }
+      return `<span class="info-highlight info-highlight--${item.kind} info-highlight--${item.tone ?? 'target'}" style="left:${left}%;top:${top}%;width:${width}%;height:${height}%;"><b>${escapeHtml(item.label)}</b></span>`;
+    })
+    .join('');
+  // 不使用 `.board-fx-layer`：该层在每次 render 前会被清除，导致局内每次报告回答都重播闪烁动画。
+  return `<div class="info-highlight-layer" data-fx="info" style="--fx-size:${size};" aria-hidden="true">${parts}</div>`;
+}
+
 export function renderReplayBoard(
   snapshot: ReplaySnapshot,
   marks?: BoardPublicMarks,
   fx?: BattleFx | null,
+  infoHtml = '',
 ): string {
   const isDuel = isReplayDuelSnapshot(snapshot);
   const size = isDuel ? DUEL_SIZE : snapshot.boardSize;
@@ -723,11 +834,12 @@ export function renderReplayBoard(
         occupants.length > 0 && 'is-occupied',
         occupants.length >= 5 && 'is-crowded',
         mark.hasAttack && 'has-attack-mark',
+        mark.hasCurse && 'has-curse-mark',
         mark.hasDeath && 'has-death-mark',
       )}" data-coord="${key}">
         ${cellQuadrantHtml(coord, size)}
         ${cellCoordHtml(key)}
-        ${mark.x}
+        ${mark.x}${mark.curse}
         <span class="cell-content cell-content--stack">${mark.tokens}${tokens}</span>
       </div>
     `);
@@ -739,8 +851,51 @@ export function renderReplayBoard(
     'board-frame--referee board-frame--replay',
     '',
     isDuel ? '对局回放：死斗 2×2 真实站位' : '对局回放：全部存活玩家真实位置',
-    renderBattleFxLayer(fx, size),
+    `${renderBattleFxLayer(fx, size)}${infoHtml}`,
   );
+}
+
+export type SpectateFxTone =
+  | 'attack'
+  | 'curse'
+  | 'death'
+  | 'move'
+  | 'staff'
+  | 'reveal'
+  | 'shrink';
+export type SpectateFxMark = { coord: Coord; tone: SpectateFxTone };
+
+/**
+ * 仅剩 AI 玩家时的观战/自动对局动态效果层：按快照差异高亮本步发生变化的格子，
+ * 并显示本步操作结果标签。复用 `.board-fx-layer` 类，使每次 render 都会重新播放动画。
+ */
+export function renderSpectateFxLayer(
+  marks: SpectateFxMark[],
+  size: number,
+  label?: string,
+): string {
+  if (marks.length === 0 && !label) return '';
+  const seen = new Set<string>();
+  const cells = marks
+    .filter((mark) => {
+      if (mark.coord.row < 1 || mark.coord.row > size || mark.coord.col < 0 || mark.coord.col >= size) {
+        return false;
+      }
+      const key = `${mark.tone}:${coordKey(mark.coord)}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .map((mark) => {
+      const left = (mark.coord.col / size) * 100;
+      const top = ((mark.coord.row - 1) / size) * 100;
+      const width = 100 / size;
+      return `<span class="spectate-fx-cell spectate-fx-cell--${mark.tone}" style="left:${left}%;top:${top}%;width:${width}%;height:${width}%;"></span>`;
+    })
+    .join('');
+  return `<div class="board-fx-layer spectate-fx-layer" data-fx="spectate" style="--fx-size:${size};" aria-hidden="true">${cells}${
+    label ? `<span class="spectate-fx-label">${escapeHtml(label)}</span>` : ''
+  }</div>`;
 }
 
 /** 对局结束时展示全部玩家（含已淘汰者）最后所在位置的公开棋盘。 */

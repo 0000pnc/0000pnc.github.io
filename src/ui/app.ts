@@ -64,6 +64,7 @@ import {
   getStaffCurrentPicker,
   getStaffCurrentPlayer,
   getStaffPlayerSafe,
+  isStaffAiOnly,
   pickStaffStartPosition,
   resolveStaffForcedLe,
   validateStaffConfig,
@@ -78,6 +79,7 @@ import {
   createSchrodingerGame,
   endSchrodingerDebugTurn,
   getSchrodingerCurrentPlayer,
+  getSchrodingerCurrentPlayerSafe,
   getSchrodingerPrompt,
   getSchrodingerPlayer,
   startSchrodingerAction,
@@ -110,11 +112,13 @@ import type {
 } from './types';
 import { initialOf } from './theme';
 import { renderBattleFxLayer, sanitizeBattleFxForPublic } from './board';
+import { buildSchroReplayBattleFx, buildStaffReplayBattleFx } from './modeFx';
 import { morphHtml } from './morph';
 import {
   buildSchrodingerReplayViewFromShared,
   buildSchrodingerReplayViewFromState,
   renderSchrodingerRefereeModal,
+  renderSchrodingerFinalView,
   renderSchrodingerReplayModal,
   renderSchrodingerResultView,
   renderSchrodingerRevealView,
@@ -130,12 +134,15 @@ import {
   renderStaffReplayModal,
   renderStaffResultView,
   renderStaffRevealView,
+  renderStaffSpectateView,
   renderStaffTurnView,
 } from './staffViews';
 import {
+  isClassicAiOnly,
   isSinglePlayerGame,
   renderAiView,
   renderChangelogModal,
+  renderClassicSpectateView,
   renderHandoffView,
   renderNotice,
   renderPickView,
@@ -173,9 +180,20 @@ const DEFAULT_CONTROLLERS: PlayerController[] = [
 const DEFAULT_SCHRO_POOL: SkillId[] = SCHRODINGER_SKILL_POOL.filter((id) => id !== 'stun');
 const DEFAULT_AI_DIFFICULTY: AiDifficulty = 'normal';
 
-/** AI 自动选位/行动的展示延迟（毫秒），让玩家能看清公开日志的推进。 */
-const AI_PICK_DELAY_MS = 520;
-const AI_TURN_DELAY_MS = 720;
+/** AI 自动选位/行动的展示延迟（毫秒）：进一步放慢，便于人类看清每一步公开日志、动画与操作结果。 */
+const AI_PICK_DELAY_MS = 1000;
+const AI_TURN_DELAY_MS = 1700;
+/** 仅剩 AI 玩家进入观战模式时，每步停留时长（毫秒），保证操作动画完整播放、方便人类观察。 */
+const AI_SPECTATE_DELAY_MS = 2800;
+/** 薛定谔模式 AI 自动报告/行动延迟：报坐标保持快速，行动结算展示放慢便于观察。 */
+const SCHRO_AI_PROMPT_DELAY_MS = 120;
+const SCHRO_AI_ACTION_DELAY_MS = 1600;
+/** 制杖模式 AI 强制「了」落点选择的展示延迟（毫秒）。 */
+const STAFF_FORCED_LE_DELAY_MS = 1100;
+/** 困难 AI（对抗搜索/枚举）额外预留约 0.5s 的思考时间；所有模式的困难 AI 都会叠加这段延迟。 */
+const HARD_AI_THINK_MS = 500;
+/** 对局结束时最后一步（击杀最后对手的攻击等）动画停留时长（毫秒），随后直接进入结算页。 */
+const FINAL_FX_DURATION_MS = 900;
 /** 单人模式「AI 已全部行动完毕」提示条的展示时长（毫秒）。 */
 const NOTICE_DURATION_MS = 3000;
 const SINGLE_PLAYER_NOTICE = 'AI 已全部行动完毕';
@@ -200,10 +218,14 @@ let staffTimer: number | null = null;
 let staffRunId = 0;
 /** 制杖模式：当前回合/选位/强制「了」页面正在展示其私密信息的玩家 id（AI 公开等待视图为 null）。 */
 let staffViewerId: string | null = null;
+/** 打开技能详情前规则介绍列表的滚动位置；返回时恢复并定位到对应技能卡片。 */
+let rulesListScrollTop = 0;
 let noticeTimer: number | null = null;
 let replayTimer: number | null = null;
 let battleFxTimer: number | null = null;
 let battleFxLock = false;
+let finalTimer: number | null = null;
+let finalRunId = 0;
 
 function defaultSchroSkills(index: number): [SkillId, SkillId, SkillId] {
   const pool = DEFAULT_SCHRO_POOL;
@@ -250,6 +272,7 @@ function createInitialUiState(): UiState {
     changelogOpen: false,
     replayOpen: false,
     replayStep: 0,
+    replayDetailStep: null,
     replayPlaying: false,
     sharedReplay: null,
     shareLink: null,
@@ -403,6 +426,27 @@ function buildBattleFx(
   };
 }
 
+/** 薛定谔模式：把刚结算的一步（最后一步回放快照）还原为动态效果；不暴露行动者真实坐标。 */
+function schroBattleFxFromLastStep(): BattleFx | null {
+  if (!schroGame || schroGame.replay.length === 0) return null;
+  const last = schroGame.replay.length - 1;
+  return buildSchroReplayBattleFx(
+    schroGame.replay[last],
+    last > 0 ? schroGame.replay[last - 1].snapshot : null,
+  );
+}
+
+/** 制杖模式局内：只把公开信息（制杖/拆杖/攻击目标/诅咒目标/击杀）还原为动态效果。 */
+function staffBattleFxFromLastStep(): BattleFx | null {
+  if (!staffGame || staffGame.replay.length === 0) return null;
+  const last = staffGame.replay.length - 1;
+  return buildStaffReplayBattleFx(
+    staffGame.replay[last],
+    last > 0 ? staffGame.replay[last - 1].snapshot : null,
+    { publicAll: false },
+  );
+}
+
 // ---------------------------------------------------------------------------
 // 屏幕切换
 // ---------------------------------------------------------------------------
@@ -448,6 +492,7 @@ function resetReplayState(): void {
   ui.replayOpen = false;
   ui.replayPlaying = false;
   ui.replayStep = 0;
+  ui.replayDetailStep = null;
 }
 
 function replayStepCount(): number {
@@ -502,6 +547,7 @@ function setReplayStep(nextStep: number): void {
   stopReplay();
   const total = replayStepCount();
   ui.replayStep = Math.min(Math.max(0, nextStep), Math.max(0, total - 1));
+  ui.replayDetailStep = null;
   refreshReplayModal();
 }
 
@@ -520,9 +566,18 @@ function toggleReplayPlayback(): void {
   scheduleReplayTick();
 }
 
+function clearFinalTimer(): void {
+  finalRunId += 1;
+  if (finalTimer !== null) {
+    window.clearTimeout(finalTimer);
+    finalTimer = null;
+  }
+}
+
 /** 取消尚未触发的 AI 计时器与遮罩，并使旧的异步回调失效。 */
 function clearAiPending(): void {
   aiRunId += 1;
+  clearFinalTimer();
   if (aiTimer !== null) {
     window.clearTimeout(aiTimer);
     aiTimer = null;
@@ -542,13 +597,14 @@ function clearSchroTimer(): void {
 
 function refreshSchroAfterChange(delay = 160): void {
   if (!schroGame) return;
-  if (schroGame.phase === 'gameOver' && ui.screen === 'turn') {
-    ui.screen = 'reveal';
-    resetTurnUi();
-    ui.refereeOpen = false;
+  if (schroGame.phase === 'gameOver') {
+    if (ui.screen !== 'result' && ui.screen !== 'final') showFinalFrameAndResult();
+    return;
   }
   render();
-  if (schroGame.phase !== 'gameOver') scheduleSchroAuto(delay);
+  // 薛定谔模式的 AI 固定为困难：轮到 AI 决策行动（而非逐条报坐标）时额外预留 0.5s 思考时间。
+  const nextActor = schroGame.pending ? null : getSchrodingerCurrentPlayerSafe(schroGame);
+  scheduleSchroAuto(delay + (nextActor?.isAi ? HARD_AI_THINK_MS : 0));
 }
 
 function scheduleSchroAuto(delay = 180): void {
@@ -586,7 +642,11 @@ function schroAutoStep(): void {
     }
     ui.error = null;
     ui.schroCrushCells = [];
-    refreshSchroAfterChange(120);
+    const stillPending = !!state.pending;
+    if (!stillPending) ui.battleFx = schroBattleFxFromLastStep();
+    refreshSchroAfterChange(
+      stillPending ? SCHRO_AI_PROMPT_DELAY_MS : SCHRO_AI_ACTION_DELAY_MS,
+    );
     return;
   }
   const actor = getSchrodingerCurrentPlayer(state);
@@ -604,7 +664,10 @@ function schroAutoStep(): void {
     return;
   }
   ui.error = null;
-  refreshSchroAfterChange(160);
+  if (!state.pending) ui.battleFx = schroBattleFxFromLastStep();
+  refreshSchroAfterChange(
+    state.pending ? SCHRO_AI_PROMPT_DELAY_MS : SCHRO_AI_ACTION_DELAY_MS,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -662,6 +725,7 @@ function staffAutoStep(): void {
     }
     resetTurnUi();
     ui.error = null;
+    ui.battleFx = staffBattleFxFromLastStep();
     staffAfterChange(160);
     return;
   }
@@ -694,6 +758,7 @@ function staffAutoStep(): void {
   }
   resetTurnUi();
   ui.error = null;
+  ui.battleFx = staffBattleFxFromLastStep();
   staffAfterChange(160);
 }
 
@@ -727,7 +792,16 @@ function routeStaff(delay = 160): void {
     ui.refereeOpen = false;
     ui.screen = 'turn';
     render();
-    scheduleStaffAuto(delay);
+    // 制杖模式的 AI 固定为困难：按当前阶段使用对应的展示延迟，并额外预留 0.5s 思考时间。
+    const baseDelay = isStaffAiOnly(state)
+      ? AI_SPECTATE_DELAY_MS
+      : kind === 'pick'
+        ? AI_PICK_DELAY_MS
+        : kind === 'forcedLe'
+          ? STAFF_FORCED_LE_DELAY_MS
+          : AI_TURN_DELAY_MS;
+    void delay;
+    scheduleStaffAuto(baseDelay + HARD_AI_THINK_MS);
     return;
   }
 
@@ -756,21 +830,12 @@ function routeStaff(delay = 160): void {
   render();
 }
 
-/** 制杖模式任何状态变化后的统一导航：对局结束进入雾散页，否则路由到当前应行动的玩家。 */
+/** 制杖模式任何状态变化后的统一导航：对局结束先播放最后一步动画再直接进入结算页，否则路由到当前应行动的玩家。 */
 function staffAfterChange(delay = 140): void {
   if (!staffGame) return;
   if (staffGame.phase === 'gameOver') {
     clearStaffTimer();
-    if (ui.screen !== 'reveal' && ui.screen !== 'result') {
-      resetTurnUi();
-      ui.handoff = null;
-      ui.refereeOpen = false;
-      ui.pickCoord = null;
-      staffViewerId = null;
-      ui.screen = 'reveal';
-      scrollPageToTop();
-      render();
-    }
+    if (ui.screen !== 'result' && ui.screen !== 'final') showFinalFrameAndResult();
     return;
   }
   routeStaff(delay);
@@ -913,19 +978,35 @@ function startNewGame(config: GameConfig): void {
   proceedAfterStateChange();
 }
 
-/** 对局结束时先进入「雾散」公开页：展示全部玩家位置，赢家确认后才进入结算页。 */
-function showRevealScreen(): void {
+/**
+ * 对局结束后不再显示需要确认的「雾散」页：
+ * 先在棋盘上停留播放最后一步（包括击杀最后对手的攻击）动画，再自动进入结算页。
+ */
+function showFinalFrameAndResult(): void {
+  if (ui.screen === 'result' || ui.screen === 'final') return;
   clearAiPending();
+  clearSchroTimer();
+  clearStaffTimer();
   resetTurnUi();
   ui.handoff = null;
   ui.refereeOpen = false;
-  ui.screen = 'reveal';
-  scrollPageToTop();
+  ui.pickCoord = null;
+  staffViewerId = null;
+  ui.screen = 'final';
   render();
+  clearFinalTimer();
+  const runId = finalRunId;
+  finalTimer = window.setTimeout(() => {
+    finalTimer = null;
+    if (runId !== finalRunId) return;
+    showResultScreen();
+  }, FINAL_FX_DURATION_MS);
 }
 
 function showResultScreen(): void {
   clearAiPending();
+  clearSchroTimer();
+  clearStaffTimer();
   resetTurnUi();
   ui.handoff = null;
   ui.refereeOpen = false;
@@ -947,17 +1028,25 @@ function startAiStep(playerId: string, purpose: HandoffPurpose): void {
   ui.handoff = null;
   ui.ai = { playerId, purpose };
   ui.screen = 'ai';
-  scrollPageToTop();
+  const spectating = isClassicAiOnly(game);
+  // 观战模式逐步渲染时不要重置页面滚动位置，避免用户滚动查看棋盘时被拉回顶部。
+  if (!spectating) scrollPageToTop();
   render();
 
   const runId = aiRunId;
+  // 困难 AI 的对抗搜索/枚举额外预留约 0.5s 思考时间（所有模式一致）。
+  const hardThinking =
+    game.players.find((player) => player.id === playerId)?.aiDifficulty === 'hard'
+      ? HARD_AI_THINK_MS
+      : 0;
   aiTimer = window.setTimeout(
     () => {
       aiTimer = null;
       if (runId !== aiRunId || !game || ui.screen !== 'ai' || !ui.ai) return;
       executeAiStep();
     },
-    purpose === 'pick' ? AI_PICK_DELAY_MS : AI_TURN_DELAY_MS,
+    (spectating ? AI_SPECTATE_DELAY_MS : purpose === 'pick' ? AI_PICK_DELAY_MS : AI_TURN_DELAY_MS) +
+      hardThinking,
   );
 }
 
@@ -1032,7 +1121,7 @@ function executeAiStep(): void {
   }
 
   if (game.phase === 'gameOver') {
-    showRevealScreen();
+    showFinalFrameAndResult();
     return;
   }
 
@@ -1061,7 +1150,7 @@ function executeAiStep(): void {
 function proceedAfterStateChange(fromAi = false): void {
   if (!game) return;
   if (game.phase === 'gameOver') {
-    showRevealScreen();
+    showFinalFrameAndResult();
     return;
   }
 
@@ -1135,6 +1224,10 @@ function playBattleFxThenContinue(
   const overlay = renderBattleFxLayer(fx, fx.boardSize);
   ui.battleFx = null;
   if (!board || !overlay || reducedMotion) {
+    if (game && game.phase === 'gameOver') {
+      showResultScreen();
+      return;
+    }
     afterAction(stayOnSameTurn, expectedActorId);
     return;
   }
@@ -1145,6 +1238,11 @@ function playBattleFxThenContinue(
   battleFxTimer = window.setTimeout(() => {
     battleFxTimer = null;
     battleFxLock = false;
+    // 人类玩家击杀最后一个对手：先完整播放本次攻击动画，再直接进入结算页（不再经过雾散确认页）。
+    if (game && game.phase === 'gameOver') {
+      showResultScreen();
+      return;
+    }
     afterAction(stayOnSameTurn, expectedActorId);
   }, BATTLE_FX_DURATION_MS);
 }
@@ -1247,7 +1345,21 @@ function focusRulesSkillBack(): void {
 }
 
 function focusRuleSkill(skillId: SkillId): void {
-  root.querySelector<HTMLElement>(`[data-focus-key="rules-skill-${skillId}"]`)?.focus();
+  root.querySelector<HTMLElement>(`[data-focus-key="rules-skill-${skillId}"]`)?.focus({ preventScroll: true });
+}
+
+/** 从技能详情返回规则介绍：恢复原滚动位置，并确保对应技能卡片在可视区域内。 */
+function restoreRulesListPosition(skillId: SkillId): void {
+  const body = root.querySelector<HTMLElement>('.rules-modal .rules-body');
+  if (!body) return;
+  body.scrollTop = rulesListScrollTop;
+  const card = root.querySelector<HTMLElement>(`.rules-skill-item[data-skill="${skillId}"]`);
+  if (!card) return;
+  const bodyRect = body.getBoundingClientRect();
+  const cardRect = card.getBoundingClientRect();
+  if (cardRect.top < bodyRect.top + 8 || cardRect.bottom > bodyRect.bottom - 8) {
+    body.scrollTop += cardRect.top - bodyRect.top - body.clientHeight / 2 + cardRect.height / 2;
+  }
 }
 
 function focusRulesTrigger(): void {
@@ -1341,6 +1453,7 @@ function submitSchroAnswer(answer: SchrodingerAnswer): void {
   }
   ui.error = null;
   ui.schroCrushCells = [];
+  if (!schroGame.pending) ui.battleFx = schroBattleFxFromLastStep();
   refreshSchroAfterChange(80);
 }
 
@@ -1399,6 +1512,7 @@ async function loadSharedReplayFromLocation(): Promise<void> {
     ui.sharedReplay = payload;
     ui.replayOpen = true;
     ui.replayStep = 0;
+    ui.replayDetailStep = null;
     ui.replayPlaying = false;
     ui.screen = 'setup';
     render();
@@ -1423,6 +1537,31 @@ function handleClick(event: MouseEvent): void {
       ui.refereeOpen = false;
       render();
     }
+    return;
+  }
+
+  if (action === 'replay-detail-backdrop') {
+    if (targetEl === actionEl) {
+      ui.replayDetailStep = null;
+      render();
+    }
+    return;
+  }
+  if (action === 'replay-step-detail') {
+    if (!ui.replayOpen) return;
+    const stepIndex = Number(actionEl.dataset.step);
+    if (!Number.isInteger(stepIndex)) return;
+    const total = replayStepCount();
+    if (stepIndex < 0 || stepIndex >= total) return;
+    ui.replayDetailStep = stepIndex;
+    render();
+    root.querySelector<HTMLElement>('[data-focus-key="close-replay-detail"]')?.focus({ preventScroll: true });
+    return;
+  }
+  if (action === 'close-replay-detail') {
+    if (ui.replayDetailStep === null) return;
+    ui.replayDetailStep = null;
+    render();
     return;
   }
 
@@ -1756,6 +1895,7 @@ function handleClick(event: MouseEvent): void {
         return;
       }
       resetTurnUi();
+      ui.battleFx = staffBattleFxFromLastStep();
       staffAfterChange(140);
       return;
     }
@@ -2006,6 +2146,8 @@ function handleClick(event: MouseEvent): void {
       if (!ui.rulesOpen) return;
       const skillId = actionEl.dataset.skill;
       if (!skillId || !isSkillId(skillId)) return;
+      const rulesBody = root.querySelector<HTMLElement>('.rules-modal .rules-body');
+      rulesListScrollTop = rulesBody?.scrollTop ?? 0;
       ui.rulesSkillId = skillId;
       render();
       focusRulesSkillBack();
@@ -2017,6 +2159,7 @@ function handleClick(event: MouseEvent): void {
       const previous = ui.rulesSkillId;
       ui.rulesSkillId = null;
       render();
+      restoreRulesListPosition(previous);
       focusRuleSkill(previous);
       return;
     }
@@ -2070,6 +2213,8 @@ function handleClick(event: MouseEvent): void {
       }
       ui.error = null;
       ui.schroCrushCells = [];
+      // 无需报告的行动（如「了」「疾跑」「无敌」等）在这里直接结算：同样播放一次动态效果。
+      if (!schroGame.pending) ui.battleFx = schroBattleFxFromLastStep();
       refreshSchroAfterChange(90);
       return;
     }
@@ -2181,6 +2326,7 @@ function handleClick(event: MouseEvent): void {
       ui.sharedReplay = null;
       ui.replayOpen = true;
       ui.replayStep = 0;
+      ui.replayDetailStep = null;
       ui.replayPlaying = false;
       render();
       focusReplayClose();
@@ -2191,6 +2337,7 @@ function handleClick(event: MouseEvent): void {
       if (!ui.replayOpen) return;
       stopReplay();
       ui.replayOpen = false;
+      ui.replayDetailStep = null;
       ui.shareLink = null;
       ui.shareCopied = false;
       if (ui.sharedReplay) {
@@ -2507,6 +2654,11 @@ function handleKeydown(event: KeyboardEvent): void {
       render();
       return;
     }
+    if (ui.replayDetailStep !== null) {
+      ui.replayDetailStep = null;
+      render();
+      return;
+    }
     // 技能详情页内按 Esc：先返回技能列表（不直接关闭手札）。
     if (
       ui.rulesOpen &&
@@ -2518,6 +2670,7 @@ function handleKeydown(event: KeyboardEvent): void {
       const previous = ui.rulesSkillId;
       ui.rulesSkillId = null;
       render();
+      restoreRulesListPosition(previous);
       focusRuleSkill(previous);
       return;
     }
@@ -2529,6 +2682,7 @@ function handleKeydown(event: KeyboardEvent): void {
     ui.rulesSkillId = null;
     ui.changelogOpen = false;
     ui.replayOpen = false;
+    ui.replayDetailStep = null;
     ui.shareLink = null;
     ui.shareCopied = false;
     stopReplay();
@@ -2546,6 +2700,7 @@ function handleKeydown(event: KeyboardEvent): void {
   // 回放弹窗的键盘快捷键：← / → 切换步骤，空格播放/暂停。
   if (
     ui.replayOpen &&
+    ui.replayDetailStep === null &&
     !ui.refereeOpen &&
     !ui.rulesOpen &&
     !ui.changelogOpen &&
@@ -2572,6 +2727,7 @@ function handleKeydown(event: KeyboardEvent): void {
   // 简单的焦点陷阱：Tab 键只在当前打开的弹窗内循环。
   if (event.key === 'Tab') {
     const modal =
+      root.querySelector<HTMLElement>('.replay-detail-modal') ??
       root.querySelector<HTMLElement>('.share-modal') ??
       root.querySelector<HTMLElement>('.referee-modal, .rules-modal, .changelog-modal, .replay-modal');
     if (!modal) return;
@@ -2635,6 +2791,7 @@ function renderAppShell(): string {
     let body = '';
     if (ui.screen === 'pick') body = renderStaffPickView(staffGame, ui);
     else if (ui.screen === 'turn') body = renderStaffTurnView(staffGame, ui);
+    else if (ui.screen === 'final') body = renderStaffSpectateView(staffGame, ui);
     else if (ui.screen === 'reveal') body = renderStaffRevealView(staffGame);
     else if (ui.screen === 'result') body = renderStaffResultView(staffGame);
     else body = renderStaffTurnView(staffGame, ui);
@@ -2649,7 +2806,7 @@ function renderAppShell(): string {
     return `
       <div class="app-shell">
         ${renderTopbar(staffGame, ui)}
-        <main class="main${ui.screen === 'turn' ? ' main--turn main--schro staff-mode' : ''}">${body}</main>
+        <main class="main${ui.screen === 'turn' || ui.screen === 'final' ? ' main--turn main--schro staff-mode' : ''}">${body}</main>
       </div>
       ${notice}
       ${rulesModal}
@@ -2661,9 +2818,10 @@ function renderAppShell(): string {
   }
 
   // 薛定谔模式（单屏共享）：专门的回合/缩圈/报告视图
-  if (schroGame && (ui.screen === 'turn' || ui.screen === 'reveal' || ui.screen === 'result')) {
+  if (schroGame && (ui.screen === 'turn' || ui.screen === 'final' || ui.screen === 'reveal' || ui.screen === 'result')) {
     let body = '';
     if (ui.screen === 'turn') body = renderSchrodingerTurnView(schroGame, ui);
+    else if (ui.screen === 'final') body = renderSchrodingerFinalView(schroGame, ui);
     else if (ui.screen === 'reveal') body = renderSchrodingerRevealView(schroGame);
     else body = renderSchrodingerResultView(schroGame);
     const rulesModal = ui.rulesOpen ? renderRulesModal(ui.rulesSkillId, 'schrodinger') : '';
@@ -2676,7 +2834,7 @@ function renderAppShell(): string {
     return `
       <div class="app-shell">
         ${renderTopbar(schroGame, ui)}
-        <main class="main${ui.screen === 'turn' ? ' main--turn main--schro' : ''}">${body}</main>
+        <main class="main${ui.screen === 'turn' || ui.screen === 'final' ? ' main--turn main--schro' : ''}">${body}</main>
       </div>
       ${rulesModal}
       ${changelogModal}
@@ -2689,7 +2847,7 @@ function renderAppShell(): string {
   if (ui.screen === 'handoff' && game && ui.handoff) {
     return renderHandoffView(game, ui);
   }
-  if (ui.screen === 'ai' && game && ui.ai) {
+  if (ui.screen === 'ai' && game && ui.ai && !isClassicAiOnly(game)) {
     return renderAiView(game, ui);
   }
 
@@ -2700,6 +2858,10 @@ function renderAppShell(): string {
     body = renderPickView(game, ui);
   } else if (ui.screen === 'turn') {
     body = renderTurnView(game, ui);
+  } else if (ui.screen === 'ai' || ui.screen === 'final') {
+    // 仅剩 AI 玩家 / 对局结束的最后一帧：不退化为全屏 AI 遮罩或确认页，
+    // 而是以“回放式”观战棋盘显示所有位置并播放操作动画。
+    body = renderClassicSpectateView(game, ui);
   } else if (ui.screen === 'reveal') {
     body = renderRevealView(game);
   } else {
@@ -2740,7 +2902,7 @@ function renderAppShell(): string {
   return `
     <div class="app-shell">
       ${renderTopbar(game, ui)}
-      <main class="main${ui.screen === 'turn' ? ' main--turn' : ''}">${body}</main>
+      <main class="main${ui.screen === 'turn' || ui.screen === 'ai' || ui.screen === 'final' ? ' main--turn' : ''}">${body}</main>
     </div>
     ${notice}
     ${rulesModal}
@@ -2751,7 +2913,17 @@ function renderAppShell(): string {
   `;
 }
 
+/** 上一次自动滚动时间线时的「回放身份 + 总步数 + 当前步骤」；仅在当前步骤真正切换时滚动。 */
+let lastReplayScrollKey: string | null = null;
+
 function scrollReplayTimelineToCurrent(): void {
+  // 仅在回放打开且当前步骤发生变化时滚动；打开/关闭「详情」弹窗或其他重绘保持时间线原位置。
+  const key = ui.replayOpen
+    ? `${ui.sharedReplay?.mode ?? 'live'}:${replayStepCount()}:${ui.replayStep}`
+    : null;
+  if (key === lastReplayScrollKey) return;
+  lastReplayScrollKey = key;
+  if (key === null) return;
   const list = root.querySelector<HTMLElement>('.replay-timeline');
   const active = root.querySelector<HTMLElement>('.replay-step.is-current');
   if (!list || !active) return;
@@ -2798,6 +2970,7 @@ export function startApp(mount: HTMLElement): void {
     window.clearTimeout(staffTimer);
     staffTimer = null;
   }
+  clearFinalTimer();
   aiRunId += 1;
   schroRunId += 1;
   staffRunId += 1;

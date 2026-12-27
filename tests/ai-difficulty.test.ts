@@ -143,14 +143,16 @@ describe('AI 难度配置与信息对称', () => {
     expect(obsA.selfExposure).toEqual(obsB.selfExposure);
   });
 
-  it('selfExposure：初始未知；走 2 步公开出发点；查行列公开自己的一列/行；重击公开确切位置；未命中不暴露自己', () => {
+  it('selfExposure：初始未知；走 2 步公开出发点；查行列公开自己的一列/行；重击公开确切位置；普通攻击也会按攻击范围缩小攻击者可能位置', () => {
     const s1 = started([
       { name: 'AI', skillId: 'bow', at: '1a', controller: 'ai' },
       { name: '乙', skillId: 'flashlight', at: '4d' },
     ]);
     expect(buildObservation(s1, 'p1').selfExposure).toEqual({ candidates: null, exact: false });
-    must(s1, { type: 'normalAttack', target: c('1b') }); // p1 未命中：不公开自己位置
-    expect(buildObservation(s1, 'p1').selfExposure).toEqual({ candidates: null, exact: false });
+    must(s1, { type: 'normalAttack', target: c('1b') }); // p1 未命中：未命中不暴露落点，但攻击范围暴露攻击者只能位于 1b 及其相邻格
+    const exp1 = buildObservation(s1, 'p1').selfExposure;
+    expect(exp1.exact).toBe(false);
+    expect(coordKeys(exp1.candidates!)).toEqual(coordKeys([c('1a'), c('1b'), c('1c'), c('2b')]));
 
     const s2 = started([
       { name: 'AI', skillId: 'bow', at: '1a', controller: 'ai' },
@@ -310,6 +312,169 @@ describe('v1.4 · 困难 AI 的简单搜索', () => {
       expect(['le', 'walkTwo']).toContain(action.type);
       if (action.type === 'le' || action.type === 'walkTwo') {
         expect(danger.has(formatCoord(action.to))).toBe(false);
+      }
+    }
+  });
+
+  it('经典 AI 用对手可能位置集合约束攻击：只打可能格，确定击杀时直接使用弓箭', () => {
+    const state = started([
+      { name: 'AI', skillId: 'bow', at: '3c', controller: 'ai', aiDifficulty: 'normal' },
+      { name: '乙', skillId: 'sprint', at: '4e' },
+    ]);
+    const obs = buildObservation(state, 'p1');
+    obs.beliefs.p2 = { candidates: [c('1a')], exact: true };
+    for (const difficulty of ['normal', 'hard'] as const) {
+      for (let seed = 1; seed <= 4; seed += 1) {
+        const action = chooseAction(obs, mulberry32(seed), difficulty);
+        expect(action).toMatchObject({ type: 'bow', target: c('1a') });
+      }
+    }
+
+    // 范围技能同样不能选择完全覆盖不到对手可能位置的方向/区域
+    const areaState = started([
+      { name: 'AI', skillId: 'heavyStrike', at: '3c', controller: 'ai', aiDifficulty: 'normal' },
+      { name: '乙', skillId: 'sprint', at: '4e' },
+    ]);
+    const areaObs = buildObservation(areaState, 'p1');
+    areaObs.beliefs.p2 = { candidates: [c('6f')], exact: false };
+    for (const difficulty of ['normal', 'hard'] as const) {
+      for (let seed = 1; seed <= 4; seed += 1) {
+        const action = chooseAction(areaObs, mulberry32(seed), difficulty);
+        expect(action.type).not.toBe('heavyStrike');
+        if (action.type === 'normalAttack' || action.type === 'goldenBlade') {
+          expect(formatCoord(action.target)).toBe('6f');
+        }
+      }
+    }
+  });
+
+  it('经典 AI 更谨慎地暴露自己：位置已公开且对手可能在一步击杀范围内时，移动到安全格而不是原地查行列', () => {
+    const state = started([
+      { name: 'AI', skillId: 'bow', at: '2d', controller: 'ai', aiDifficulty: 'normal' },
+      { name: '乙', skillId: 'flashlight', at: '5e' },
+    ]);
+    const obs = buildObservation(state, 'p1');
+    obs.selfExposure = { candidates: [c('2d')], exact: true };
+    obs.beliefs.p2 = { candidates: [c('2d'), c('3e'), c('1a')], exact: false };
+    // 对手可能位于 2d / 3e / 1a，其普通攻击一步可击杀的范围：
+    const danger = new Set([
+      '2d', '1d', '2c', '2e', '3d',
+      '3e', '3f', '4e',
+      '1a', '1b', '2a',
+    ]);
+    for (const difficulty of ['normal', 'hard'] as const) {
+      const action = chooseAction(obs, FIXED_RNG, difficulty);
+      expect(['le', 'walkTwo', 'sprint']).toContain(action.type);
+      if (action.type === 'le' || action.type === 'walkTwo' || action.type === 'sprint') {
+        expect(danger.has(formatCoord(action.to))).toBe(false);
+      }
+    }
+  });
+
+  it('经典 AI 结合分区与攻击范围推断对手确切位置：已知在左下区且对手攻击 3a ⇒ 必定在 4a', () => {
+    const state = started([
+      { name: 'AI', skillId: 'bow', at: '6a', controller: 'ai', aiDifficulty: 'normal' },
+      { name: '乙', skillId: 'sprint', at: '4a' },
+    ]);
+    must(state, { type: 'searchArea', targetId: 'p2' }); // 公开乙在「左下」分区
+    must(state, { type: 'normalAttack', target: c('3a') }); // 乙从 4a 普通攻击 3a（未命中）
+    expect(getCurrentPlayer(state).id).toBe('p1');
+    const obs = buildObservation(state, 'p1');
+    expect(obs.beliefs.p2).toEqual({ candidates: [c('4a')], exact: true });
+    for (const difficulty of ['normal', 'hard'] as const) {
+      for (let seed = 1; seed <= 3; seed += 1) {
+        const action = chooseAction(obs, mulberry32(seed), difficulty);
+        expect(action).toMatchObject({ type: 'bow', target: c('4a') });
+      }
+    }
+  });
+
+  it('经典 AI 面对已经呐喊或接近靠呐喊获胜的对手会停止对喊并逼近制止', () => {
+    const state = started([
+      { name: 'AI', skillId: 'sprint', at: '1a', controller: 'ai', aiDifficulty: 'normal' },
+      { name: '乙', skillId: 'sprint', at: '6f' },
+    ]);
+    const obs = buildObservation(state, 'p1');
+    obs.self.normalAttacksPerformed = 2;
+    obs.beliefs.p2 = { candidates: [c('6f')], exact: true };
+    const distance = (coord: Coord) => Math.abs(coord.row - 6) + Math.abs(coord.col - 5);
+    // 对手已开始连续呐喊（位置已公开）
+    obs.players[1].shoutStreak = 1;
+    obs.players[1].victoryPoints = 0;
+    for (const difficulty of ['normal', 'hard'] as const) {
+      const action = chooseAction(obs, FIXED_RNG, difficulty);
+      expect(action.type).not.toBe('shout');
+      expect(['le', 'walkTwo', 'sprint']).toContain(action.type);
+      if (action.type === 'le' || action.type === 'walkTwo' || action.type === 'sprint') {
+        expect(distance(action.to)).toBeLessThan(distance(c('1a')));
+      }
+    }
+    // 对手已接近靠下一次连续呐喊获胜（胜利点数达到目标前 1 点）
+    obs.players[1].shoutStreak = 0;
+    obs.players[1].victoryPoints = 2;
+    for (const difficulty of ['normal', 'hard'] as const) {
+      const action = chooseAction(obs, FIXED_RNG, difficulty);
+      expect(action.type).not.toBe('shout');
+    }
+  });
+
+  it('经典 AI 不会忽视半血后被诅咒致死的风险：位置已公开时优先走位而不是原地查行列', () => {
+    const state = started([
+      { name: 'AI', skillId: 'bow', at: '2b', controller: 'ai', aiDifficulty: 'normal' },
+      { name: '乙', skillId: 'curse', at: '6f' },
+    ]);
+    const obs = buildObservation(state, 'p1');
+    obs.self.hp = 0.5;
+    obs.selfExposure = { candidates: [c('2b')], exact: true };
+    for (const difficulty of ['normal', 'hard'] as const) {
+      const action = chooseAction(obs, FIXED_RNG, difficulty);
+      expect(['le', 'walkTwo', 'sprint']).toContain(action.type);
+    }
+  });
+
+  it('回放复现：位置已被公开锁定且对手有明显一步杀威胁时，优先走位逃离而不是继续查行列', () => {
+    // 复现分享回放：p1(弓箭 0 次) 位于 6c，公开信息已被锁定到 6c；
+    // p2 从 4a 走 2 步后，可能位置为 {2a,3b,4c,5b,6a}，其中 5b 可用金刀一步击杀 6c。
+    const state = createGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: '玩家1', skillId: 'bow', controller: 'ai', aiDifficulty: 'normal' },
+          { name: '玩家2', skillId: 'goldenBlade', controller: 'ai', aiDifficulty: 'normal' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    state.turnOrder = ['p2', 'p1'];
+    state.pickIndex = 0;
+    expect(pickStartPosition(state, 'p2', c('3a')).ok).toBe(true);
+    expect(pickStartPosition(state, 'p1', c('6c')).ok).toBe(true);
+    const actions = [
+      { type: 'searchArea', targetId: 'p1' },
+      { type: 'searchArea', targetId: 'p2' },
+      { type: 'normalAttack', target: c('4a') },
+      { type: 'bow', target: c('1c') },
+      { type: 'goldenBlade', target: c('4b') },
+      { type: 'inspectLine', targetId: 'p2', lineType: 'col' },
+      { type: 'le', to: c('4a') },
+      { type: 'inspectLine', targetId: 'p2', lineType: 'row' },
+      { type: 'walkTwo', to: c('5b') },
+    ] as const;
+    for (const action of actions) {
+      const result = applyAction(state, action as never, FIXED_RNG);
+      expect(result.ok).toBe(true);
+    }
+    expect(getCurrentPlayer(state).id).toBe('p1');
+    const obs = buildObservation(state, 'p1');
+    expect(obs.beliefs.p2.candidates?.map(formatCoord).sort()).toEqual(['2a', '3b', '4c', '5b', '6a']);
+    // p1 已在 6c 被完全锁定：原地查行列/搜区会在下一回合被 5b 的金刀击杀；
+    // 安全落点只有 6d（一步）与 6e（走 2 步）。
+    const safe = new Set(['6d', '6e']);
+    for (const difficulty of ['normal', 'hard'] as const) {
+      const action = chooseAction(obs, FIXED_RNG, difficulty);
+      expect(['le', 'walkTwo']).toContain(action.type);
+      if (action.type === 'le' || action.type === 'walkTwo') {
+        expect(safe.has(formatCoord(action.to))).toBe(true);
       }
     }
   });

@@ -43,9 +43,16 @@ export type TokenSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl';
 export function tokenMarkup(
   name: string,
   seatIndex: number,
-  options: { size?: TokenSize; self?: boolean; extraClass?: string; title?: string } = {},
+  options: {
+    size?: TokenSize;
+    self?: boolean;
+    extraClass?: string;
+    title?: string;
+    /** 只保留棋子外观与提示，不显示文字（用于规则技能演示中的“你 / 对”占位棋子）。 */
+    hideText?: boolean;
+  } = {},
 ): string {
-  const { size = 'md', self = false, extraClass = '', title } = options;
+  const { size = 'md', self = false, extraClass = '', title, hideText = false } = options;
   const label = title ?? name;
-  return `<span class="token token--${size}${self ? ' token--self' : ''}${extraClass ? ` ${extraClass}` : ''}" style="${colorVars(seatIndex)}" title="${escapeHtml(label)}" aria-hidden="true">${escapeHtml(initialOf(name))}</span>`;
+  return `<span class="token token--${size}${self ? ' token--self' : ''}${extraClass ? ` ${extraClass}` : ''}" style="${colorVars(seatIndex)}" title="${escapeHtml(label)}" aria-hidden="true">${hideText ? '' : escapeHtml(initialOf(name))}</span>`;
 }

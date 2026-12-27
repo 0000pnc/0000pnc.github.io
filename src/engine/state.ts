@@ -88,6 +88,26 @@ export type PublicEvent =
     }
   | {
       /**
+       * 公开攻击声明：日志公开了攻击方式与目标/方向，观察者可据此约束攻击者自己的可能位置。
+       * 例如普通攻击目标为 3a 时，攻击者只能位于 3a 自身或上下左右相邻格。
+       */
+      type: 'attack_declared';
+      actorId: string;
+      kind:
+        | 'normalAttack'
+        | 'finisherAttack'
+        | 'goldenBlade'
+        | 'bow'
+        | 'curse'
+        | 'heavyStrike'
+        | 'spikes'
+        | 'crush';
+      target?: Coord;
+      direction?: Direction;
+      cells?: Coord[];
+    }
+  | {
+      /**
        * 攻击未命中任何其他存活玩家：公开日志即证明这些格子内没有攻击者以外的存活玩家。
        * 观察者可据此把对应格子从对手的可能位置中排除（不会排除攻击者自己的位置）。
        */
@@ -233,7 +253,7 @@ export type BoardMarkScope = 'main' | 'duel';
  * - death：因攻击/伤害死亡的玩家位置（公开显示该玩家棋子一轮）。
  */
 export type BoardMark = {
-  kind: 'attack' | 'death';
+  kind: 'attack' | 'curse' | 'death';
   scope: BoardMarkScope;
   coord: Coord;
   /** 仅 death 标记使用：被公开位置的死亡玩家。 */
@@ -249,6 +269,10 @@ export type BoardMark = {
 export type ReplayPlayerSnapshot = {
   id: string;
   name: string;
+  /** 玩家类型（可选以兼容旧回放）；false 为人类，true 为 AI。 */
+  isAi?: boolean;
+  /** AI 难度（旧回放或人类玩家可缺省）。 */
+  aiDifficulty?: AiDifficulty;
   /** 开局/主技能（兼容字段）。 */
   skillId: SkillId;
   /** 全部已拥有技能与剩余次数（对局结束后公开）。 */

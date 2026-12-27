@@ -28,10 +28,14 @@ import {
   getStaffPendingForcedLePlayer,
   getStaffPlayerSafe,
   getStaffWalkTwoDestinations,
+  isStaffAiOnly,
   staffCellOwners,
 } from '../engine/staff';
 import type { SharedReplay } from '../share/replayLink';
+import { renderBattleFxLayer, renderSpectateFxLayer, type SpectateFxMark } from './board';
 import { escapeHtml, cx } from './dom';
+import { buildStaffReplayBattleFx } from './modeFx';
+import { renderReplayDetailModal, replayPlayerTypeLabel } from './replayDetail';
 import { icon, SKILL_ICONS, type IconName } from './icons';
 import { colorVars, tokenMarkup } from './theme';
 import type { UiState } from './types';
@@ -117,11 +121,16 @@ function renderStaffBoard(
     /** 需要显示棋子的玩家（局内只显示自己/当前被强制「了」的玩家；回放显示所有存活玩家）。 */
     tokens?: Array<{ playerId: string; fallen?: boolean }>;
     targets?: Map<string, StaffBoardTarget>;
+    /** 观战/自动对局动态效果层（绝对定位覆盖在棋盘格上）。 */
+    fxHtml?: string;
   } = {},
 ): string {
   const playerById = new Map(source.players.map((player) => [player.id, player]));
   const attacks = new Set(
     source.boardMarks.filter((mark) => mark.kind === 'attack').map((mark) => coordKey(mark.coord)),
+  );
+  const curses = new Set(
+    source.boardMarks.filter((mark) => mark.kind === 'curse').map((mark) => coordKey(mark.coord)),
   );
   const deaths = new Map<string, string[]>();
   for (const mark of source.boardMarks) {
@@ -173,10 +182,12 @@ function renderStaffBoard(
       const deathNames = deaths.get(key) ?? [];
       const target = options.targets?.get(key);
       const hasAttack = attacks.has(key);
+      const hasCurse = curses.has(key);
       const classes = cx(
         'staff-cell',
         height === 0 && 'staff-cell--empty',
         hasAttack && 'staff-cell--attacked',
+        hasCurse && 'staff-cell--cursed',
         deathNames.length > 0 && 'staff-cell--death',
         target && `staff-cell--target staff-cell--tone-${target.tone}`,
         target?.selected && 'is-selected',
@@ -184,7 +195,7 @@ function renderStaffBoard(
       // 玩家棋子在上，杖在玩家下方，并排成一条首尾相连的竖线
       const content = `
         <span class="staff-cell-coord">${key}</span>
-        ${hasAttack ? '<span class="staff-cell-attack" title="被攻击的格子">×</span>' : ''}
+        ${hasAttack && !hasCurse ? '<span class="staff-cell-attack" title="被攻击的格子">×</span>' : ''}
         ${tokens ? `<span class="staff-cell-tokens">${tokens}</span>` : ''}
         <span class="staff-stack${height === 0 ? ' is-empty' : ''}">
           ${pips ? `<span class="staff-pips" aria-label="该格杖的归属（自上而下，共 ${height} 根）">${pips}</span>` : ''}
@@ -219,7 +230,7 @@ function renderStaffBoard(
       </div>
       <div class="staff-board-main">
         <div class="staff-row-labels"><span>1</span><span>2</span><span>3</span></div>
-        <div class="staff-board">${cells}</div>
+        <div class="staff-board">${cells}${options.fxHtml ?? ''}</div>
       </div>
     </div>`;
 }
@@ -230,6 +241,7 @@ function staffBoardLegendHtml(): string {
       <span><i class="staff-legend-pip" style="${colorVars(0)}"></i><i class="staff-legend-pip" style="${colorVars(1)}"></i> 杖（颜色=归属，数量=高度）</span>
       <span><i class="staff-legend-empty"></i> 空地</span>
       <span><i class="lg-attack">×</i> 被攻击格</span>
+      <span><i class="lg-curse"></i> 被诅咒格</span>
       <span><i class="lg-death">×</i> 阵亡公开位置</span>
     </div>`;
 }
@@ -618,7 +630,194 @@ function renderPlayerCard(state: StaffState, player: StaffPlayer, highlightId: s
     </li>`;
 }
 
+function staffSnapshotFromState(state: StaffState): StaffReplaySnapshot {
+  return {
+    phase: state.phase,
+    turnNumber: state.turnNumber,
+    turnOrder: [...state.turnOrder],
+    currentPlayerIndex: state.currentPlayerIndex,
+    players: state.players.map((player) => ({
+      id: player.id,
+      name: player.name,
+      seat: player.seat,
+      isAi: player.isAi,
+      alive: player.alive,
+      hp: player.hp,
+      position: player.position ? { ...player.position } : null,
+      consecutiveLeCount: player.consecutiveLeCount,
+    })),
+    staff: Object.fromEntries(
+      Object.entries(state.staff).map(([key, owners]) => [key, [...owners]]),
+    ),
+    boardMarks: state.boardMarks
+      .filter((mark) => state.turnNumber < mark.expiresAtTurn)
+      .map((mark) => ({ ...mark, coord: { ...mark.coord } })),
+  };
+}
+
+function buildStaffSpectateFxMarks(snapshot: StaffReplaySnapshot, prev: StaffReplaySnapshot | null): SpectateFxMark[] {
+  const marks: SpectateFxMark[] = [];
+  for (const mark of snapshot.boardMarks) {
+    if (mark.kind === 'attack') marks.push({ coord: mark.coord, tone: 'attack' });
+    else if (mark.kind === 'curse') marks.push({ coord: mark.coord, tone: 'curse' });
+    else if (mark.kind === 'death') marks.push({ coord: mark.coord, tone: 'death' });
+  }
+  for (const player of snapshot.players) {
+    if (!player.position) continue;
+    const before = prev?.players.find((item) => item.id === player.id);
+    if (!before?.position || coordKey(before.position) !== coordKey(player.position)) {
+      marks.push({ coord: player.position, tone: 'move' });
+    }
+  }
+  const prevStaff = prev?.staff ?? {};
+  for (const coord of allCoords(3)) {
+    const key = coordKey(coord);
+    const before = prevStaff[key]?.length ?? 0;
+    const after = snapshot.staff[key]?.length ?? 0;
+    if (after !== before) marks.push({ coord, tone: 'staff' });
+  }
+  return marks;
+}
+
+/** 仅剩 AI 玩家时的自动对局观战视图：棋盘不遮挡，显示所有 AI 位置并播放每步操作动画。 */
+const STAFF_REPLAY_SKILLS_TEXT = STAFF_SKILL_IDS.map(
+  (skillId) => `${SKILLS[skillId].name}∞`,
+).join(' / ');
+
+function renderStaffReplayPlayersTable(
+  snapshot: StaffReplaySnapshot,
+  options: { highlightCurrent?: boolean } = {},
+): string {
+  const rows = snapshot.players
+    .map((player) => {
+      const isCurrent =
+        options.highlightCurrent === true &&
+        snapshot.phase !== 'picking' &&
+        snapshot.phase !== 'gameOver' &&
+        snapshot.turnOrder[snapshot.currentPlayerIndex] === player.id;
+      return `
+        <tr class="${cx(!player.alive && 'is-dead', isCurrent && 'is-current')}">
+          <td>
+            <span class="replay-player-cell">
+              ${tokenMarkup(player.name, player.seat, { size: 'xs', title: player.name, extraClass: player.alive ? '' : 'token--fallen' })}
+              <span>
+                <b>${escapeHtml(player.name)}</b>
+                <small class="replay-player-meta"><em class="replay-player-type ${player.isAi ? 'is-ai' : 'is-human'}">${escapeHtml(replayPlayerTypeLabel(player.isAi, player.isAi ? 'hard' : undefined))}</em><span>${escapeHtml(STAFF_REPLAY_SKILLS_TEXT)}</span></small>
+                <small class="replay-player-stats">连续「了」 ${player.consecutiveLeCount}/2</small>
+              </span>
+            </span>
+          </td>
+          <td><span class="ref-status ${player.alive ? 'ref-status--alive' : 'ref-status--dead'}">${player.alive ? '存活' : '已淘汰'}</span></td>
+          <td><span class="hp-badge${player.hp <= 0 ? ' is-zero' : ''}">${player.hp}</span></td>
+          <td><span class="coord-badge">${player.position ? formatCoord(player.position) : '—'}</span></td>
+        </tr>`;
+    })
+    .join('');
+  return `<table class="ref-table replay-table staff-replay-table">
+    <thead><tr><th>玩家 / 类型 / 连续「了」</th><th>状态</th><th>血量</th><th>位置</th></tr></thead>
+    <tbody>${rows}</tbody>
+  </table>`;
+}
+
+export function renderStaffSpectateView(state: StaffState, _ui: UiState): string {
+  const steps = state.replay;
+  const latest = steps.length > 0 ? steps[steps.length - 1] : null;
+  const prev = steps.length > 1 ? steps[steps.length - 2] : null;
+  const snapshot = latest ? latest.snapshot : staffSnapshotFromState(state);
+  const fxMarks = buildStaffSpectateFxMarks(snapshot, prev?.snapshot ?? null);
+  const fxHtml = renderSpectateFxLayer(fxMarks, 3, latest?.label);
+  const boardHtml = renderStaffBoard(
+    { staff: snapshot.staff, boardMarks: snapshot.boardMarks, players: snapshot.players },
+    {
+      tokens: snapshot.players
+        .filter((player) => player.alive && player.position)
+        .map((player) => ({ playerId: player.id })),
+      fxHtml,
+    },
+  );
+  const actor = state.phase === 'picking' ? getStaffCurrentPicker(state) : null;
+  const currentName = latest?.actorName ?? actor?.name ?? 'AI';
+  const stepLabel = latest?.label ?? '准备开始';
+  const stepDetail = latest?.detail ?? '仅剩 AI 玩家：棋盘保持可见，AI 将自动完成选位与行动。';
+  const playersTableHtml = renderStaffReplayPlayersTable(snapshot);
+  const timelineHtml = steps
+    .slice(-8)
+    .map((item, index, arr) => {
+      const stepIndex = steps.length - arr.length + index;
+      const isCurrent = stepIndex === steps.length - 1;
+      return `<li class="spectate-timeline-item${isCurrent ? ' is-current' : ''}">
+        <span class="replay-step-no">${String(stepIndex + 1).padStart(2, '0')}</span>
+        <span class="spectate-timeline-main">
+          <b>${escapeHtml(item.actorName)} · ${escapeHtml(item.label)}</b>
+          <small>${escapeHtml(item.detail)}</small>
+        </span>
+      </li>`;
+    })
+    .join('');
+
+  return `
+    <div class="page turn-page ai-spectate-page staff-spectate-page">
+      <div class="turn-heading schro-heading ai-spectate-heading">
+        <div>
+          <div class="eyebrow">
+            <span class="turn-chip">${icon('eye')} AI 观战</span>
+            <span>制杖模式 · 仅剩 AI 玩家 · 自动对局进行中</span>
+          </div>
+          <h1><span class="name-accent">${escapeHtml(currentName)}</span> 正在行动…</h1>
+        </div>
+        <span class="privacy-pill">${icon('eye')} 棋盘保持可见 · 不遮挡</span>
+      </div>
+      <div class="ai-spectate-lead">
+        <span>${icon('info')}</span>
+        <p>仅剩 AI 玩家：不显示隐私交接或等待遮挡，棋盘持续可见，并像回放一样播放每一步操作动画、显示所有 AI 玩家的位置与操作结果。</p>
+      </div>
+      <div class="ai-spectate-grid">
+        <section class="panel board-panel staff-board-panel ai-spectate-board-panel">
+          <div class="replay-board-head">
+            <div class="replay-board-chips">
+              <span class="turn-chip">主棋盘 3×3</span>
+              <span class="meta-chip">第 ${snapshot.turnNumber} 回合</span>
+              <span class="meta-chip">${snapshot.phase === 'picking' ? '选位阶段' : snapshot.phase === 'gameOver' ? '对局结束' : '对局中'}</span>
+              <span class="meta-chip">第 ${steps.length} 步</span>
+            </div>
+          </div>
+          ${boardHtml}
+          ${staffBoardLegendHtml()}
+          <div class="board-caption">${icon('eye')}<span>与回放信息相同：显示棋盘上的杖（高度与归属）与所有存活 AI 的位置。</span></div>
+        </section>
+        <aside class="ai-spectate-side">
+          <section class="panel replay-step-card replay-step-card--${latest?.kind === 'forcedLe' ? 'duelAction' : 'action'}">
+            <div class="replay-step-card-head">
+              <em class="replay-kind replay-kind--${latest?.kind === 'forcedLe' ? 'duelAction' : 'action'}">${latest ? replayStepKindLabel(latest.kind) : '准备'}</em>
+              <b>${escapeHtml(currentName)}</b>
+              <span class="replay-step-card-label">${escapeHtml(stepLabel)}</span>
+            </div>
+            <p>${escapeHtml(stepDetail)}</p>
+          </section>
+          <section class="panel replay-players">
+            <div class="panel-title-row">
+              <h3>${icon('users')} 全部 AI 信息（与回放一致）</h3>
+              <span class="muted">与回放一致</span>
+            </div>
+            <div class="table-scroll replay-table-scroll">
+              ${playersTableHtml}
+            </div>
+          </section>
+          <section class="panel replay-timeline-card ai-spectate-timeline">
+            <div class="panel-title-row">
+              <h3>${icon('history')} 最近操作</h3>
+              <span class="muted">与回放一致</span>
+            </div>
+            <ol class="replay-timeline">${timelineHtml}</ol>
+          </section>
+        </aside>
+      </div>
+    </div>
+  `;
+}
+
 export function renderStaffTurnView(state: StaffState, ui: UiState): string {
+  if (isStaffAiOnly(state)) return renderStaffSpectateView(state, ui);
   const ordered = getStaffOrderedPlayers(state);
   const pendingForced = getStaffPendingForcedLePlayer(state);
   const isForcedPhase = state.pendingForcedLe.length > 0;
@@ -637,6 +836,11 @@ export function renderStaffTurnView(state: StaffState, ui: UiState): string {
   let barsHtml = '';
   let actionPanelHtml = '';
   let viewerId: string | null = null;
+  // 刚结算的行动播放一次公开动态效果（制杖/拆杖/攻击/诅咒/击杀）；只含公开信息，不暴露隐藏位置。
+  const fxHtml =
+    ui.battleFx && !ui.battleFx.inDuel && ui.battleFx.boardSize === 3
+      ? renderBattleFxLayer(ui.battleFx, 3)
+      : '';
 
   if (isForcedPhase) {
     const pending = state.pendingForcedLe[0];
@@ -653,6 +857,7 @@ export function renderStaffTurnView(state: StaffState, ui: UiState): string {
     boardHtml = renderStaffBoard(liveBoardSource(state), {
       tokens: player?.alive ? [{ playerId: player.id }] : [],
       targets,
+      fxHtml,
     });
     headingHtml = `
       <div class="turn-heading schro-heading">
@@ -685,7 +890,7 @@ export function renderStaffTurnView(state: StaffState, ui: UiState): string {
         </div>
       </aside>`;
   } else if (isAiPickPhase) {
-    boardHtml = renderStaffBoard(liveBoardSource(state), { tokens: [] });
+    boardHtml = renderStaffBoard(liveBoardSource(state), { tokens: [], fxHtml });
     headingHtml = `
       <div class="turn-heading schro-heading">
         <div>
@@ -718,6 +923,7 @@ export function renderStaffTurnView(state: StaffState, ui: UiState): string {
     boardHtml = renderStaffBoard(liveBoardSource(state), {
       tokens: isHumanTurn ? [{ playerId: actor.id }] : [],
       targets,
+      fxHtml,
     });
     headingHtml = `
       <div class="turn-heading schro-heading">
@@ -1013,7 +1219,7 @@ export type StaffReplayView = {
   replay: StaffReplayStep[];
   result: 'winner' | 'draw';
   winnerIds: string[];
-  players: Array<{ id: string; name: string }>;
+  players: Array<{ id: string; name: string; isAi?: boolean; aiDifficulty?: 'easy' | 'normal' | 'hard' }>;
   createdAt?: string;
 };
 
@@ -1022,7 +1228,12 @@ export function buildStaffReplayViewFromState(state: StaffState): StaffReplayVie
     replay: state.replay,
     result: state.result === 'winner' ? 'winner' : 'draw',
     winnerIds: [...state.winnerIds],
-    players: state.players.map((player) => ({ id: player.id, name: player.name })),
+    players: state.players.map((player) => ({
+      id: player.id,
+      name: player.name,
+      isAi: player.isAi,
+      ...(player.isAi ? { aiDifficulty: 'hard' as const } : {}),
+    })),
   };
 }
 
@@ -1056,6 +1267,12 @@ export function renderStaffReplayModal(data: StaffReplayView, ui: UiState): stri
   const atStart = index <= 0;
   const atEnd = index >= total - 1;
 
+  // 回放以与经典模式一致的动态效果逐步还原制杖 / 拆杖 / 攻击 / 诅咒 / 移动等操作。
+  const replayFx = buildStaffReplayBattleFx(
+    step,
+    index > 0 ? steps[index - 1].snapshot : null,
+    { publicAll: true },
+  );
   const boardHtml = renderStaffBoard(
     { staff: snapshot.staff, boardMarks: snapshot.boardMarks, players: snapshot.players },
     {
@@ -1063,30 +1280,16 @@ export function renderStaffReplayModal(data: StaffReplayView, ui: UiState): stri
       tokens: snapshot.players
         .filter((player) => player.alive && player.position)
         .map((player) => ({ playerId: player.id })),
+      fxHtml: renderBattleFxLayer(replayFx, 3),
     },
   );
 
-  const playerRows = snapshot.players
-    .map((player) => {
-      const isCurrent =
-        snapshot.phase !== 'picking' &&
-        snapshot.phase !== 'gameOver' &&
-        snapshot.turnOrder[snapshot.currentPlayerIndex] === player.id;
-      return `
-        <tr class="${cx(!player.alive && 'is-dead', isCurrent && 'is-current')}">
-          <td>${escapeHtml(player.name)}${player.isAi ? ' <small>AI</small>' : ''}</td>
-          <td>${player.alive ? '存活' : '已淘汰'}</td>
-          <td>${player.hp}</td>
-          <td><span class="coord-badge">${player.position ? formatCoord(player.position) : '—'}</span></td>
-          <td>${player.consecutiveLeCount}/2</td>
-        </tr>`;
-    })
-    .join('');
+  const playersTableHtml = renderStaffReplayPlayersTable(snapshot, { highlightCurrent: true });
 
   const timelineHtml = steps
     .map(
       (item, stepIndex) => `
-        <li>
+        <li class="replay-timeline-item">
           <button type="button"
             class="replay-step${stepIndex === index ? ' is-current' : ''}"
             data-action="replay-step"
@@ -1101,11 +1304,52 @@ export function renderStaffReplayModal(data: StaffReplayView, ui: UiState): stri
                 <em class="replay-kind replay-kind--${item.kind === 'forcedLe' ? 'duelAction' : 'action'}">${replayStepKindLabel(item.kind)}</em>
               </span>
               <span class="replay-step-label">${escapeHtml(item.label)}</span>
+              <span class="replay-step-result">${escapeHtml(item.detail)}</span>
             </span>
           </button>
+          <button
+            type="button"
+            class="replay-step-detail-btn"
+            data-action="replay-step-detail"
+            data-step="${stepIndex}"
+            data-focus-key="replay-step-detail-${stepIndex}"
+            aria-label="查看第 ${stepIndex + 1} 步详细操作"
+            title="详细查看"
+          >${icon('eye')}<span>详情</span></button>
         </li>`,
     )
     .join('');
+
+  const detailStepIndex =
+    ui.replayDetailStep !== null &&
+    ui.replayDetailStep >= 0 &&
+    ui.replayDetailStep < total
+      ? ui.replayDetailStep
+      : null;
+  const detailStep = detailStepIndex !== null ? steps[detailStepIndex] : null;
+  const detailSnapshotPlayer = detailStep?.snapshot.players.find(
+    (player) => player.id === detailStep.actorId,
+  );
+  const detailFallbackPlayer = detailStep
+    ? data.players.find((player) => player.id === detailStep.actorId)
+    : undefined;
+  const detailHtml =
+    detailStep && detailStepIndex !== null
+      ? renderReplayDetailModal({
+          stepIndex: detailStepIndex,
+          total,
+          kindLabel: replayStepKindLabel(detailStep.kind),
+          kindClass: detailStep.kind === 'forcedLe' ? 'duelAction' : 'action',
+          actorName: detailStep.actorName,
+          actorType: replayPlayerTypeLabel(
+            detailSnapshotPlayer?.isAi ?? detailFallbackPlayer?.isAi,
+            (detailSnapshotPlayer?.isAi ?? detailFallbackPlayer?.isAi) ? 'hard' : undefined,
+          ),
+          label: detailStep.label,
+          detail: detailStep.detail,
+          snapshotHtml: renderStaffReplayPlayersTable(detailStep.snapshot, { highlightCurrent: true }),
+        })
+      : '';
 
   return `
     <div class="modal-backdrop replay-backdrop" data-action="replay-backdrop">
@@ -1134,17 +1378,6 @@ export function renderStaffReplayModal(data: StaffReplayView, ui: UiState): stri
               ${staffBoardLegendHtml()}
               <div class="board-caption">${icon('info')}<span>棋盘上的杖（高度与归属）与局内完全一致；回放额外显示所有存活玩家的位置。</span></div>
             </div>
-            <div class="panel replay-step-card replay-step-card--${step.kind === 'forcedLe' ? 'duelAction' : 'action'}">
-              <div class="replay-step-card-head">
-                <em class="replay-kind replay-kind--${step.kind === 'forcedLe' ? 'duelAction' : 'action'}">${replayStepKindLabel(step.kind)}</em>
-                <b>${escapeHtml(step.actorName)}</b>
-                <span class="replay-step-card-label">${escapeHtml(step.label)}</span>
-              </div>
-              <p>${escapeHtml(step.detail)}</p>
-            </div>
-          </div>
-
-          <aside class="replay-side">
             <div class="panel replay-controls">
               <div class="replay-progress"><span>回放进度</span><b>${index + 1} / ${total}</b></div>
               <div class="replay-progress-bar" aria-hidden="true"><i style="width:${total > 1 ? (index / (total - 1)) * 100 : 100}%"></i></div>
@@ -1160,16 +1393,24 @@ export function renderStaffReplayModal(data: StaffReplayView, ui: UiState): stri
               <p class="replay-shortcut-hint">${icon('info')} 键盘 ← / → 切换步骤，空格播放或暂停</p>
             </div>
 
+            <div class="panel replay-step-card replay-step-card--${step.kind === 'forcedLe' ? 'duelAction' : 'action'}">
+              <div class="replay-step-card-head">
+                <em class="replay-kind replay-kind--${step.kind === 'forcedLe' ? 'duelAction' : 'action'}">${replayStepKindLabel(step.kind)}</em>
+                <b>${escapeHtml(step.actorName)}</b>
+                <span class="replay-step-card-label">${escapeHtml(step.label)}</span>
+              </div>
+              <p>${escapeHtml(step.detail)}</p>
+            </div>
+          </div>
+
+          <aside class="replay-side">
             <div class="panel replay-players">
               <div class="panel-title-row">
                 <h3>${icon('users')} 当前步骤状态与位置</h3>
                 <span class="muted">回放公开全部位置</span>
               </div>
               <div class="table-scroll replay-table-scroll">
-                <table class="ref-table replay-table schro-replay-table staff-replay-table">
-                  <thead><tr><th>玩家</th><th>状态</th><th>血量</th><th>位置</th><th>连续「了」</th></tr></thead>
-                  <tbody>${playerRows}</tbody>
-                </table>
+                ${playersTableHtml}
               </div>
             </div>
 
@@ -1191,7 +1432,8 @@ export function renderStaffReplayModal(data: StaffReplayView, ui: UiState): stri
           </span>
         </footer>
       </div>
-    </div>`;
+    </div>
+    ${detailHtml}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1341,7 +1583,7 @@ export function renderStaffRulesModal(): string {
               <li><b>困难 AI</b>：机器对手固定为最高难度（困难）。AI 与人类信息对称：只读取公开的杖与归属、公开日志与公开事件（据此维护对手的可能位置集合），以及自己的真实位置与血量。</li>
               <li><b>调试模式</b>：开启后对局中可随时打开<b>裁判面板</b>（查看所有玩家的真实位置与杖分布）；人类玩家每次行动后不会自动结束回合，可连续行动多次，直到点击「<b>确认结束回合</b>」才交给下一位玩家（AI 仍按正常单步行动）。</li>
               <li><b>确认结束回合</b>：非调试模式下，人类玩家的行动与强制「了」结算结束后也需要点击「<b>确认结束回合</b>」才进入下一位玩家。</li>
-              <li><b>对局回放</b>：回放棋盘显示<b>棋盘上的杖（与局内完全一致）和所有存活玩家的位置</b>，其余显示（高度与归属、被攻击格「×」、阵亡公开位置等）与局内棋盘一致；不播放技能动画。结算页与回放弹窗可生成加密分享链接，打开链接即可只读回放。</li>
+              <li><b>对局回放</b>：回放棋盘显示<b>棋盘上的杖（与局内完全一致）和所有存活玩家的位置</b>，其余显示（高度与归属、被攻击格「×」、阵亡公开位置等）与局内棋盘一致；并以与经典模式一致的动态效果还原制杖、拆杖、攻击、诅咒与移动等操作。结算页与回放弹窗可生成加密分享链接，打开链接即可只读回放。</li>
             </ul>
           </section>
 

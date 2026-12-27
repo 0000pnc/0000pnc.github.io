@@ -19,6 +19,7 @@ import {
   type StaffState,
 } from '../src/engine/staff';
 import {
+  _staffAiHelpers,
   chooseStaffAction,
   chooseStaffForcedLe,
   chooseStaffStartPosition,
@@ -28,6 +29,8 @@ import {
   renderStaffReplayModal,
   renderStaffTurnView,
 } from '../src/ui/staffViews';
+import { renderBattleFxLayer } from '../src/ui/board';
+import { buildStaffReplayBattleFx } from '../src/ui/modeFx';
 import { renderRulesModal } from '../src/ui/views';
 import type { UiState } from '../src/ui/types';
 import {
@@ -266,10 +269,27 @@ describe('v3.1 制杖模式：配置、选位与基础规则', () => {
   it('诅咒无限制、不受高度限制；目标格其他玩家各扣 0.5；自己格无人时自己扣 0.5', () => {
     const state = staffStarted([{ at: '2b' }, { at: '1c' }]);
     state.staff['1c'] = ['p2', 'p2']; // 高度 2 也照样能被诅咒
-    // p1 诅咒 1c：p2 1.0 → 0.5
+    // p1 诅咒 1c：p2 1.0 → 0.5；被诅咒格以紫色诅咒标记记录（不是攻击标记）
     must(state, { type: 'curse', target: c('1c') });
     expect(state.players[1].hp).toBe(0.5);
     expect(state.players[1].alive).toBe(true);
+    expect(
+      state.boardMarks.some(
+        (mark) => mark.kind === 'curse' && mark.coord.row === 1 && mark.coord.col === 2,
+      ),
+    ).toBe(true);
+    expect(
+      state.boardMarks.some(
+        (mark) => mark.kind === 'attack' && mark.coord.row === 1 && mark.coord.col === 2,
+      ),
+    ).toBe(false);
+    const liveHtml = renderStaffTurnView(state, {
+      error: null,
+      staffSelection: null,
+      staffTarget: null,
+    } as unknown as UiState);
+    expect(liveHtml).toContain('staff-cell--cursed');
+    expect(liveHtml).not.toContain('staff-cell-curse');
     // p2 诅咒 2b（p1 所在格）：p1 1.0 → 0.5
     must(state, { type: 'curse', target: c('2b') });
     expect(state.players[0].hp).toBe(0.5);
@@ -587,6 +607,68 @@ describe('v3.1 制杖模式：强化后的困难 AI', () => {
       chooseStaffForcedLe(b, 'p2', seededRng(55)),
     );
   });
+
+  it('不会攻击/诅咒对手不可能所在的格子，也不会拆空塔或在已有杖的格子上叠高', () => {
+    const state = staffStarted([{ at: '2b' }, { at: '3c', controller: 'ai' }]);
+    state.players[1].position = c('3c');
+    revealOpponent(state, 'p2', c('1a'));
+    state.staff['3a'] = ['p1', 'p1']; // 高度 2 的自有塔，但对手不可能在上面
+    const beliefs = _staffAiHelpers.opponentBeliefs(state, 'p1');
+    const constraints = _staffAiHelpers.buildConstraints(state, 'p1', beliefs);
+    const candidates = _staffAiHelpers.enumerateStaffActions(state, state.players[0], constraints);
+    for (const action of candidates) {
+      if (action.type === 'normalAttack') expect(keyOf(action.target)).toBe('1a');
+      if (action.type === 'curse') expect(keyOf(action.target)).toBe('1a');
+      if (action.type === 'dismantleStaff') expect.fail('不应拆对手不可能所在的塔');
+      if (action.type === 'craftStaff') expect(staffCellHeight(state, action.target)).toBe(0);
+    }
+    // 对手在 1a（与 2b 不相邻）：不存在任何有意义的普通攻击候选；诅咒只针对 1a。
+    expect(candidates.some((action) => action.type === 'normalAttack')).toBe(false);
+    for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
+      const action = chooseStaffAction(state, seededRng(seed));
+      expect(action).not.toBeNull();
+      if (!action) continue;
+      expect(action.type).not.toBe('normalAttack');
+      expect(action.type).not.toBe('dismantleStaff');
+      if (action.type === 'curse') expect(keyOf(action.target)).toBe('1a');
+      if (action.type === 'craftStaff') expect(staffCellHeight(state, action.target)).toBe(0);
+    }
+  });
+
+  it('只有确定对手与自己同格时才考虑攻击/诅咒自己所在格，否则排除自杀与自伤选项', () => {
+    const certain = staffStarted([{ at: '2b' }, { at: '3c', controller: 'ai' }]);
+    certain.players[1].position = c('3c');
+    revealOpponent(certain, 'p2', c('2b')); // 公开坐标 = p1 所在格：确定同格，攻击自己格是安全必杀
+    const certainConstraints = _staffAiHelpers.buildConstraints(
+      certain,
+      'p1',
+      _staffAiHelpers.opponentBeliefs(certain, 'p1'),
+    );
+    const certainCandidates = _staffAiHelpers.enumerateStaffActions(
+      certain,
+      certain.players[0],
+      certainConstraints,
+    );
+    expect(certainCandidates).toContainEqual({ type: 'normalAttack', target: c('2b') });
+
+    const unknown = staffStarted([{ at: '2b' }, { at: '3c', controller: 'ai' }]);
+    const unknownConstraints = _staffAiHelpers.buildConstraints(
+      unknown,
+      'p1',
+      _staffAiHelpers.opponentBeliefs(unknown, 'p1'),
+    );
+    const unknownCandidates = _staffAiHelpers.enumerateStaffActions(
+      unknown,
+      unknown.players[0],
+      unknownConstraints,
+    );
+    expect(
+      unknownCandidates.some((action) => action.type === 'normalAttack' && keyOf(action.target) === '2b'),
+    ).toBe(false);
+    expect(
+      unknownCandidates.some((action) => action.type === 'curse' && keyOf(action.target) === '2b'),
+    ).toBe(false);
+  });
 });
 
 describe('v3.1 制杖模式：规则手札、回放显示与分享链接', () => {
@@ -658,6 +740,22 @@ describe('v3.1 制杖模式：规则手札、回放显示与分享链接', () =>
     expect(replayHtml).toContain('玩家2：2c');
     expect(replayHtml).toContain('staff-pip');
     expect(replayHtml).toContain('staff-height');
+    expect(replayHtml).toContain('replay-step-result');
+    expect(replayHtml).toContain('玩家1 在 1a 制杖');
+    // 回放右侧完整信息：玩家类型、固定技能、血量等；时间线支持单独弹窗详情
+    expect(replayHtml).toContain('replay-player-type');
+    expect(replayHtml).toContain('人类');
+    expect(replayHtml).toContain('制杖∞');
+    expect(replayHtml).toContain('data-action="replay-step-detail"');
+    const detailHtml = renderStaffReplayModal(view, {
+      ...baseUi(),
+      replayOpen: true,
+      replayStep: state.replay.length - 1,
+      replayDetailStep: state.replay.length - 1,
+    } as UiState);
+    expect(detailHtml).toContain('replay-detail-modal');
+    expect(detailHtml).toContain('完整操作结果');
+    expect(detailHtml).toContain('玩家1 在 1a 制杖');
     // 回放里的杖与快照一致（每一步的 staff 与局内渲染共用同一套样式/结构）
     const lastStep = state.replay[state.replay.length - 1].snapshot;
     expect(lastStep.staff['1a']).toEqual(['p1']);
@@ -673,5 +771,140 @@ describe('v3.1 制杖模式：规则手札、回放显示与分享链接', () =>
     expect(decoded.boardSize).toBe(3);
     expect(decoded.staff?.replay).toHaveLength(state.replay.length);
     expect(decoded.staff?.replay[0].snapshot.staff).toEqual(payload.staff?.replay[0].snapshot.staff);
+  });
+
+  it('仅剩 AI 玩家时显示不遮挡的观战棋盘、全部 AI 位置与行动动画', () => {
+    const state = staffStarted([
+      { name: 'AI-甲', at: '1b', controller: 'ai' },
+      { name: 'AI-乙', at: '2c', controller: 'ai' },
+    ]);
+    must(state, { type: 'craftStaff', target: c('1a') });
+    const html = renderStaffTurnView(state, baseUi());
+    expect(html).toContain('ai-spectate');
+    expect(html).toContain('AI 观战');
+    expect(html).not.toContain('handoff');
+    expect(html).toContain('AI-甲：1b');
+    expect(html).toContain('AI-乙：2c');
+    // 观战右侧显示与回放一致的完整信息：类型、技能、血量等
+    expect(html).toContain('AI · 困难');
+    expect(html).toContain('制杖∞');
+    expect(html).toContain('replay-player-type');
+    expect(html).toContain('board-fx-layer');
+    expect(html).toContain('spectate-fx-cell');
+    expect(html).toContain('AI-甲 · 制杖 → 1a');
+
+    // 仍有人类存活时不进入 AI 观战（保持原有局内隐私视图）
+    const mixed = staffStarted([
+      { name: '人类', at: '1b', controller: 'human' },
+      { name: 'AI-乙', at: '2c', controller: 'ai' },
+    ]);
+    const mixedHtml = renderStaffTurnView(mixed, baseUi());
+    expect(mixedHtml).not.toContain('ai-spectate');
+    expect(mixedHtml).not.toContain('AI-乙：2c');
+  });
+});
+
+describe('v3.2 制杖模式：与经典模式一致的动态效果', () => {
+  const baseUi = (): UiState =>
+    ({
+      screen: 'turn',
+      replayOpen: false,
+      replayStep: 0,
+      replayPlaying: false,
+      sharedReplay: null,
+      error: null,
+      refereeOpen: false,
+      staffSelection: null,
+      staffTarget: null,
+    }) as unknown as UiState;
+
+  it('制杖：公开目标格扫描环 + 「制杖！」浮标；局内版本不携带隐藏位置', () => {
+    const state = staffStarted([{ at: '2b' }, { at: '3c' }]);
+    must(state, { type: 'craftStaff', target: c('1a') });
+    const steps = state.replay;
+    const last = steps[steps.length - 1];
+    const prev = steps[steps.length - 2].snapshot;
+    const fx = buildStaffReplayBattleFx(last, prev, { publicAll: true });
+    expect(fx?.actionType).toBe('craftStaff');
+    expect(fx?.target).toEqual(c('1a'));
+    expect(fx?.from).toEqual(c('2b'));
+    expect(fx?.infoLabel).toBe('制杖！');
+    const html = renderBattleFxLayer(fx, 3);
+    expect(html).toContain('data-fx="craftStaff"');
+    expect(html).toContain('fx-scan');
+    expect(html).toContain('制杖！');
+    // 局内（不公开全部位置）版本不携带行动者起点
+    const hidden = buildStaffReplayBattleFx(last, prev, { publicAll: false });
+    expect(hidden?.actionType).toBe('craftStaff');
+    expect(hidden?.from).toBeNull();
+    expect(hidden?.infoLabel).toBe('制杖！');
+    // 回放弹窗中渲染出动态效果层
+    const replayHtml = renderStaffReplayModal(buildStaffReplayViewFromState(state), {
+      ...baseUi(),
+      replayOpen: true,
+      replayStep: state.replay.length - 1,
+    } as UiState);
+    expect(replayHtml).toContain('data-fx="craftStaff"');
+    expect(replayHtml).toContain('制杖！');
+  });
+
+  it('拆杖 / 诅咒：播放命中爆裂或诅咒紫色格动画；局内带 battleFx 时渲染到棋盘上', () => {
+    const state = staffStarted([{ at: '2b' }, { at: '3c' }]);
+    // p1 在 1a 连续制杖两次堆到高度 2（每次行动后自动轮到下一位玩家），随后 p2 随意行动，p1 再拆杖。
+    must(state, { type: 'craftStaff', target: c('1a') });
+    must(state, { type: 'le', to: c('3b') });
+    must(state, { type: 'craftStaff', target: c('1a') });
+    expect(staffCellHeight(state, c('1a'))).toBe(2);
+    must(state, { type: 'le', to: c('3c') });
+    must(state, { type: 'dismantleStaff', target: c('1a') });
+    const steps = state.replay;
+    const dismantle = buildStaffReplayBattleFx(
+      steps[steps.length - 1],
+      steps[steps.length - 2].snapshot,
+      { publicAll: true },
+    );
+    expect(dismantle?.actionType).toBe('dismantleStaff');
+    expect(dismantle?.infoLabel).toBe('拆杖！');
+    const dismantleHtml = renderBattleFxLayer(dismantle, 3);
+    expect(dismantleHtml).toContain('data-fx="dismantleStaff"');
+    expect(dismantleHtml).toContain('fx-hit-burst');
+    expect(dismantleHtml).toContain('拆杖！');
+
+    must(state, { type: 'curse', target: c('3a') });
+    const curseStep = state.replay[state.replay.length - 1];
+    const curse = buildStaffReplayBattleFx(
+      curseStep,
+      state.replay[state.replay.length - 2].snapshot,
+      { publicAll: false },
+    );
+    expect(curse?.actionType).toBe('curse');
+    expect(curse?.from).toBeNull();
+    expect(curse?.target).toEqual(c('3a'));
+    const curseHtml = renderBattleFxLayer(curse, 3);
+    expect(curseHtml).toContain('data-fx="curse"');
+    expect(curseHtml).toContain('fx-curse-cell');
+
+    state.currentPlayerIndex = 1;
+    const liveHtml = renderStaffTurnView(state, { ...baseUi(), battleFx: curse } as UiState);
+    expect(liveHtml).toContain('data-fx="curse"');
+  });
+
+  it('回放布局：控制区位于棋盘下方，右侧玩家表包含血量与位置列', () => {
+    const state = staffStarted([{ at: '2b' }, { at: '3c' }]);
+    must(state, { type: 'craftStaff', target: c('1a') });
+    const html = renderStaffReplayModal(buildStaffReplayViewFromState(state), {
+      ...baseUi(),
+      replayOpen: true,
+      replayStep: state.replay.length - 1,
+    } as UiState);
+    const boardIdx = html.indexOf('replay-board-panel');
+    const controlsIdx = html.indexOf('panel replay-controls');
+    const sideIdx = html.indexOf('class="replay-side"');
+    expect(boardIdx).toBeGreaterThan(-1);
+    expect(controlsIdx).toBeGreaterThan(boardIdx);
+    expect(sideIdx).toBeGreaterThan(controlsIdx);
+    expect(html.slice(sideIdx)).toContain('<th>血量</th>');
+    expect(html.slice(sideIdx)).toContain('hp-badge');
+    expect(html).toContain('staff-replay-table');
   });
 });

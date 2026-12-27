@@ -292,6 +292,8 @@ function captureReplaySnapshot(state: GameState): ReplaySnapshot {
     players: state.players.map((player) => ({
       id: player.id,
       name: player.name,
+      isAi: player.isAi,
+      aiDifficulty: player.aiDifficulty,
       skillId: player.skillId,
       skills: player.skills.map((entry) => ({ ...entry })),
       alive: player.alive,
@@ -841,7 +843,12 @@ function aliveCountForScope(state: GameState, scope: BoardMarkScope): number {
  * 记录一次攻击：在目标格上显示「×」，完整显示一轮（当前存活人数 + 1 个回合序号，
  * 包含攻击者自己的下一次行动；单人对 AI 时人类也能在下一回合看到提示）。
  */
-function markAttackCells(state: GameState, actor: PlayerState, cells: Coord[]): void {
+function markAttackCells(
+  state: GameState,
+  actor: PlayerState,
+  cells: Coord[],
+  kind: 'attack' | 'curse' = 'attack',
+): void {
   const scope: BoardMarkScope = actor.inDuel ? 'duel' : 'main';
   const size = actor.inDuel ? 2 : state.boardSize;
   const expiresAtTurn = state.turnNumber + Math.max(1, aliveCountForScope(state, scope)) + 1;
@@ -852,7 +859,7 @@ function markAttackCells(state: GameState, actor: PlayerState, cells: Coord[]): 
     if (seen.has(key)) continue;
     seen.add(key);
     state.boardMarks.push({
-      kind: 'attack',
+      kind,
       scope,
       coord: { ...coord },
       expiresAtTurn,
@@ -1216,7 +1223,10 @@ function handleNormalAttack(state: GameState, actor: PlayerState, target: Coord)
     state,
     attackOutcomeLogKind(outcome),
     `${actor.name} 攻击 ${formatCoord(target)}：${resultText}`,
-    outcome.hit ? [] : attackEmptyEvents(actor, [target]),
+    [
+      { type: 'attack_declared', actorId: actor.id, kind: 'normalAttack', target: { ...target } },
+      ...(outcome.hit ? [] : attackEmptyEvents(actor, [target])),
+    ],
   );
   markAttackCells(state, actor, [target]);
   awardKillReward(state, actor, outcome.killedIds);
@@ -1278,7 +1288,10 @@ function handleFinisherAttack(state: GameState, actor: PlayerState, target: Coor
     state,
     attackOutcomeLogKind(outcome),
     `${actor.name} 再次攻击 ${formatCoord(target)}：${resultText}`,
-    outcome.hit ? [] : attackEmptyEvents(actor, [target]),
+    [
+      { type: 'attack_declared', actorId: actor.id, kind: 'finisherAttack', target: { ...target } },
+      ...(outcome.hit ? [] : attackEmptyEvents(actor, [target])),
+    ],
   );
   markAttackCells(state, actor, [target]);
   awardKillReward(state, actor, outcome.killedIds);
@@ -1357,6 +1370,7 @@ function handleHeavyStrike(state: GameState, actor: PlayerState): EngineResult {
     `${actor.name} 使用「重击」，公开自己的位置：${formatCoord(pos)}；结果：${summary}`,
     [
       { type: 'reveal_positions', positions: [{ playerId: actor.id, coord: { ...pos } }] },
+      { type: 'attack_declared', actorId: actor.id, kind: 'heavyStrike', cells: targets.map((c) => ({ ...c })) },
       ...(outcome.killedIds.length === 0 && outcome.blockedIds.length === 0
         ? attackEmptyEvents(actor, targets)
         : []),
@@ -1394,7 +1408,10 @@ function handleGoldenBlade(state: GameState, actor: PlayerState, target: Coord):
     state,
     attackOutcomeLogKind(outcome),
     `${actor.name} 使用「金刀」攻击 ${formatCoord(target)}：${resultText}`,
-    outcome.hit ? [] : attackEmptyEvents(actor, [target]),
+    [
+      { type: 'attack_declared', actorId: actor.id, kind: 'goldenBlade', target: { ...target } },
+      ...(outcome.hit ? [] : attackEmptyEvents(actor, [target])),
+    ],
   );
   markAttackCells(state, actor, [target]);
   // 裁判内部记录：技能名、目标、次数、结果均完整保留。
@@ -1426,7 +1443,10 @@ function handleBow(state: GameState, actor: PlayerState, target: Coord): EngineR
     state,
     attackOutcomeLogKind(outcome),
     `${actor.name} 使用「弓箭」攻击 ${formatCoord(target)}：${resultText}`,
-    outcome.hit ? [] : attackEmptyEvents(actor, [target]),
+    [
+      { type: 'attack_declared', actorId: actor.id, kind: 'bow', target: { ...target } },
+      ...(outcome.hit ? [] : attackEmptyEvents(actor, [target])),
+    ],
   );
   markAttackCells(state, actor, [target]);
   addPrivateLog(
@@ -1457,9 +1477,12 @@ function handleCurse(state: GameState, actor: PlayerState, target: Coord): Engin
     state,
     curseLogKind(outcome),
     `${actor.name} 使用「诅咒」诅咒 ${formatCoord(target)}：${resultText}`,
-    outcome.hit ? [] : attackEmptyEvents(actor, [target]),
+    [
+      { type: 'attack_declared', actorId: actor.id, kind: 'curse', target: { ...target } },
+      ...(outcome.hit ? [] : attackEmptyEvents(actor, [target])),
+    ],
   );
-  markAttackCells(state, actor, [target]);
+  markAttackCells(state, actor, [target], 'curse');
   addPrivateLog(
     state,
     actor.id,
@@ -1556,6 +1579,7 @@ function handleSpikes(state: GameState, actor: PlayerState): EngineResult {
     `${actor.name} 使用「尖刺」，公开自己的位置：${formatCoord(pos)}；结果：${summary}`,
     [
       { type: 'reveal_positions', positions: [{ playerId: actor.id, coord: { ...pos } }] },
+      { type: 'attack_declared', actorId: actor.id, kind: 'spikes', cells: targets.map((c) => ({ ...c })) },
       ...(outcome.killedIds.length === 0 && outcome.blockedIds.length === 0
         ? attackEmptyEvents(actor, targets)
         : []),
@@ -1594,9 +1618,18 @@ function handleCrush(state: GameState, actor: PlayerState, direction: Direction)
     state,
     areaLogKind(outcome.killedIds, outcome.blockedIds),
     `${actor.name} 使用「大压」，${targetText}：${summary}`,
-    outcome.killedIds.length === 0 && outcome.blockedIds.length === 0
-      ? attackEmptyEvents(actor, targets)
-      : [],
+    [
+      {
+        type: 'attack_declared',
+        actorId: actor.id,
+        kind: 'crush',
+        direction,
+        cells: targets.map((c) => ({ ...c })),
+      },
+      ...(outcome.killedIds.length === 0 && outcome.blockedIds.length === 0
+        ? attackEmptyEvents(actor, targets)
+        : []),
+    ],
   );
   markAttackCells(state, actor, targets);
   addPrivateLog(
@@ -1825,7 +1858,10 @@ function handleDuelNormalAttack(state: GameState, actor: PlayerState, target: Co
     state,
     attackOutcomeLogKind(outcome),
     `${actor.name} 攻击 ${formatCoord(target)}：${resultText}`,
-    outcome.hit ? [] : attackEmptyEvents(actor, [target]),
+    [
+      { type: 'attack_declared', actorId: actor.id, kind: 'normalAttack', target: { ...target } },
+      ...(outcome.hit ? [] : attackEmptyEvents(actor, [target])),
+    ],
   );
   markAttackCells(state, actor, [target]);
   awardKillReward(state, actor, outcome.killedIds);

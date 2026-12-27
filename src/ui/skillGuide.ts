@@ -28,13 +28,18 @@ function demoXY(key: string): { x: number; y: number; vx: number; vy: number } {
 }
 
 function actorToken(): string {
-  return tokenMarkup('你', 0, { size: 'md', self: true, title: '你' });
+  return tokenMarkup('你', 0, { size: 'md', self: true, title: '你', hideText: true });
 }
 function opponentToken(): string {
-  return tokenMarkup('对手', 1, { size: 'md', title: '对手' });
+  return tokenMarkup('对手', 1, { size: 'md', title: '对手', hideText: true });
 }
 function fallenToken(): string {
-  return tokenMarkup('对手', 1, { size: 'md', extraClass: 'token--fallen', title: '对手（已淘汰）' });
+  return tokenMarkup('对手', 1, {
+    size: 'md',
+    extraClass: 'token--fallen',
+    title: '对手（已淘汰）',
+    hideText: true,
+  });
 }
 function tokenLayer(html: string, extraClass = '', delay = 0): string {
   const style = extraClass ? ` style="--t:${delay}s"` : '';
@@ -100,7 +105,8 @@ function demoSpikeCluster(delay: number): string {
   return `<span class="demo-spike-cluster" style="--t:${delay}s"><i></i><i></i><i></i><i></i></span>`;
 }
 function demoCurseFill(delay: number): string {
-  return `<span class="demo-curse-fill demo-show" style="--t:${delay}s"><i></i></span><span class="demo-curse-glyph demo-pop" style="--t:${delay}s">咒</span>`;
+  // 与局内/回放一致：被诅咒格只保留紫色框与紫色侵蚀，不显示「咒」字。
+  return `<span class="demo-curse-fill demo-show" style="--t:${delay}s"><i></i></span>`;
 }
 function demoArrow(from: string, to: string, delay: number): string {
   const a = demoXY(from);
@@ -850,12 +856,6 @@ export function renderSkillGuideModal(skillId: SkillId): string {
       <div class="modal rules-modal rules-modal--skill" role="dialog" aria-modal="true" aria-labelledby="rules-title">
         <header class="rules-head skill-detail-head">
           <div class="rules-head-main">
-            <button
-              type="button"
-              class="btn btn-ghost btn-sm skill-back-btn"
-              data-action="rules-skill-back"
-              data-focus-key="rules-skill-back"
-            >‹ 返回技能列表</button>
             <span class="eyebrow">${icon('sparkles')} 技能详解 · ${KIND_LABEL[def.kind]}</span>
             <h2 id="rules-title" class="skill-detail-title">
               <span class="skill-detail-glyph" aria-hidden="true">${icon(SKILL_ICONS[skillId])}</span>
@@ -867,10 +867,10 @@ export function renderSkillGuideModal(skillId: SkillId): string {
           <button
             type="button"
             class="icon-btn rules-close"
-            data-action="close-rules"
-            data-focus-key="rules-close"
-            aria-label="关闭规则介绍"
-            title="关闭（Esc）"
+            data-action="rules-skill-back"
+            data-focus-key="rules-skill-back"
+            aria-label="返回规则介绍"
+            title="返回规则介绍（Esc）"
           >${icon('close')}</button>
         </header>
 
@@ -896,8 +896,8 @@ export function renderSkillGuideModal(skillId: SkillId): string {
               <ol class="skill-demo-steps">${stepsHtml}</ol>
             </div>
             <p class="skill-demo-legend">
-              <span><i class="demo-legend-token demo-legend-token--self"></i> 你</span>
-              <span><i class="demo-legend-token"></i> 对手</span>
+              <span><i class="demo-legend-token demo-legend-token--self"></i> 己方棋子</span>
+              <span><i class="demo-legend-token"></i> 敌方棋子</span>
               <span><i class="demo-legend-x">×</i> 被攻击的格子</span>
               <span><i class="demo-legend-fallen"></i> 阵亡公开位置</span>
               <small>动画仅用于说明效果；实际结算以机器裁判为准。</small>
@@ -941,7 +941,7 @@ export function renderSkillGuideModal(skillId: SkillId): string {
         </div>
 
         <footer class="rules-foot">
-          <span class="rules-foot-note">${icon('info')} 技能详情页：按 Esc 返回技能列表，再按一次 Esc 关闭手札</span>
+          <span class="rules-foot-note">${icon('info')} 技能详情页：按 Esc 或右上角关闭返回规则介绍对应位置，再按一次 Esc 关闭手札</span>
           <button
             type="button"
             class="btn btn-primary"

@@ -254,6 +254,29 @@ function canKillSet(
   return false;
 }
 
+/**
+ * 血量 ≤ 0.5 时被对手「诅咒」猜中的期望风险：
+ * 诅咒可指定任意格，对手从我们的可能位置中选一格；可能位置越少、越容易被诅咒致死。
+ * 单格可能位置已在 countOpponentKills/canKillSet 中按确定击杀计入，这里只补充多格风险。
+ */
+function curseGuessRisk(
+  state: SchrodingerState,
+  defenderId: string,
+  defenderPossible: Coord[],
+): number {
+  if (defenderPossible.length <= 1) return 0;
+  const defender = getSchrodingerPlayer(state, defenderId);
+  if (defender.hp > 0.5 || defender.invincibleTurns > 0) return 0;
+  let curseOpponents = 0;
+  for (const opponent of getSchrodingerAlivePlayers(state)) {
+    if (opponent.id === defenderId) continue;
+    if (opponent.stunSkipTurns > 0) continue;
+    if (usableSkill(opponent, 'curse')) curseOpponents += 1;
+  }
+  if (curseOpponents === 0) return 0;
+  return Math.min(1, curseOpponents / defenderPossible.length);
+}
+
 function countOpponentKills(
   state: SchrodingerState,
   defenderId: string,
@@ -283,6 +306,9 @@ function subsetSafetyScore(state: SchrodingerState, playerId: string, subset: Co
   let score = subset.length * 14;
   const threats = countOpponentKills(state, playerId, subset);
   score -= threats * (player.hp <= 0.5 ? 105 : 88);
+  // 半血时被对手诅咒猜中的风险：可能位置越少越危险。
+  const curseRisk = curseGuessRisk(state, playerId, subset);
+  if (curseRisk > 0) score -= curseRisk * 150;
   const nextBatch = new Set(nextShrinkCells(state).map(coordKey));
   const inNext = subset.filter((cell) => nextBatch.has(coordKey(cell))).length;
   if (inNext === subset.length) score -= 170;
@@ -410,6 +436,82 @@ function bestLineChoiceForPlayer(
   return best;
 }
 
+function bucketsCanNarrow(buckets: Array<{ cells: Coord[] }>, before: number): boolean {
+  return buckets.some((bucket) => bucket.cells.length > 0 && bucket.cells.length < before);
+}
+
+/** 该目标是否还能被搜区 / 查行列缩小可能位置；已经确切知道（或任何报告都无法缩小）则无意义。 */
+function hasUsefulInfoTarget(
+  state: SchrodingerState,
+  actor: SchrodingerPlayer,
+  target: SchrodingerPlayer,
+  actionType: SchrodingerActionType,
+): boolean {
+  if (target.id === actor.id || !target.alive) return false;
+  const before = target.possible.length;
+  if (before <= 1) return false;
+  if (actionType === 'searchArea') {
+    return bucketsCanNarrow(quadrantBuckets(state, target), before);
+  }
+  if (actionType === 'inspectLine') {
+    return (
+      bucketsCanNarrow(lineBuckets(state, target, 'row'), before) ||
+      bucketsCanNarrow(lineBuckets(state, target, 'col'), before)
+    );
+  }
+  return true;
+}
+
+function hasAnyUsefulInfoTarget(
+  state: SchrodingerState,
+  actor: SchrodingerPlayer,
+  actionType: SchrodingerActionType,
+): boolean {
+  return getSchrodingerAlivePlayers(state).some((opponent) =>
+    hasUsefulInfoTarget(state, actor, opponent, actionType),
+  );
+}
+
+function isShoutThreat(player: SchrodingerPlayer): boolean {
+  if (!player.alive) return false;
+  const target = schrodingerRequiredVictoryPoints(player);
+  return player.shoutStreak >= 1 || player.victoryPoints >= target - 1;
+}
+
+function hasOpponentShoutThreat(state: SchrodingerState, actorId: string): boolean {
+  return getSchrodingerAlivePlayers(state).some(
+    (opponent) => opponent.id !== actorId && isShoutThreat(opponent),
+  );
+}
+
+function shoutWinsNow(actor: SchrodingerPlayer): boolean {
+  if (actor.normalAttacksPerformed < 2) return false;
+  const target = schrodingerRequiredVictoryPoints(actor);
+  const gain = actor.shoutStreak >= 1 ? 1 : 0;
+  return actor.victoryPoints + gain >= target;
+}
+
+/**
+ * AI 可选行动类型：
+ * - 过滤掉已经无法获得任何新信息的搜区 / 查行列；
+ * - 对手已开始连续呐喊或接近靠呐喊获胜时，不再与对手互相呐喊（除非自己立即获胜），
+ *   改为通过攻击 / 压缩位置来制止对方。
+ */
+function aiActionTypes(
+  state: SchrodingerState,
+  actor: SchrodingerPlayer,
+): SchrodingerActionType[] {
+  return SCHRODINGER_ACTION_TYPES.filter((type) => {
+    if (type === 'searchArea' || type === 'inspectLine') {
+      return hasAnyUsefulInfoTarget(state, actor, type);
+    }
+    if (type === 'shout') {
+      return shoutWinsNow(actor) || !hasOpponentShoutThreat(state, actor.id);
+    }
+    return true;
+  });
+}
+
 function inspectLineUtility(
   state: SchrodingerState,
   actor: SchrodingerPlayer,
@@ -417,15 +519,16 @@ function inspectLineUtility(
   lineType: LineType,
 ): number {
   const opposite: LineType = lineType === 'row' ? 'col' : 'row';
+  const before = target.possible.length;
+  if (before <= 1) return -1000;
   const targetBucket = bestLineChoiceForPlayer(state, target, lineType);
   const ownBucket = bestLineChoiceForPlayer(state, actor, opposite);
-  const before = target.possible.length;
   const after = targetBucket.cells.length;
+  if (after >= before) return -1000; // 无法缩小目标可能位置：无意义询问
   const weight = threatWeight(state, target);
   let utility = (before - after) * (3.2 + weight * 0.9);
   if (after <= 1) utility += 52 + weight * 18;
   else if (after <= 2) utility += 24 + weight * 8;
-  if (after === before && before > 0) utility -= 6; // 没有获得任何信息
   // 询问者同时公开自己相反方向的一行/列
   utility -= Math.max(0, actor.possible.length - ownBucket.cells.length) * 1.5;
   if (ownBucket.cells.length <= 2 && actor.possible.length > 2) utility -= 12;
@@ -439,21 +542,24 @@ function infoScoreForTarget(
   target: SchrodingerPlayer,
   actionType: SchrodingerActionType | undefined,
 ): number {
+  const before = target.possible.length;
+  if (before <= 1) return -1000; // 已知确切位置，不再浪费行动询问
   const weight = threatWeight(state, target);
   if (actionType === 'searchArea') {
     const buckets = quadrantBuckets(state, target);
     const afterCells = bestBucketForPlayer(state, target, buckets);
-    const before = target.possible.length;
     const after = afterCells.length;
+    if (after >= before) return -1000; // 分区报告无法缩小范围
     let utility = (before - after) * (3.0 + weight * 0.8);
     if (after <= 1) utility += 50 + weight * 16;
     else if (after <= 2) utility += 22 + weight * 8;
-    if (after === before) utility -= 8;
     return utility + weight * 10;
   }
   const row = inspectLineUtility(state, actor, target, 'row');
   const col = inspectLineUtility(state, actor, target, 'col');
-  return Math.max(row, col) + weight * 8;
+  const best = Math.max(row, col);
+  if (best <= -500) return -1000;
+  return best + weight * 8;
 }
 
 function bestFlashlightLine(
@@ -608,6 +714,15 @@ function scoreTargetAttack(
     ownBefore = actor.possible;
   }
 
+  const aliveOpponents = getSchrodingerAlivePlayers(state).filter(
+    (opponent) => opponent.id !== actor.id,
+  );
+  // 可能位置被锁成目标单格的对手必定会报告“在目标格”，会成为目标格内的其他存活玩家
+  const guaranteedOpponentsAtTarget = aliveOpponents.filter(
+    (opponent) =>
+      opponent.possible.length === 1 && coordsEqual(opponent.possible[0], target),
+  );
+
   // 行动者在响应阶段也会被询问是否在目标格
   const ownAtTarget = ownBefore.some((cell) => coordsEqual(cell, target));
   let ownAfter = ownBefore;
@@ -618,11 +733,13 @@ function scoreTargetAttack(
     } else {
       ownAfter = [target];
       if (actor.invincibleTurns <= 0) {
-        if (actionType === 'curse') {
+        if (guaranteedOpponentsAtTarget.length > 0) {
+          // 目标格内已有其他存活玩家：格攻击只命中其他玩家、诅咒也只作用于其他玩家，行动者不会自伤
+        } else if (actionType === 'curse') {
           if (actor.hp <= 0.5) return -1e7; // 诅咒自己致死
           selfDamaged = true;
         } else {
-          return -1e7; // 攻击自己所在单格会自杀
+          return -1e7; // 攻击自己所在单格且格内无其他玩家会自杀
         }
       }
     }
@@ -631,7 +748,7 @@ function scoreTargetAttack(
   const lethal = actionType !== 'curse';
   let score = 0;
   const killedOpponents = new Set<string>();
-  for (const opponent of getSchrodingerAlivePlayers(state)) {
+  for (const opponent of aliveOpponents) {
     if (opponent.id === actor.id) continue;
     const inside = opponent.possible.some((cell) => coordsEqual(cell, target));
     if (!inside) continue;
@@ -675,8 +792,16 @@ function bestTargetForAttack(
   actionType: 'normalAttack' | 'finisherAttack' | 'goldenBlade' | 'bow' | 'curse',
 ): { target: Coord; score: number } | null {
   const playable = gameplayCellsForAi(state);
+  const opponents = getSchrodingerAlivePlayers(state).filter(
+    (opponent) => opponent.id !== actor.id,
+  );
   let best: { target: Coord; score: number } | null = null;
   for (const target of playable) {
+    // 只考虑至少有一名对手可能位于的格子：对手不可能在的格子不构成攻击目标
+    const opponentCanBeThere = opponents.some((opponent) =>
+      opponent.possible.some((cell) => coordsEqual(cell, target)),
+    );
+    if (!opponentCanBeThere) continue;
     const score = scoreTargetAttack(state, actor, actionType, target);
     if (score <= -1e6) continue;
     if (!best || score > best.score) best = { target, score };
@@ -757,6 +882,8 @@ function evaluateSchrodingerState(state: SchrodingerState, actorId: string): num
   if (actor.invincibleTurns <= 0) {
     score -= countOpponentKills(state, actorId, actor.possible) * (1_100 - 500 * pressure);
   }
+  const actorCurseRisk = curseGuessRisk(state, actorId, actor.possible);
+  if (actorCurseRisk > 0) score -= actorCurseRisk * (900 - 300 * pressure);
   if (actor.hp <= 0.5) score -= 300;
 
   // 为下回合保留资源
@@ -767,8 +894,6 @@ function evaluateSchrodingerState(state: SchrodingerState, actorId: string): num
     }
   }
   score += actor.searchUsesLeft * 12;
-
-  if (state.pendingFinisher?.playerId === actorId) score += 280;
   return score;
 }
 
@@ -783,12 +908,11 @@ function cloneForSimulation(state: SchrodingerState): SchrodingerState {
   return structuredClone(base);
 }
 
-function simulateAction(
-  state: SchrodingerState,
+function runActionPrompts(
+  clone: SchrodingerState,
   actionType: SchrodingerActionType,
   rng: Rng,
 ): SchrodingerState | null {
-  const clone = cloneForSimulation(state);
   const started = startSchrodingerAction(clone, actionType);
   if (!started.ok) return null;
   let guard = 0;
@@ -801,6 +925,39 @@ function simulateAction(
     if (!submitted.ok) return null;
   }
   return clone;
+}
+
+/** 普通攻击未命中触发补刀时，在模拟中继续选择「追加攻击 / 放弃」，避免用虚假的待补刀加成高估空挥。 */
+function resolveSimulatedPendingFinisher(
+  state: SchrodingerState,
+  rng: Rng,
+): SchrodingerState {
+  if (!state.pendingFinisher) return state;
+  const actorId = state.pendingFinisher.playerId;
+  let best = state;
+  let bestScore = evaluateSchrodingerState(state, actorId);
+  for (const option of ['finisherAttack', 'declineFinisher'] as const) {
+    if (canStartSchrodingerAction(state, option)) continue;
+    const simulated = runActionPrompts(cloneForSimulation(state), option, rng);
+    if (!simulated) continue;
+    if (simulated.pendingFinisher) continue; // 补刀不可连锁
+    const score = evaluateSchrodingerState(simulated, actorId) + rng() * 0.5;
+    if (score > bestScore) {
+      bestScore = score;
+      best = simulated;
+    }
+  }
+  return best;
+}
+
+function simulateAction(
+  state: SchrodingerState,
+  actionType: SchrodingerActionType,
+  rng: Rng,
+): SchrodingerState | null {
+  const clone = runActionPrompts(cloneForSimulation(state), actionType, rng);
+  if (!clone) return null;
+  return resolveSimulatedPendingFinisher(clone, rng);
 }
 
 // ---------------------------------------------------------------------------
@@ -878,20 +1035,25 @@ export function chooseSchrodingerPromptAnswer(
           : 'normalAttack';
       const best = bestTargetForAttack(state, player, normalized);
       if (best) return { kind: 'targetCoord', coord: { ...best.target } };
-      // 兜底：寻找任意合法目标
+      // 兜底：优先选择对手可能位于的合法目标格，其次才是任意合法目标格
+      const opponents = getSchrodingerAlivePlayers(state).filter(
+        (opponent) => opponent.id !== player.id,
+      );
+      let fallback: Coord | null = null;
       for (const target of playable) {
-        if (
-          normalized === 'normalAttack' ||
-          normalized === 'finisherAttack'
+        const legal =
+          normalized === 'normalAttack' || normalized === 'finisherAttack'
             ? normalOrigins(player.possible, target).length > 0
             : normalized === 'goldenBlade'
               ? diagonalOrigins(player.possible, target).length > 0
-              : true
-        ) {
+              : true;
+        if (!legal) continue;
+        if (!fallback) fallback = target;
+        if (opponents.some((opponent) => opponent.possible.some((cell) => coordsEqual(cell, target)))) {
           return { kind: 'targetCoord', coord: { ...target } };
         }
       }
-      return { kind: 'targetCoord', coord: { ...playable[0] } };
+      return { kind: 'targetCoord', coord: { ...(fallback ?? playable[0]) } };
     }
     case 'crushCells': {
       const best = bestCrush(state, player);
@@ -975,7 +1137,8 @@ function simulateBestOpponentReply(
 ): SchrodingerState {
   let best = stateAfterActor;
   let bestScore = -Infinity;
-  for (const type of SCHRODINGER_ACTION_TYPES) {
+  const opponent = getSchrodingerPlayer(stateAfterActor, opponentId);
+  for (const type of aiActionTypes(stateAfterActor, opponent)) {
     if (canStartSchrodingerAction(stateAfterActor, type)) continue;
     const simulated = simulateAction(stateAfterActor, type, rng);
     if (!simulated) continue;
@@ -1057,9 +1220,10 @@ export function chooseSchrodingerActionType(
     return chooseBest(['finisherAttack', 'declineFinisher']) ?? 'declineFinisher';
   }
 
-  const best = chooseBest(SCHRODINGER_ACTION_TYPES);
+  const availableTypes = aiActionTypes(state, actor);
+  const best = chooseBest(availableTypes);
   if (best) return best;
-  const legal = SCHRODINGER_ACTION_TYPES.filter(
+  const legal = availableTypes.filter(
     (type) => canStartSchrodingerAction(state, type) === null,
   );
   if (legal.length === 0) return null;
@@ -1100,6 +1264,7 @@ export const _schrodingerAiHelpers = {
   evaluateSchrodingerState,
   countOpponentKills,
   canKillSet,
+  curseGuessRisk,
 };
 
 export type { SchrodingerAnswer };

@@ -1588,7 +1588,7 @@ code {
 .col-labels {
   flex: 1;
   display: grid;
-  grid-template-columns: repeat(var(--board-size, 6), 1fr);
+  grid-template-columns: repeat(var(--board-size, 6), minmax(0, 1fr));
   gap: var(--gap);
   color: var(--muted);
   font-family: var(--font-mono);
@@ -1603,7 +1603,7 @@ code {
 }
 .row-labels {
   display: grid;
-  grid-template-rows: repeat(var(--board-size, 6), 1fr);
+  grid-template-rows: repeat(var(--board-size, 6), minmax(0, 1fr));
   row-gap: var(--gap);
   align-items: center;
   justify-items: center;
@@ -1614,8 +1614,9 @@ code {
 
 .board-grid {
   display: grid;
-  grid-template-columns: repeat(var(--board-size, 6), 1fr);
-  grid-template-rows: repeat(var(--board-size, 6), 1fr);
+  grid-template-columns: repeat(var(--board-size, 6), minmax(0, 1fr));
+  grid-template-rows: repeat(var(--board-size, 6), minmax(0, 1fr));
+  grid-auto-rows: minmax(0, 1fr);
   gap: var(--gap);
   aspect-ratio: 1;
 }
@@ -8928,8 +8929,9 @@ body::after {
 
 .fx-cell-pulse {
   position: absolute;
-  width: calc(100% / var(--board-size, 6));
-  height: calc(100% / var(--board-size, 6));
+  /* 用效果层自身的 --fx-size：薛定谔 / 制杖棋盘不一定设置 --board-size，统一按所在棋盘尺寸计算格子大小。 */
+  width: calc(100% / var(--fx-size, var(--board-size, 6)));
+  height: calc(100% / var(--fx-size, var(--board-size, 6)));
   transform: translate(-50%, -50%);
   border-radius: 12px;
   border: 2px solid var(--fx-color);
@@ -8962,13 +8964,13 @@ body::after {
 .fx-beam--row {
   left: -4%;
   right: -4%;
-  height: calc(100% / var(--board-size, 6));
+  height: calc(100% / var(--fx-size, var(--board-size, 6)));
   transform: translateY(-50%);
 }
 .fx-beam--col {
   top: -4%;
   bottom: -4%;
-  width: calc(100% / var(--board-size, 6));
+  width: calc(100% / var(--fx-size, var(--board-size, 6)));
   transform: translateX(-50%);
   background: linear-gradient(
     180deg,
@@ -11019,7 +11021,7 @@ body::after {
   color: #b8fff2;
 }
 
-/* ---------- 报告信息框（棋盘上方） ---------- */
+/* ---------- 报告信息框（棋盘下方；v3.2 起缩圈预警位于棋盘与报告框之间） ---------- */
 .schro-report-box {
   margin-bottom: 10px;
   padding: 11px 13px 12px;
@@ -11225,6 +11227,8 @@ body::after {
   flex: 1;
   min-width: 0;
   display: grid;
+  grid-template-rows: repeat(var(--schro-size, 6), minmax(0, 1fr));
+  grid-auto-rows: minmax(0, 1fr);
   gap: 4px;
   aspect-ratio: 1;
 }
@@ -11233,6 +11237,9 @@ body::after {
   display: flex;
   align-items: center;
   justify-content: center;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
   min-width: 0;
   min-height: 0;
   border-radius: 9px;
@@ -12173,4 +12180,879 @@ button.staff-cell {
 /* 分享回放弹窗需显示在回放/裁判/规则等弹窗之上 */
 .share-backdrop {
   z-index: 245;
+}
+
+/* ==========================================================================
+   v3.1 修订：回放与 AI 观战
+   ========================================================================== */
+
+/* 操作时间线显示每一步操作结果 */
+.replay-step {
+  align-items: flex-start;
+}
+.replay-step-no {
+  padding-top: 2px;
+}
+.replay-step-result {
+  display: block;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.replay-step.is-current .replay-step-result {
+  color: #efe3c8;
+}
+
+/* 已淘汰玩家统一使用灰色 */
+.ref-table tr.is-dead td {
+  filter: grayscale(1);
+  opacity: 0.5;
+}
+.schro-player-row.is-dead {
+  filter: grayscale(1);
+  opacity: 0.46;
+}
+.schro-player-row.is-dead .token,
+.reveal-player.is-dead .token,
+.token--fallen {
+  filter: grayscale(1) brightness(0.72);
+  opacity: 0.8;
+}
+.reveal-player.is-dead {
+  filter: grayscale(1);
+}
+.schro-reveal-tag--dead {
+  filter: grayscale(1);
+  opacity: 0.52;
+}
+.schro-cell--death .schro-cell-death,
+.staff-cell-death {
+  color: #9aa3a8;
+}
+
+/* 薛定谔模式回放/观战：手电光束与被照到的玩家 */
+.schro-board {
+  position: relative;
+}
+.schro-beam {
+  position: absolute;
+  z-index: 1;
+  border-radius: 9px;
+  border: 2px solid rgba(255, 211, 107, 0.85);
+  background: linear-gradient(
+    90deg,
+    rgba(255, 211, 107, 0.08),
+    rgba(255, 211, 107, 0.28),
+    rgba(255, 211, 107, 0.08)
+  );
+  box-shadow:
+    inset 0 0 22px -6px rgba(255, 211, 107, 0.9),
+    0 0 22px -6px rgba(255, 211, 107, 0.75);
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  animation: schroBeamSweep 0.95s ease-out both;
+}
+.schro-beam--col {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 211, 107, 0.08),
+    rgba(255, 211, 107, 0.28),
+    rgba(255, 211, 107, 0.08)
+  );
+}
+.schro-beam b {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 211, 107, 0.6);
+  background: rgba(18, 16, 8, 0.86);
+  color: #ffe5a6;
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.schro-beam b .icon {
+  width: 12px;
+  height: 12px;
+}
+.schro-cell-flashlight {
+  position: absolute;
+  top: 3px;
+  left: 4px;
+  z-index: 2;
+  display: inline-flex;
+  color: #ffe08a;
+  opacity: 0.92;
+  pointer-events: none;
+  animation: schroRevealPop 0.45s ease-out both;
+}
+.schro-cell-flashlight .icon {
+  width: 13px;
+  height: 13px;
+}
+@keyframes schroBeamSweep {
+  0% {
+    opacity: 0;
+    filter: brightness(1.6);
+  }
+  35% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0.92;
+    filter: brightness(1);
+  }
+}
+@keyframes schroRevealPop {
+  0% {
+    transform: scale(0.4);
+    opacity: 0;
+  }
+  70% {
+    transform: scale(1.12);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+.schro-reveal-tag {
+  animation: schroRevealPop 0.42s ease-out both;
+}
+.schro-cell-attack {
+  animation: schroRevealPop 0.38s ease-out both;
+}
+
+/* 制杖/薛定谔观战动态效果层 */
+.staff-board {
+  position: relative;
+}
+.spectate-fx-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  overflow: hidden;
+  border-radius: 9px;
+  pointer-events: none;
+}
+.spectate-fx-cell {
+  position: absolute;
+  box-sizing: border-box;
+  border-radius: 9px;
+  border: 2px solid var(--spectate-tone, #f2c879);
+  background: color-mix(in srgb, var(--spectate-tone, #f2c879) 20%, transparent);
+  box-shadow:
+    inset 0 0 18px -4px var(--spectate-tone, #f2c879),
+    0 0 18px -6px var(--spectate-tone, #f2c879);
+  animation: spectateCellPulse 0.85s ease-out both;
+}
+.spectate-fx-cell--attack {
+  --spectate-tone: #ff7d7d;
+}
+.spectate-fx-cell--death {
+  --spectate-tone: #d7c8ff;
+}
+.spectate-fx-cell--move {
+  --spectate-tone: #62d8ff;
+}
+.spectate-fx-cell--staff {
+  --spectate-tone: #ffc857;
+}
+.spectate-fx-cell--reveal {
+  --spectate-tone: #5fd6c4;
+}
+.spectate-fx-cell--shrink {
+  --spectate-tone: #ffb45c;
+}
+.spectate-fx-label {
+  position: absolute;
+  top: 7px;
+  left: 50%;
+  z-index: 2;
+  transform: translateX(-50%);
+  max-width: 92%;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(242, 200, 121, 0.68);
+  background: rgba(5, 18, 20, 0.9);
+  color: #ffe8b8;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 6px 16px -8px rgba(0, 0, 0, 0.9);
+  animation: spectateLabelIn 0.9s ease both;
+}
+@keyframes spectateCellPulse {
+  0% {
+    opacity: 0;
+    transform: scale(0.86);
+  }
+  30% {
+    opacity: 1;
+    transform: scale(1.03);
+  }
+  100% {
+    opacity: 0.55;
+    transform: scale(1);
+  }
+}
+@keyframes spectateLabelIn {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -6px);
+  }
+  20% {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0.7;
+  }
+}
+
+/* 仅剩 AI 玩家时的观战视图（不遮挡棋盘） */
+.ai-spectate-page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ai-spectate-lead {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(95, 214, 196, 0.24);
+  background: rgba(95, 214, 196, 0.07);
+  color: var(--text-soft);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.ai-spectate-lead > span {
+  flex: none;
+  display: inline-flex;
+  margin-top: 2px;
+  color: #8fe3d6;
+}
+.ai-spectate-lead .icon {
+  width: 15px;
+  height: 15px;
+}
+.ai-spectate-lead p {
+  margin: 0;
+}
+.ai-spectate-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 330px;
+  gap: 14px;
+  align-items: start;
+}
+.ai-spectate-board-panel {
+  min-width: 0;
+}
+.ai-spectate-board-panel .board-frame {
+  max-width: 640px;
+  margin: 0 auto;
+}
+.ai-spectate-board-panel .staff-board-wrap,
+.ai-spectate-board-panel .schro-board-wrap {
+  width: min(100%, 540px);
+  margin: 0 auto;
+}
+.ai-spectate-side {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.ai-spectate-timeline {
+  min-height: 0;
+}
+.ai-spectate-timeline .replay-timeline {
+  max-height: 210px;
+}
+.spectate-timeline-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  border: 1px solid rgba(158, 216, 207, 0.08);
+  background: rgba(4, 16, 19, 0.26);
+}
+.spectate-timeline-item.is-current {
+  border-color: rgba(242, 200, 121, 0.5);
+  background: linear-gradient(90deg, rgba(242, 200, 121, 0.14), rgba(242, 200, 121, 0.03));
+}
+.spectate-timeline-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.spectate-timeline-main b {
+  color: var(--text);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.spectate-timeline-main small {
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 980px) {
+  .ai-spectate-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ai-spectate-side {
+    order: 2;
+  }
+}
+/* 搜区 / 查行列信息标注层（观战与回放） */
+.info-highlight-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 9;
+  pointer-events: none;
+  overflow: hidden;
+  border-radius: inherit;
+}
+.info-highlight {
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 4px;
+  border-radius: 9px;
+  border: 2px solid var(--info-tone, #f2c879);
+  background: var(--info-soft, rgba(242, 200, 121, 0.16));
+  box-shadow:
+    inset 0 0 22px -6px var(--info-tone, #f2c879),
+    0 0 20px -8px var(--info-tone, #f2c879);
+  pointer-events: none;
+  overflow: hidden;
+  animation: infoHighlightIn 0.9s ease-out both;
+}
+.info-highlight--target {
+  --info-tone: #f2c879;
+  --info-soft: rgba(242, 200, 121, 0.17);
+}
+.info-highlight--actor {
+  --info-tone: #62d8ff;
+  --info-soft: rgba(98, 216, 255, 0.16);
+}
+.info-highlight--quadrant {
+  border-style: dashed;
+}
+.info-highlight b {
+  max-width: 100%;
+  padding: 2px 6px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--info-tone, #f2c879) 62%, transparent);
+  background: rgba(4, 16, 19, 0.88);
+  color: color-mix(in srgb, var(--info-tone, #f2c879) 70%, white);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.25;
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@keyframes infoHighlightIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  30% {
+    opacity: 1;
+    transform: scale(1.01);
+  }
+  100% {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .schro-beam,
+  .schro-cell-flashlight,
+  .schro-reveal-tag,
+  .schro-cell-attack,
+  .spectate-fx-cell,
+  .spectate-fx-label,
+  .info-highlight {
+    animation: none !important;
+  }
+}
+
+/* ==========================================================================
+   v3.1 修订：回放详情弹窗、玩家类型与时间线详情入口
+   ========================================================================== */
+
+.replay-timeline > li.replay-timeline-item {
+  display: flex;
+  align-items: stretch;
+  gap: 5px;
+}
+.replay-timeline > li.replay-timeline-item > .replay-step {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+}
+.replay-step-detail-btn {
+  flex: none;
+  width: 44px;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 4px 2px;
+  border-radius: 10px;
+  border: 1px solid rgba(158, 216, 207, 0.14);
+  background: rgba(4, 16, 19, 0.3);
+  color: var(--text-soft);
+  font: inherit;
+  font-size: 9.5px;
+  line-height: 1.1;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+.replay-step-detail-btn .icon {
+  width: 13px;
+  height: 13px;
+}
+.replay-step-detail-btn:hover,
+.replay-step-detail-btn:focus-visible {
+  color: var(--gold-strong);
+  border-color: rgba(242, 200, 121, 0.5);
+  background: rgba(242, 200, 121, 0.1);
+}
+
+.replay-player-type {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(158, 216, 207, 0.24);
+  background: rgba(158, 216, 207, 0.08);
+  color: #c8ece6;
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.replay-player-type.is-ai {
+  border-color: rgba(183, 166, 255, 0.34);
+  background: rgba(183, 166, 255, 0.12);
+  color: #e4daff;
+}
+.replay-player-type.is-human {
+  border-color: rgba(242, 200, 121, 0.34);
+  background: rgba(242, 200, 121, 0.11);
+  color: #ffe2b0;
+}
+.replay-player-type.is-unknown {
+  opacity: 0.7;
+}
+.replay-table {
+  min-width: 520px;
+}
+.schro-replay-table {
+  min-width: 640px;
+}
+.replay-table-scroll {
+  max-height: 210px;
+}
+
+.replay-detail-backdrop {
+  z-index: 260;
+  padding: 20px;
+}
+.replay-detail-modal {
+  width: min(780px, 100%);
+  max-height: min(88vh, 860px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 24px;
+  border: 1px solid rgba(158, 216, 207, 0.24);
+  background:
+    radial-gradient(90% 55% at 86% -10%, rgba(242, 200, 121, 0.12), transparent 58%),
+    radial-gradient(70% 46% at 6% 0%, rgba(95, 214, 196, 0.12), transparent 60%),
+    linear-gradient(180deg, rgba(12, 36, 41, 0.99), rgba(5, 19, 23, 0.995));
+  box-shadow:
+    0 44px 110px -34px rgba(0, 0, 0, 0.96),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.replay-detail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 18px 22px 14px;
+  border-bottom: 1px solid rgba(158, 216, 207, 0.1);
+}
+.replay-detail-head-main {
+  min-width: 0;
+}
+.replay-detail-head h2 {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 4px 0 6px;
+  font-family: var(--font-display);
+  font-size: clamp(20px, 2.2vw, 26px);
+  color: #f4fbf7;
+  letter-spacing: 0.04em;
+}
+.replay-detail-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.replay-detail-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 22px 16px;
+}
+.replay-detail-section {
+  min-width: 0;
+}
+.replay-detail-text {
+  margin: 6px 0 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(158, 216, 207, 0.12);
+  background: rgba(4, 16, 19, 0.36);
+  color: var(--text-soft);
+  font-size: 13px;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.replay-detail-table-scroll {
+  max-height: 260px;
+  overflow: auto;
+  margin-top: 6px;
+  border-radius: 12px;
+  border: 1px solid rgba(158, 216, 207, 0.1);
+}
+.replay-detail-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding: 12px 22px 16px;
+  border-top: 1px solid rgba(158, 216, 207, 0.1);
+}
+@media (max-width: 640px) {
+  .replay-detail-backdrop {
+    padding: 10px;
+  }
+  .replay-detail-head,
+  .replay-detail-body,
+  .replay-detail-foot {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+}
+
+/* ==========================================================================
+   v3.1 修订：被诅咒的格子使用紫色（而非攻击「×」）
+   ========================================================================== */
+
+.cell.has-curse-mark {
+  border-color: rgba(196, 132, 252, 0.72);
+  background:
+    radial-gradient(circle at 50% 48%, rgba(192, 132, 252, 0.28), transparent 64%),
+    linear-gradient(145deg, rgba(64, 36, 92, 0.86), rgba(28, 16, 46, 0.94));
+  box-shadow:
+    inset 0 0 20px -6px rgba(192, 132, 252, 0.75),
+    0 0 20px -10px rgba(192, 132, 252, 0.8);
+}
+.cell.has-curse-mark .cell-attack-mark {
+  display: none;
+}
+.cell-curse-mark {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  color: #e2c7ff;
+  font-family: var(--font-display);
+  font-size: clamp(20px, 3.4vw, 40px);
+  font-weight: 800;
+  line-height: 1;
+  text-shadow:
+    0 0 18px rgba(192, 132, 252, 0.9),
+    0 2px 0 rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+  opacity: 0.92;
+}
+.legend-curse {
+  color: #d8b4fe;
+  font-style: normal;
+  font-weight: 800;
+}
+.schro-cell--cursed {
+  border-color: rgba(192, 132, 252, 0.72);
+  background:
+    radial-gradient(circle at 50% 46%, rgba(192, 132, 252, 0.3), transparent 62%),
+    linear-gradient(150deg, rgba(64, 36, 92, 0.86), rgba(25, 14, 42, 0.94));
+  box-shadow: inset 0 0 18px -6px rgba(192, 132, 252, 0.8);
+}
+.schro-cell--cursed .schro-cell-attack {
+  display: none;
+}
+.schro-cell-curse {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  color: #e2c7ff;
+  font-family: var(--font-display);
+  font-size: clamp(16px, 2.6vw, 32px);
+  font-weight: 800;
+  line-height: 1;
+  text-shadow: 0 0 14px rgba(192, 132, 252, 0.85);
+  pointer-events: none;
+  opacity: 0.92;
+}
+.staff-cell--cursed {
+  border-color: rgba(192, 132, 252, 0.68);
+  background:
+    radial-gradient(circle at 50% 42%, rgba(192, 132, 252, 0.26), transparent 62%),
+    linear-gradient(150deg, rgba(64, 36, 92, 0.82), rgba(24, 14, 40, 0.94));
+  box-shadow: inset 0 0 18px -6px rgba(192, 132, 252, 0.75);
+}
+.staff-cell--cursed .staff-cell-attack {
+  display: none;
+}
+.staff-cell-curse {
+  position: absolute;
+  top: 3px;
+  right: 8px;
+  color: #e2c7ff;
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 800;
+  line-height: 1;
+  text-shadow: 0 0 12px rgba(192, 132, 252, 0.85);
+  pointer-events: none;
+  z-index: 3;
+}
+.spectate-fx-cell--curse {
+  --spectate-tone: #c084fc;
+}
+
+/* ==========================================================================
+   v3.2 修订：回放与观战布局
+   - 全部模式回放：棋盘缩小、右侧信息栏加宽；进度条与控制按钮移到棋盘下方
+   - 玩家表列宽自适应、不横向滚动，血量与薛定谔可行集合直接可见
+   ========================================================================== */
+.replay-player-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  white-space: normal !important;
+}
+.replay-player-meta > span {
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.replay-player-stats {
+  white-space: normal !important;
+  color: #b9c8d6 !important;
+  line-height: 1.4 !important;
+  overflow-wrap: anywhere;
+}
+.replay-stat-line {
+  display: block;
+  color: var(--text-soft);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* 玩家表：宽度跟随右侧栏，不再固定最小宽度导致横向滚动把血量/可行集合挤出视野 */
+.replay-table,
+.replay-table.schro-replay-table,
+.replay-table.staff-replay-table,
+.replay-table.classic-replay-table {
+  width: 100%;
+  min-width: 0;
+  table-layout: fixed;
+  font-size: 11.5px;
+}
+.replay-table th {
+  padding: 6px 6px;
+  white-space: normal;
+  line-height: 1.35;
+}
+.replay-table td {
+  padding: 7px 6px;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.classic-replay-table th:nth-child(1) { width: 35%; }
+.classic-replay-table th:nth-child(2) { width: 11%; }
+.classic-replay-table th:nth-child(3) { width: 9%; }
+.classic-replay-table th:nth-child(4) { width: 11%; }
+.classic-replay-table th:nth-child(5) { width: 34%; }
+.schro-replay-table th:nth-child(1) { width: 33%; }
+.schro-replay-table th:nth-child(2) { width: 12%; }
+.schro-replay-table th:nth-child(3) { width: 9%; }
+.schro-replay-table th:nth-child(4) { width: 46%; }
+.staff-replay-table th:nth-child(1) { width: 52%; }
+.staff-replay-table th:nth-child(2) { width: 14%; }
+.staff-replay-table th:nth-child(3) { width: 11%; }
+.staff-replay-table th:nth-child(4) { width: 23%; }
+.schro-possible-cell {
+  white-space: normal;
+}
+.schro-possible-cell .schro-possible-text {
+  color: #e6f7f3;
+  font-size: 11px;
+  line-height: 1.55;
+}
+.schro-replay-table td .replay-player-cell b,
+.staff-replay-table td .replay-player-cell b,
+.classic-replay-table td .replay-player-cell b {
+  white-space: normal;
+}
+.replay-players .replay-player-cell small {
+  white-space: normal;
+}
+/* 玩家表随右侧栏整体滚动（不设独立纵滚动），确保所有玩家（含血量列）都能看到 */
+.replay-side .replay-table-scroll,
+.ai-spectate-side .replay-table-scroll {
+  max-height: none;
+  overflow: visible;
+  contain: none;
+}
+.replay-table-scroll {
+  max-height: none;
+}
+
+/* 回放：棋盘缩小、右栏加宽、进度/控制区放在棋盘下方 */
+@media (min-width: 1041px) {
+  .replay-modal {
+    width: min(1340px, 100%);
+  }
+  .replay-body {
+    grid-template-columns: minmax(0, 0.8fr) minmax(480px, 1.2fr);
+  }
+}
+.replay-main .replay-board-panel .board-frame {
+  max-width: 370px;
+  margin-left: auto;
+  margin-right: auto;
+}
+.replay-main .replay-board-panel .board-frame--duel {
+  max-width: 310px;
+}
+.schro-replay-modal .replay-main .replay-board-panel .schro-board-wrap {
+  max-width: 370px;
+  margin-left: auto;
+  margin-right: auto;
+}
+.staff-replay-modal .replay-main .staff-board-wrap,
+.replay-main .staff-board-wrap {
+  max-width: 360px;
+  margin-left: auto;
+  margin-right: auto;
+}
+.replay-main .replay-controls {
+  padding: 12px 14px;
+}
+.replay-main .replay-control-buttons {
+  gap: 6px;
+}
+.replay-main .replay-shortcut-hint {
+  margin-top: 8px;
+}
+.replay-side .replay-timeline {
+  max-height: 300px;
+}
+
+/* 观战：右栏加宽，血量与全部玩家信息直接可见 */
+.ai-spectate-grid {
+  grid-template-columns: minmax(0, 1fr) minmax(440px, 0.95fr);
+}
+.ai-spectate-side {
+  min-width: 0;
+}
+.ai-spectate-timeline .replay-timeline {
+  max-height: 260px;
+}
+@media (max-width: 1040px) {
+  .ai-spectate-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 1040px) {
+  .replay-main .replay-board-panel .board-frame {
+    max-width: 420px;
+  }
+  .schro-replay-modal .replay-main .replay-board-panel .schro-board-wrap,
+  .staff-replay-modal .replay-main .staff-board-wrap {
+    max-width: 420px;
+  }
+}
+
+/* 薛定谔 / 制杖模式动态效果：查行列双光束（目标=金色，行动者=青色）与制杖/拆杖专属色 */
+.fx-beam--target {
+  --fx-color: #f2c879;
+  --fx-color-soft: rgba(242, 200, 121, 0.3);
+}
+.fx-beam--actor {
+  --fx-color: #62d8ff;
+  --fx-color-soft: rgba(98, 216, 255, 0.28);
+}
+.board-fx-layer[data-fx="craftStaff"] {
+  --fx-color: #ffd36b;
+  --fx-color-soft: rgba(255, 211, 107, 0.28);
+}
+.board-fx-layer[data-fx="dismantleStaff"] {
+  --fx-color: #ff9a8b;
+  --fx-color-soft: rgba(255, 154, 139, 0.3);
+}
+.schro-board .board-fx-layer,
+.staff-board .board-fx-layer {
+  z-index: 10;
+}
+.staff-board {
+  position: relative;
+}
+/* 制杖 / 薛定谔模式棋子层不要挡住特效层（特效层 pointer-events: none，仅视觉覆盖） */
+.schro-board > .board-fx-layer,
+.staff-board > .board-fx-layer {
+  border-radius: 12px;
 }

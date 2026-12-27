@@ -302,6 +302,12 @@ export function getStaffAlivePlayers(state: StaffState): StaffPlayer[] {
   return state.players.filter((player) => player.alive);
 }
 
+/** 仅剩 AI 玩家：所有存活玩家均为 AI（含全 AI 对局，以及人类玩家全部淘汰后）。 */
+export function isStaffAiOnly(state: StaffState): boolean {
+  const alive = getStaffAlivePlayers(state);
+  return alive.length > 0 && alive.every((player) => player.isAi);
+}
+
 export function getStaffCurrentPlayer(state: StaffState): StaffPlayer {
   const id = state.turnOrder[state.currentPlayerIndex];
   if (!id) throw new Error('当前没有可行动的玩家。');
@@ -475,7 +481,11 @@ function markLifetime(state: StaffState): number {
   return state.turnNumber + Math.max(1, staffAliveCount(state)) + 1;
 }
 
-function addStaffAttackMarks(state: StaffState, cells: Coord[]): void {
+function addStaffAttackMarks(
+  state: StaffState,
+  cells: Coord[],
+  kind: 'attack' | 'curse' = 'attack',
+): void {
   const expiresAtTurn = markLifetime(state);
   const seen = new Set<string>();
   for (const coord of cells) {
@@ -484,7 +494,7 @@ function addStaffAttackMarks(state: StaffState, cells: Coord[]): void {
     if (seen.has(key)) continue;
     seen.add(key);
     state.boardMarks.push({
-      kind: 'attack',
+      kind,
       scope: 'main',
       coord: cloneCoord(coord),
       expiresAtTurn,
@@ -1006,7 +1016,7 @@ export function applyStaffAction(state: StaffState, action: StaffAction): StaffE
         'skill',
         `使用「诅咒」诅咒 ${formatCoord(target)}，结果：${outcome.text}`,
       );
-      addStaffAttackMarks(state, [target]);
+      addStaffAttackMarks(state, [target], 'curse');
       const deaths = died.map((player) => ({ player, coord: target }));
       if (selfDied) deaths.push({ player: actor, coord: target });
       addStaffDeathMarks(state, deaths);

@@ -10,7 +10,15 @@ import type {
 import type { SharedReplay } from '../share/replayLink';
 import type { StaffActionType } from '../engine/staff';
 
-export type Screen = 'setup' | 'handoff' | 'pick' | 'ai' | 'turn' | 'reveal' | 'result';
+export type Screen =
+  | 'setup'
+  | 'handoff'
+  | 'pick'
+  | 'ai'
+  | 'turn'
+  | 'final'
+  | 'reveal'
+  | 'result';
 export type GameMode = 'classic' | 'schrodinger' | 'staff';
 
 export type SetupEntry = {
@@ -60,8 +68,15 @@ export type HandoffState = {
  */
 export type BattleFxTag = 'footStrength' | 'returnSpear' | 'stealth';
 
-/** 战斗/回放动态效果类型：真实行动类型，或选位步骤专用的 pick / duelPick。 */
-export type BattleFxActionType = GameAction['type'] | 'pick' | 'duelPick';
+/** 战斗/回放动态效果类型：真实行动类型、制杖/拆杖，或选位步骤专用的 pick / duelPick。 */
+export type BattleFxActionType = GameAction['type'] | 'pick' | 'duelPick' | 'craftStaff' | 'dismantleStaff';
+
+/** 额外公开光束（薛定谔模式查行列的公开目标行/列与行动者行/列；不依赖行动者真实坐标）。 */
+export type BattleFxBeam = {
+  lineType: LineType;
+  lineIndex: number;
+  tone?: 'target' | 'actor';
+};
 
 export type BattleFx = {
   actionType: BattleFxActionType;
@@ -80,6 +95,12 @@ export type BattleFx = {
   killedIds: string[];
   /** 被动/触发技能带来的额外视觉标签（属私密信息；对手公开版会被清空）。 */
   tags?: BattleFxTag[];
+  /** 额外公开光束（查行列等），逐条播放与手电一致的贯穿光束动画。 */
+  beams?: BattleFxBeam[];
+  /** 公开信息标注位置：行动者位置不公开时，把扫描环与浮标放在公开结果区域（如分区中心）。 */
+  infoAt?: Coord | null;
+  /** 公开信息浮标文案；缺省按 actionType 取「搜区！/ 查行列！/ 手电！」等。 */
+  infoLabel?: string;
 };
 
 export type UiState = {
@@ -129,6 +150,8 @@ export type UiState = {
   replayOpen: boolean;
   /** 回放当前步骤下标（0 起）。 */
   replayStep: number;
+  /** 操作时间线中单独打开详情的步骤下标（null 表示未打开）。 */
+  replayDetailStep: number | null;
   /** 回放是否正在自动播放。 */
   replayPlaying: boolean;
   /** 通过分享链接打开的回放（无本地对局时使用只读回放）。 */

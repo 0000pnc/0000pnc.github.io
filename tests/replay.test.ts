@@ -14,8 +14,14 @@ import {
 } from '../src/engine/turnEngine';
 import { buildObservation } from '../src/ai/observation';
 import { chooseAction, chooseDuelStartPosition, chooseStartPosition } from '../src/ai/agent';
-import { renderReplayBoard } from '../src/ui/board';
+import { renderReplayBoard, renderTurnBoard } from '../src/ui/board';
 import { buildReplayBattleFx, isReplayDuelSnapshot } from '../src/ui/replayFx';
+import {
+  isClassicAiOnly,
+  renderClassicSpectateView,
+  renderReplayModal,
+} from '../src/ui/views';
+import type { UiState } from '../src/ui/types';
 import { FIXED_RNG, attempt, c, current, must, started } from './helpers';
 
 function mulberry32(seed: number): () => number {
@@ -27,6 +33,224 @@ function mulberry32(seed: number): () => number {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
+
+describe('v3.1 回放时间线与 AI 观战（经典模式）', () => {
+  it('回放“操作时间线”显示每一步的操作结果，并支持单独弹窗查看详情与玩家类型', () => {
+    const state = started([
+      { name: '甲', skillId: 'bow', at: '1a', controller: 'human' },
+      { name: '乙', skillId: 'sprint', at: '3c', controller: 'ai', aiDifficulty: 'hard' },
+    ]);
+    must(state, { type: 'normalAttack', target: c('2a') });
+    const view = {
+      replay: state.replay,
+      result: state.result,
+      winnerIds: state.winnerIds,
+      players: state.players.map((player) => ({
+        id: player.id,
+        name: player.name,
+        isAi: player.isAi,
+        aiDifficulty: player.aiDifficulty,
+      })),
+    };
+    const html = renderReplayModal(view, {
+      replayOpen: true,
+      replayStep: state.replay.length - 1,
+      replayDetailStep: null,
+      replayPlaying: false,
+      sharedReplay: null,
+    } as unknown as UiState);
+    expect(html).toContain('replay-step-result');
+    expect(html).toContain('秘密选位 → 1a');
+    expect(html).toContain('甲 攻击 2a：未命中任何玩家。');
+    // 玩家类型（人类 / AI 难度）与时间线详情按钮
+    expect(html).toContain('人类');
+    expect(html).toContain('AI · 困难');
+    expect(html).toContain('replay-player-type');
+    expect(html.match(/data-action="replay-step-detail"/g)?.length).toBe(state.replay.length);
+
+    const detailHtml = renderReplayModal(view, {
+      replayOpen: true,
+      replayStep: state.replay.length - 1,
+      replayDetailStep: state.replay.length - 1,
+      replayPlaying: false,
+      sharedReplay: null,
+    } as unknown as UiState);
+    expect(detailHtml).toContain('replay-detail-modal');
+    expect(detailHtml).toContain('操作详情');
+    expect(detailHtml).toContain('完整操作结果');
+    expect(detailHtml).toContain('甲 攻击 2a：未命中任何玩家。');
+    expect(detailHtml).toContain('AI · 困难');
+  });
+
+  it('回放布局：进度条与控制区位于棋盘下方（左侧主列内），右侧信息栏保留玩家状态与时间线', () => {
+    const state = started([
+      { name: '甲', skillId: 'bow', at: '1a', controller: 'human' },
+      { name: '乙', skillId: 'sprint', at: '3c', controller: 'ai', aiDifficulty: 'hard' },
+    ]);
+    must(state, { type: 'normalAttack', target: c('2a') });
+    const html = renderReplayModal(
+      {
+        replay: state.replay,
+        result: state.result,
+        winnerIds: state.winnerIds,
+        players: state.players.map((player) => ({
+          id: player.id,
+          name: player.name,
+          isAi: player.isAi,
+          aiDifficulty: player.aiDifficulty,
+        })),
+      },
+      {
+        replayOpen: true,
+        replayStep: state.replay.length - 1,
+        replayDetailStep: null,
+        replayPlaying: false,
+        sharedReplay: null,
+      } as unknown as UiState,
+    );
+    const boardIdx = html.indexOf('replay-board-panel');
+    const controlsIdx = html.indexOf('panel replay-controls');
+    const sideIdx = html.indexOf('class="replay-side"');
+    const playersIdx = html.indexOf('class="panel replay-players"');
+    expect(boardIdx).toBeGreaterThan(-1);
+    expect(controlsIdx).toBeGreaterThan(boardIdx);
+    // 控制区在右侧信息栏之前（位于棋盘所在的主列内）
+    expect(sideIdx).toBeGreaterThan(controlsIdx);
+    expect(playersIdx).toBeGreaterThan(sideIdx);
+    // 玩家表包含血量列，并压缩为 5 列且不再使用固定最小宽度（避免横向滚动把血量挤出视野）
+    expect(html).toContain('<th>血量</th>');
+    expect(html).toContain('hp-badge');
+    expect(html).not.toContain('<th>类型</th>');
+    expect(html).toContain('classic-replay-table');
+  });
+
+  it('仅剩 AI 玩家时显示不遮挡的观战棋盘、全部 AI 位置与回放式操作动画', () => {
+    const state = started([
+      { name: 'AI-甲', skillId: 'bow', at: '1a', controller: 'ai' },
+      { name: 'AI-乙', skillId: 'sprint', at: '3c', controller: 'ai' },
+    ]);
+    expect(isClassicAiOnly(state)).toBe(true);
+    const html = renderClassicSpectateView(state, { screen: 'ai' } as unknown as UiState);
+    expect(html).toContain('AI 观战');
+    expect(html).toContain('ai-spectate');
+    expect(html).not.toContain('ai-screen');
+    expect(html).toContain('AI-甲：1a');
+    expect(html).toContain('AI-乙：3c');
+    // 观战右侧显示与回放一致的完整信息：类型、技能、血量、普攻、无敌、胜点
+    expect(html).toContain('AI · 普通');
+    expect(html).toContain('弓箭');
+    expect(html).toContain('胜点');
+    expect(html).toContain('无敌');
+    expect(html).toContain('普攻');
+    // 最新选位步骤播放与回放一致的选位动画
+    expect(html).toContain('board-fx-layer');
+    expect(html).toContain('data-fx="pick"');
+
+    const result = applyAction(state, { type: 'le', to: c('1b') }, FIXED_RNG);
+    expect(result.ok).toBe(true);
+    const nextHtml = renderClassicSpectateView(state, { screen: 'ai' } as unknown as UiState);
+    expect(nextHtml).toContain('AI-甲：1b');
+    expect(nextHtml).toContain('data-fx="le"');
+    expect(nextHtml).toContain('了 → 1b');
+
+    // 仍有人类存活时不进入 AI 观战
+    const mixed = started([
+      { name: '人类', skillId: 'bow', at: '1a', controller: 'human' },
+      { name: 'AI-乙', skillId: 'sprint', at: '3c', controller: 'ai' },
+    ]);
+    expect(isClassicAiOnly(mixed)).toBe(false);
+  });
+});
+
+describe('v3.1 回放/观战信息标注（搜区与查行列）', () => {
+  it('搜区高亮目标所在分区并标注目标；查行列同时标注双方对应的行/列', () => {
+    const state = started([
+      { name: '甲', skillId: 'bow', at: '2b' },
+      { name: '乙', skillId: 'sprint', at: '5e' },
+    ]);
+    const ui = (step: number) =>
+      ({
+        replayOpen: true,
+        replayStep: step,
+        replayPlaying: false,
+        sharedReplay: null,
+      }) as unknown as UiState;
+    const view = {
+      replay: state.replay,
+      result: state.result,
+      winnerIds: state.winnerIds,
+      players: state.players.map((player) => ({ id: player.id, name: player.name })),
+    };
+
+    must(state, { type: 'searchArea', targetId: 'p2' });
+    const searchStep = state.replay.length - 1;
+    const searchReplayHtml = renderReplayModal(view, ui(searchStep));
+    expect(searchReplayHtml).toContain('info-highlight--quadrant');
+    expect(searchReplayHtml).toContain('乙 · 右下');
+    const searchSpectateHtml = renderClassicSpectateView(
+      state,
+      { screen: 'ai' } as unknown as UiState,
+    );
+    expect(searchSpectateHtml).toContain('info-highlight--quadrant');
+    expect(searchSpectateHtml).toContain('乙 · 右下');
+
+    must(state, { type: 'searchArea', targetId: 'p1' });
+    must(state, { type: 'inspectLine', targetId: 'p2', lineType: 'row' });
+    const inspectStep = state.replay.length - 1;
+    const inspectReplayHtml = renderReplayModal(view, ui(inspectStep));
+    expect(inspectReplayHtml).toContain('info-highlight--line');
+    expect(inspectReplayHtml).toContain('info-highlight--target');
+    expect(inspectReplayHtml).toContain('info-highlight--actor');
+    expect(inspectReplayHtml).toContain('乙 · 第 5 行');
+    expect(inspectReplayHtml).toContain('甲 · b 列');
+    // 两个不同行/列的高亮层都渲染出来
+    expect(inspectReplayHtml.match(/info-highlight info-highlight--line/g)?.length).toBe(2);
+
+    const inspectSpectateHtml = renderClassicSpectateView(
+      state,
+      { screen: 'ai' } as unknown as UiState,
+    );
+    expect(inspectSpectateHtml).toContain('info-highlight--line');
+    expect(inspectSpectateHtml).toContain('乙 · 第 5 行');
+    expect(inspectSpectateHtml).toContain('甲 · b 列');
+  });
+});
+
+describe('v3.1 被诅咒格子的紫色显示', () => {
+  it('经典局内与回放中诅咒格使用紫色标记而不是攻击“×”', () => {
+    const state = started([
+      { name: '甲', skillId: 'curse', at: '1a', controller: 'human' },
+      { name: '乙', skillId: 'sprint', at: '4d', controller: 'human' },
+    ]);
+    must(state, { type: 'curse', target: c('2b') });
+    const step = state.replay[state.replay.length - 1];
+    expect(
+      step.snapshot.boardMarks.some(
+        (mark) => mark.kind === 'curse' && mark.coord.row === 2 && mark.coord.col === 1,
+      ),
+    ).toBe(true);
+    expect(
+      step.snapshot.boardMarks.some(
+        (mark) => mark.kind === 'attack' && mark.coord.row === 2 && mark.coord.col === 1,
+      ),
+    ).toBe(false);
+    const replayHtml = renderReplayBoard(step.snapshot);
+    expect(replayHtml).toContain('has-curse-mark');
+    expect(replayHtml).not.toContain('cell-curse-mark');
+    expect(replayHtml).toMatch(/has-curse-mark[^"]*"[^>]*data-coord="2b"|data-coord="2b"[^>]*class="[^"]*has-curse-mark/);
+
+    // 局内棋盘同样以紫色诅咒标记显示
+    const actor = state.players[1];
+    const liveHtml = renderTurnBoard(actor, 1, new Map(), undefined, state.boardSize, {
+      attacks: new Set(),
+      curses: new Set(['2b']),
+      deaths: new Map(),
+    });
+    expect(liveHtml).toContain('has-curse-mark');
+    expect(liveHtml).not.toContain('cell-curse-mark');
+    expect(liveHtml).not.toContain('cell-attack-mark');
+  });
+});
 
 describe('对局回放动态效果', () => {
   it('选位与移动/技能步骤会生成与战斗一致的动态效果数据', () => {

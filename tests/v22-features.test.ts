@@ -389,8 +389,9 @@ describe('v2.2 特化技能特效（局内 / 回放 / 演示共用视觉）', ()
       cells: [c('4e')],
     });
     expect(curse).toContain('fx-curse-cell');
-    expect(curse).toContain('fx-curse-mark');
-    expect(curse).toContain('>咒<');
+    // 被诅咒格仅保留紫色框/紫色底，不再渲染「咒」文字。
+    expect(curse).not.toContain('fx-curse-mark');
+    expect(curse).not.toContain('>咒<');
   });
 
   it('金刀/重击/大压/补刀/普通攻击/眩晕/无敌/领域/信息行动均有专属特效', () => {

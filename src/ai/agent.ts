@@ -331,8 +331,23 @@ function nearestPossibleDistance(obs: Observation, opponent: PublicPlayerView, f
 }
 
 /**
+ * 对方是否已构成「呐喊」威胁：已开始连续呐喊（位置已公开）或接近靠呐喊直接获胜。
+ * 面对这种对手应优先攻击/逼近制止，而不是与对方互相呐喊赛跑。
+ */
+function isShoutThreat(opponent: PublicPlayerView): boolean {
+  if (!opponent.alive) return false;
+  const target = opponent.victoryPointsToWin ?? VICTORY_POINTS_TO_WIN;
+  return opponent.shoutStreak >= 1 || opponent.victoryPoints >= target - 1;
+}
+
+function hasShoutThreat(opponents: PublicPlayerView[]): boolean {
+  return opponents.some((opponent) => isShoutThreat(opponent));
+}
+
+/**
  * 呐喊是否“值得纳入候选”：
  * - 再喊一次就能达到 3 点直接获胜：永远值得（立即胜利，不给对手反应机会）；
+ * - 若对手已开始呐喊或接近靠呐喊获胜，不再互相喊话，改由逼近/攻击制止；
  * - 否则只建议在“没有攻击性技能存活、对手普遍被认为距离 ≥4”时开始/继续攒分，
  *   避免在有弓箭/诅咒/大压/领域等威胁时公开自己坐标而暴毙。
  */
@@ -387,7 +402,7 @@ function shoutCandidate(obs: Observation, opponents: PublicPlayerView[]): Scored
   // 规则：必须先进行过至少 2 次普通攻击（补刀不额外计数）才能呐喊。
   if (obs.self.normalAttacksPerformed < SHOUT_NORMAL_ATTACKS_REQUIRED) return null;
   const info = shoutSafety(obs, opponents);
-  if (!info.winNow && !info.safe) return null;
+  if (!info.winNow && (!info.safe || hasShoutThreat(opponents))) return null;
   const self = obs.self;
   let score: number;
   if (info.winNow) {
@@ -582,7 +597,9 @@ function movementScore(
     if (!belief.candidates || belief.candidates.length === 0) continue;
     let totalDistance = 0;
     for (const candidate of belief.candidates) totalDistance += manhattan(destination, candidate);
-    approach -= 0.3 * (totalDistance / belief.candidates.length);
+    // 对正在呐喊或接近靠呐喊获胜的对手给予更高的逼近权重，优先制止对方。
+    const priority = isShoutThreat(opponent) ? 1.9 : 1;
+    approach -= 0.3 * priority * (totalDistance / belief.candidates.length);
   }
 
   if (sameCoord(destination, pos)) {
@@ -1080,7 +1097,9 @@ function opponentKillThreat(
         skillThreat = 0.28;
         break;
       case 'curse':
-        skillThreat = obs.self.hp <= 0.5 ? 0.5 : 0;
+        // 诅咒可指定任意格：若对手已知道我们的位置且我们血量 ≤ 0.5，下一回合会被直接诅咒致死。
+        // 位置隐蔽时的实际风险由行动暴露度（exposure）另行折算。
+        skillThreat = obs.self.hp <= 0.5 ? 1 : 0;
         break;
       default:
         break;
@@ -1150,15 +1169,21 @@ function curseEffects(
   const damaged = opponents.map((opponent, index) =>
     opponent.hp <= 0.5 ? 0 : perOpponent[index],
   );
+  let selfDeathProb = 0;
   let selfDamageProb = 0;
   if (sameCoord(target, pos)) {
     const othersAt = clamp01(perOpponent.reduce((sum, p) => sum + p, 0));
-    selfDamageProb = 1 - othersAt; // 自己格没有其他玩家时，施术者自己扣 0.5
+    if (obs.self.hp <= 0.5) {
+      // 半血时诅咒自己格且格内没有其他玩家会直接致死。
+      selfDeathProb = 1 - othersAt;
+    } else {
+      selfDamageProb = 1 - othersAt; // 自己格没有其他玩家时，施术者自己扣 0.5
+    }
   }
   return {
     killed,
     damaged,
-    selfDeathProb: 0,
+    selfDeathProb,
     selfDamageProb,
     infoValue: 0,
   };
@@ -1180,6 +1205,160 @@ function killThreatIfLocated(
     survive *= 1 - p * aliveProb;
   }
   return 1 - survive;
+}
+
+/**
+ * 下一回合被击杀的期望代价。
+ * 当我们的位置已被对手通过公开信息高度锁定时，对手的一次必杀威胁不只是“少量风险”：
+ * 留在原地继续搜区/查行列/空过，很可能直接把本局输掉，因此对高暴露下的致命威胁提高权重；
+ * 位置隐蔽时仍保留较低权重，避免 AI 因对手可能有远程技能而完全不敢行动。
+ */
+const SURVIVAL_RISK_WEIGHT = 60;
+function nextTurnDeathPenalty(obs: Observation, exposure: number, threatIfLocated: number): number {
+  const patience = Math.max(0.15, 1 - Math.max(0, obs.turnNumber - 36) * 0.012);
+  const riskFactor = Math.min(1, exposure + 0.28);
+  const exposureScale = exposure >= 0.5 ? 1 : exposure >= 0.25 ? 0.55 : 0.25;
+  return riskFactor * clamp01(threatIfLocated) * SURVIVAL_RISK_WEIGHT * exposureScale * patience;
+}
+
+/** 某个行动结算后，下一回合被对手击杀的期望代价（普通/困难难度共用）。 */
+function actionSurvivalPenalty(ctx: HardContext, action: GameAction): number {
+  if (ctx.invincibleActive || action.type === 'invincible') return 0;
+  const ourPos = actionResultPosition(ctx, action);
+  const killed = actionKilledProbabilities(ctx, action);
+  const exposure = exposureAfterAction(ctx.obs, action, ourPos);
+  const threatIfLocated = killThreatIfLocated(
+    ctx.obs,
+    ctx.opponents,
+    ourPos,
+    ctx.inDuel,
+    killed,
+  );
+  let selfDeathRisk = 0;
+  const target = 'target' in action ? action.target : null;
+  if (target && sameCoord(target, ctx.pos)) {
+    const isSelfKillAttack =
+      action.type === 'normalAttack' ||
+      action.type === 'finisherAttack' ||
+      action.type === 'goldenBlade' ||
+      action.type === 'bow' ||
+      (action.type === 'curse' && ctx.obs.self.hp <= 0.5);
+    if (isSelfKillAttack) {
+      const othersAt = clamp01(
+        ctx.opponents.reduce((sum, _opponent, index) => sum + clamp01(killed[index] ?? 0), 0),
+      );
+      if (action.type === 'curse') {
+        const presence = clamp01(
+          ctx.opponents.reduce(
+            (sum, opponent) => sum + probabilityAt(ctx.obs, opponent.id, target),
+            0,
+          ),
+        );
+        selfDeathRisk = 1 - presence;
+      } else {
+        selfDeathRisk = 1 - othersAt;
+      }
+    }
+  }
+  return nextTurnDeathPenalty(ctx.obs, exposure, threatIfLocated) + selfDeathRisk * 70;
+}
+
+/**
+ * 对手可能所在格子的并集（任意对手完全未知时返回 null，表示全盘皆有可能）。
+ * 用于约束攻击候选：不能把技能/攻击浪费在对手不可能存在的格子上。
+ */
+function possibleOpponentCellKeys(obs: Observation, opponents: PublicPlayerView[]): Set<string> | null {
+  const keys = new Set<string>();
+  for (const opponent of opponents) {
+    if (!opponent.alive) continue;
+    const belief = beliefOf(obs, opponent.id);
+    if (!belief.candidates) return null;
+    for (const cell of belief.candidates) keys.add(coordKey(cell));
+  }
+  return keys;
+}
+
+/** 该行动实际攻击/影响的格子（仅攻击类行动；非攻击返回 null）。 */
+function attackCellsForAction(
+  action: GameAction,
+  pos: Coord,
+  size: number,
+  inDuel: boolean,
+): Coord[] | null {
+  switch (action.type) {
+    case 'normalAttack':
+    case 'finisherAttack':
+    case 'goldenBlade':
+    case 'bow':
+    case 'curse':
+      return [{ ...action.target }];
+    case 'heavyStrike': {
+      const cells: Coord[] = [];
+      for (let dr = -1; dr <= 1; dr += 1) {
+        for (let dc = -1; dc <= 1; dc += 1) {
+          if (dr === 0 && dc === 0) continue;
+          const coord = { row: pos.row + dr, col: pos.col + dc };
+          if (inside(coord, size)) cells.push(coord);
+        }
+      }
+      return cells;
+    }
+    case 'spikes': {
+      const cells: Coord[] = [];
+      for (const direction of DIRECTIONS) {
+        for (const distance of [1, 2]) {
+          const coord = stepAlong(pos, direction, distance);
+          if (inside(coord, size)) cells.push(coord);
+        }
+      }
+      return cells;
+    }
+    case 'crush': {
+      const cells: Coord[] = [];
+      for (let distance = 1; distance <= 3; distance += 1) {
+        const coord = stepAlong(pos, action.direction, distance);
+        if (inside(coord, size)) cells.push(coord);
+      }
+      return cells;
+    }
+    default:
+      void inDuel;
+      return null;
+  }
+}
+
+/**
+ * 过滤攻击不可能格子的候选：
+ * - 单格攻击目标必须位于至少一名对手的可能位置集合内；
+ * - 范围攻击必须至少覆盖一个对手可能位置；
+ * - 任一对手位置完全未知时不进行过滤（全盘皆有可能）。
+ */
+function filterCandidatesByPossibleSet(
+  ctx: HardContext,
+  candidates: ScoredAction[],
+): ScoredAction[] {
+  const possible = possibleOpponentCellKeys(ctx.obs, ctx.opponents);
+  if (!possible) return candidates;
+  return candidates.filter((candidate) => {
+    const cells = attackCellsForAction(candidate.action, ctx.pos, ctx.size, ctx.inDuel);
+    if (!cells) return true;
+    if (cells.length === 0) return false;
+    return cells.some((cell) => possible.has(coordKey(cell)));
+  });
+}
+
+function filterHardCandidatesByPossibleSet(
+  ctx: HardContext,
+  candidates: HardCandidate[],
+): HardCandidate[] {
+  const possible = possibleOpponentCellKeys(ctx.obs, ctx.opponents);
+  if (!possible) return candidates;
+  return candidates.filter((candidate) => {
+    const cells = attackCellsForAction(candidate.action, ctx.pos, ctx.size, ctx.inDuel);
+    if (!cells) return true;
+    if (cells.length === 0) return false;
+    return cells.some((cell) => possible.has(coordKey(cell)));
+  });
 }
 
 /**
@@ -1373,7 +1552,7 @@ function hardScoreAction(
     // 无敌期间不死也不扣血
   } else {
     // 参数重新评估：自杀是不可逆的巨大损失，明显重于普通击杀收益（尤其死斗 2×2 猜格时）。
-    if (selfDeathProb > 0) score -= selfDeathProb * 36;
+    if (selfDeathProb > 0) score -= selfDeathProb * 70;
     if (selfDamageProb > 0) {
       score -= selfDamageProb * (self.hp <= 0.5 ? 14 : 2.6);
     }
@@ -1385,9 +1564,7 @@ function hardScoreAction(
   if (!invincibleAfter) {
     const exposure = exposureAfterAction(obs, action, ourPosAfter);
     const threatIfLocated = killThreatIfLocated(obs, opponents, ourPosAfter, inDuel, effects.killed);
-    const riskFactor = Math.min(1, exposure + 0.28);
-    const patience = Math.max(0.15, 1 - Math.max(0, obs.turnNumber - 36) * 0.012);
-    score -= riskFactor * threatIfLocated * 2.8 * patience;
+    score -= nextTurnDeathPenalty(obs, exposure, threatIfLocated);
   }
 
   // 4. 下回合可攻击到的期望对手数（同格或上下左右相邻）
@@ -1408,7 +1585,9 @@ function hardScoreAction(
     if (!belief.candidates || belief.candidates.length === 0) continue;
     let total = 0;
     for (const candidate of belief.candidates) total += manhattan(ourPosAfter, candidate);
-    approach -= 0.5 * (total / belief.candidates.length);
+    // 对手正在呐喊或接近靠呐喊获胜时，更积极地逼近以制止对方。
+    const priority = isShoutThreat(opponent) ? 1.9 : 1;
+    approach -= 0.5 * priority * (total / belief.candidates.length);
   }
   score += approach + 0.16 * centrality(ourPosAfter, size);
   if (inDuel && (action.type === 'le' || action.type === 'walkTwo')) {
@@ -3173,7 +3352,7 @@ function hardMainCandidates(
   // 呐喊：需先进行至少 2 次普通攻击；可直接凑满所需点数获胜，或安全局面攒分。
   if (obs.phase === 'main' && self.normalAttacksPerformed >= SHOUT_NORMAL_ATTACKS_REQUIRED) {
     const shoutInfo = shoutSafety(obs, opponents);
-    if (shoutInfo.winNow || shoutInfo.safe) {
+    if (shoutInfo.winNow || (shoutInfo.safe && !hasShoutThreat(opponents))) {
       candidates.push({ action: { type: 'shout' } });
     }
   }
@@ -3327,7 +3506,10 @@ function chooseHardMainAction(obs: Observation, rng: Rng): GameAction {
     return { type: 'le', to: { ...(obs.self.activePosition ?? { row: 1, col: 0 }) } };
   }
   const pre: Array<{ action: GameAction; score: number }> = [];
-  for (const candidate of hardMainCandidates(obs, opponents, ctx)) {
+  for (const candidate of filterHardCandidatesByPossibleSet(
+    ctx,
+    hardMainCandidates(obs, opponents, ctx),
+  )) {
     const baseScore = hardEffectsForAction(ctx, candidate.action, candidate.infoValue ?? 0);
     if (Number.isFinite(baseScore)) {
       pre.push({
@@ -3384,8 +3566,12 @@ function chooseHardDuelAction(obs: Observation, rng: Rng): GameAction {
     candidates.push({ type: 'walkTwo', to: destination });
   }
 
+  const filteredCandidates = filterCandidatesByPossibleSet(
+    ctx,
+    candidates.map((action) => ({ action, score: 0 })),
+  ).map((item) => item.action);
   const pre: ScoredAction[] = [];
-  for (const action of candidates) {
+  for (const action of filteredCandidates.length > 0 ? filteredCandidates : candidates) {
     const baseScore = hardEffectsForAction(ctx, action, 0);
     if (Number.isFinite(baseScore)) {
       pre.push({ action, score: baseScore + simpleSearchAdjustment(ctx, action) });
@@ -3421,7 +3607,9 @@ function chooseHardFinisherAction(obs: Observation, rng: Rng): GameAction {
 
   const declineScore = hardEffectsForAction(ctx, { type: 'declineFinisher' }, 0, 0);
   const scored: ScoredAction[] = [];
+  const possible = possibleOpponentCellKeys(obs, opponents);
   for (const target of [pos, ...orthNeighbors(pos, size)]) {
+    if (possible && !possible.has(coordKey(target))) continue;
     const presence = expectedOpponentsIn(obs, [target], opponents);
     if (presence <= 0.02) continue;
     const action: GameAction = { type: 'finisherAttack', target };
@@ -3471,6 +3659,7 @@ function chooseEasyFinisherAction(_obs: Observation, _rng: Rng): GameAction {
  */
 function chooseEasyMainAction(obs: Observation, rng: Rng): GameAction {
   const opponents = aliveOpponents(obs);
+  const ctx = buildHardContext(obs, opponents, false);
   const shout = shoutCandidate(obs, opponents);
   const basicCandidates: ScoredAction[] = [
     ...candidatesForNormalAttack(obs, opponents),
@@ -3478,7 +3667,8 @@ function chooseEasyMainAction(obs: Observation, rng: Rng): GameAction {
     ...candidatesForWalkTwo(obs, opponents),
     ...(shout ? [shout] : []),
   ];
-  const candidates = basicCandidates
+  const filtered = ctx ? filterCandidatesByPossibleSet(ctx, basicCandidates) : basicCandidates;
+  const candidates = (filtered.length > 0 ? filtered : basicCandidates)
     .filter(
       (candidate) =>
         (candidate.action.type === 'le' &&
@@ -3503,11 +3693,14 @@ function chooseEasyMainAction(obs: Observation, rng: Rng): GameAction {
 
 function chooseEasyDuelAction(obs: Observation, rng: Rng): GameAction {
   const opponents = aliveOpponents(obs);
-  const candidates: ScoredAction[] = [
+  const ctx = buildHardContext(obs, opponents, true);
+  const base: ScoredAction[] = [
     ...candidatesForNormalAttack(obs, opponents),
     ...candidatesForLe(obs, opponents),
     ...candidatesForWalkTwo(obs, opponents),
-  ].map((candidate) => ({
+  ];
+  const filtered = ctx ? filterCandidatesByPossibleSet(ctx, base) : base;
+  const candidates: ScoredAction[] = (filtered.length > 0 ? filtered : base).map((candidate) => ({
     action: candidate.action,
     score:
       candidate.action.type === 'normalAttack'
@@ -3541,9 +3734,11 @@ function chooseFinisherAction(obs: Observation, rng: Rng): GameAction {
   if (!pos) return { type: 'declineFinisher' };
   const opponents = aliveOpponents(obs);
   const candidates: ScoredAction[] = [];
+  const possible = possibleOpponentCellKeys(obs, opponents);
 
   const targets = [pos, ...orthNeighbors(pos, obs.boardSize)];
   for (const target of targets) {
+    if (possible && !possible.has(coordKey(target))) continue;
     const isOwnCell = sameCoord(target, pos);
     const presence = expectedOpponentsIn(obs, [target], opponents);
     const exact = exactOpponentsIn(obs, [target], opponents);
@@ -3581,7 +3776,8 @@ function chooseFinisherAction(obs: Observation, rng: Rng): GameAction {
 function chooseMainAction(obs: Observation, rng: Rng): GameAction {
   const opponents = aliveOpponents(obs);
   const shout = shoutCandidate(obs, opponents);
-  const candidates: ScoredAction[] = [
+  const ctx = buildHardContext(obs, opponents, false);
+  const raw: ScoredAction[] = [
     ...candidatesForNormalAttack(obs, opponents),
     ...candidatesForLe(obs, opponents),
     ...candidatesForWalkTwo(obs, opponents),
@@ -3591,17 +3787,28 @@ function chooseMainAction(obs: Observation, rng: Rng): GameAction {
     ...candidatesForSkills(obs, opponents),
     ...(shout ? [shout] : []),
   ];
+  const filtered = ctx ? filterCandidatesByPossibleSet(ctx, raw) : raw;
+  const candidates = (filtered.length > 0 ? filtered : raw).map((candidate) => ({
+    action: candidate.action,
+    score: candidate.score - (ctx ? actionSurvivalPenalty(ctx, candidate.action) : 0),
+  }));
   return pickBest(candidates, rng);
 }
 
 /** 死斗中只能使用普通操作 1「了」、2「走 2 步」、4「普通攻击」；不能进行搜区和查行列。 */
 function chooseDuelAction(obs: Observation, rng: Rng): GameAction {
   const opponents = aliveOpponents(obs);
-  const candidates: ScoredAction[] = [
+  const ctx = buildHardContext(obs, opponents, true);
+  const raw: ScoredAction[] = [
     ...candidatesForNormalAttack(obs, opponents),
     ...candidatesForLe(obs, opponents),
     ...candidatesForWalkTwo(obs, opponents),
   ];
+  const filtered = ctx ? filterCandidatesByPossibleSet(ctx, raw) : raw;
+  const candidates = (filtered.length > 0 ? filtered : raw).map((candidate) => ({
+    action: candidate.action,
+    score: candidate.score - (ctx ? actionSurvivalPenalty(ctx, candidate.action) : 0),
+  }));
   return pickBest(candidates, rng);
 }
 

@@ -302,12 +302,13 @@ describe('AI 信息集：信息对称保证', () => {
     const observerB = buildObservation(state, 'p2');
     expect(observerB.beliefs.p1).toEqual({ candidates: [c('2b')], exact: true });
 
-    // 轮到 p2：攻击 1b 未命中并留在 2b；随后轮到 p1，同样攻击 1b 未命中，把 1b 从 p2 可能位置排除。
+    // 轮到 p2：攻击 1b 未命中，普通攻击范围使 p2 只能位于 1b 及其相邻格（1a/2b）；
+    // 随后 p1 同样攻击 1b 未命中，把 1b 从 p2 可能位置排除，只剩 1a/2b。
     must(state, { type: 'normalAttack', target: c('1b') });
     must(state, { type: 'normalAttack', target: c('1b') });
     obs = buildObservation(state, 'p1');
     expect(obs.beliefs.p2.exact).toBe(false);
-    expect(keySet(obs.beliefs.p2.candidates!)).toEqual(keySet([c('1a'), c('2a'), c('2b')]));
+    expect(keySet(obs.beliefs.p2.candidates!)).toEqual(keySet([c('1a'), c('2b')]));
 
     // 回到 p2：走 2 步 2b → 对角 1a：公开出发点 2b，p1 可知 p2 现在确定在 1a。
     must(state, { type: 'walkTwo', to: c('1a') });

@@ -1,6 +1,6 @@
 /** 对局回放分享链接（v3.0 起）：纯前端压缩 + 加密，数据放在 URL #replay=... 片段中。 */
 
-import type { GameState, ReplayStep } from '../engine/state';
+import type { AiDifficulty, GameState, ReplayStep } from '../engine/state';
 import type { SchrodingerReplayStep, SchrodingerState } from '../engine/schrodinger';
 import type { StaffReplayStep, StaffState } from '../engine/staff';
 
@@ -12,7 +12,12 @@ export type SharedReplay = {
   result: 'winner' | 'draw';
   winnerIds: string[];
   winReason: 'lastAlive' | 'victoryPoints' | null;
-  players: Array<{ id: string; name: string }>;
+  players: Array<{
+    id: string;
+    name: string;
+    isAi?: boolean;
+    aiDifficulty?: AiDifficulty;
+  }>;
   /** 经典模式回放步骤。 */
   replay?: ReplayStep[];
   /** 薛定谔模式回放步骤与参数。 */
@@ -223,8 +228,18 @@ function validateSharedReplay(value: unknown): SharedReplay {
   if (!Array.isArray(obj.winnerIds)) throw new Error('回放胜者信息无效。');
   if (!Array.isArray(obj.players)) throw new Error('回放玩家信息无效。');
   const players = obj.players
-    .filter((p): p is { id: string; name: string } => !!p && typeof p.id === 'string' && typeof p.name === 'string')
-    .map((p) => ({ id: p.id, name: p.name }));
+    .filter(
+      (p): p is { id: string; name: string; isAi?: boolean; aiDifficulty?: AiDifficulty } =>
+        !!p && typeof p.id === 'string' && typeof p.name === 'string',
+    )
+    .map((p) => ({
+      id: p.id,
+      name: p.name,
+      ...(typeof p.isAi === 'boolean' ? { isAi: p.isAi } : {}),
+      ...(p.aiDifficulty === 'easy' || p.aiDifficulty === 'normal' || p.aiDifficulty === 'hard'
+        ? { aiDifficulty: p.aiDifficulty }
+        : {}),
+    }));
   const base = {
     v: 3 as const,
     mode: obj.mode,
@@ -268,7 +283,12 @@ export function buildClassicSharePayload(game: GameState): SharedReplay {
     result: game.result === 'winner' ? 'winner' : 'draw',
     winnerIds: [...game.winnerIds],
     winReason: game.winReason,
-    players: game.players.map((player) => ({ id: player.id, name: player.name })),
+    players: game.players.map((player) => ({
+      id: player.id,
+      name: player.name,
+      isAi: player.isAi,
+      aiDifficulty: player.aiDifficulty,
+    })),
     replay: game.replay,
   };
 }
@@ -282,7 +302,12 @@ export function buildSchrodingerSharePayload(state: SchrodingerState): SharedRep
     result: state.result === 'winner' ? 'winner' : 'draw',
     winnerIds: [...state.winnerIds],
     winReason: state.winReason,
-    players: state.players.map((player) => ({ id: player.id, name: player.name })),
+    players: state.players.map((player) => ({
+      id: player.id,
+      name: player.name,
+      isAi: player.isAi,
+      ...(player.isAi ? { aiDifficulty: 'hard' as const } : {}),
+    })),
     schrodinger: {
       replay: state.replay,
       initialPlayerCount: state.initialPlayerCount,
@@ -299,7 +324,12 @@ export function buildStaffSharePayload(state: StaffState): SharedReplay {
     result: state.result === 'winner' ? 'winner' : 'draw',
     winnerIds: [...state.winnerIds],
     winReason: state.winReason,
-    players: state.players.map((player) => ({ id: player.id, name: player.name })),
+    players: state.players.map((player) => ({
+      id: player.id,
+      name: player.name,
+      isAi: player.isAi,
+      ...(player.isAi ? { aiDifficulty: 'hard' as const } : {}),
+    })),
     staff: {
       replay: state.replay,
     },

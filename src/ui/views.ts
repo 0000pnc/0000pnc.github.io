@@ -9,6 +9,7 @@ import {
   DUEL_SIZE,
   Direction,
   GameState,
+  LineType,
   LogEntry,
   MAX_BOARD_SIZE,
   MIN_BOARD_SIZE,
@@ -33,6 +34,7 @@ import {
   getPlayerIndex,
   getTurnOrderedPlayers,
   isValidBoardSize,
+  quadrantOf,
 } from '../engine/state';
 import { canUseFootStrengthTwo, getMoveDestinations } from '../engine/moveRules';
 import {
@@ -71,7 +73,9 @@ import {
   type BoardHighlight,
   type BoardPublicMarks,
   type HighlightTone,
+  type InfoBoardHighlight,
   renderFinalRevealBoard,
+  renderInfoHighlightLayer,
   renderPickBoard,
   renderRefereeBoard,
   renderReplayBoard,
@@ -79,6 +83,10 @@ import {
   replayMarksForSnapshot,
 } from './board';
 import { buildReplayBattleFx, isReplayDuelSnapshot } from './replayFx';
+import {
+  renderReplayDetailModal,
+  replayPlayerTypeLabel,
+} from './replayDetail';
 
 // ---------------------------------------------------------------------------
 // 通用片段
@@ -118,6 +126,12 @@ export function isSinglePlayerGame(game: GameState): boolean {
   return game.players.filter((player) => !player.isAi).length === 1;
 }
 
+/** 仅剩 AI 玩家：所有存活玩家均为 AI（含全 AI 对局，以及人类玩家全部淘汰后）。 */
+export function isClassicAiOnly(game: GameState): boolean {
+  const alive = game.players.filter((player) => player.alive);
+  return alive.length > 0 && alive.every((player) => player.isAi);
+}
+
 /** 单人模式下的短暂提示条（固定在被左上/顶部、不遮挡棋盘与操作，由 app.ts 定时自动消失）。 */
 export function renderNotice(ui: UiState): string {
   if (!ui.notice) return '';
@@ -150,11 +164,14 @@ function boardMarksFor(game: GameState, scope: 'main' | 'duel'): BoardPublicMark
   const marks = getActiveBoardMarks(game).filter((mark) => mark.scope === scope);
   if (marks.length === 0) return undefined;
   const attacks = new Set<string>();
+  const curses = new Set<string>();
   const deaths = new Map<string, Array<{ name: string; seatIndex: number }>>();
   for (const mark of marks) {
     const key = coordKey(mark.coord);
     if (mark.kind === 'attack') {
       attacks.add(key);
+    } else if (mark.kind === 'curse') {
+      curses.add(key);
     } else if (mark.playerId) {
       const player = getPlayer(game, mark.playerId);
       if (!player) continue;
@@ -163,14 +180,15 @@ function boardMarksFor(game: GameState, scope: 'main' | 'duel'): BoardPublicMark
       deaths.set(key, list);
     }
   }
-  if (attacks.size === 0 && deaths.size === 0) return undefined;
-  return { attacks, deaths };
+  if (attacks.size === 0 && curses.size === 0 && deaths.size === 0) return undefined;
+  return { attacks, curses, deaths };
 }
 
 function boardMarksLegendHtml(marks: BoardPublicMarks | undefined): string {
   if (!marks) return '';
   const parts: string[] = [];
   if (marks.attacks.size > 0) parts.push('<span class="board-legend-item"><i class="legend-x">×</i> 被攻击的格子</span>');
+  if (marks.curses.size > 0) parts.push('<span class="board-legend-item"><i class="legend-curse"></i> 被诅咒的格子</span>');
   if (marks.deaths.size > 0) parts.push('<span class="board-legend-item"><i class="legend-fallen"></i> 阵亡玩家公开位置</span>');
   if (parts.length === 0) return '';
   return `<div class="board-mark-legend" role="note">${parts.join('')}<small>仅显示一轮</small></div>`;
@@ -601,14 +619,14 @@ export function renderSetupView(ui: UiState): string {
                 <p class="hero-lead">没有初始坐标，只有可能位置集合。</p>
                 <p class="hero-desc">
                   在 ${boardSizeText} 的雾中棋盘上进行报告推理：开局不选点，每人选择 3 个不同技能；每次行动由信息所有者自己报告，
-                  系统检验报告是否自洽（不自洽扣 0.5 血并重报）；第 9 轮开始前开始缩圈，最终缩到中央 4×4。
+                  系统检验报告是否自洽（不自洽扣 0.5 血并重报）；第 9 轮开始前开始缩圈，最终缩到中央 2×2。
                 </p>
                 <div class="hero-chips">
                   <span class="hero-chip">${icon('grid')} ${boardSizeText} 棋盘（4/6/8/10）</span>
                   <span class="hero-chip">${icon('users')} 2~8 人 · 单屏共享</span>
                   <span class="hero-chip">${icon('sparkles')} 每人 3 个不同技能</span>
                   <span class="hero-chip">${icon('eye')} 手动报告 · 自洽检验</span>
-                  <span class="hero-chip">${icon('domain')} 缩圈到 4×4</span>
+                  <span class="hero-chip">${icon('domain')} 缩圈到 2×2</span>
                 </div>
                 <div class="hero-points">
                   <div class="hero-point">
@@ -703,7 +721,7 @@ export function renderSetupView(ui: UiState): string {
                     <span class="board-size-x" aria-hidden="true">×</span>
                     <span class="board-size-preview" id="board-size-preview" data-board-size-preview>${boardSizeText} 棋盘</span>
                   </div>
-                  <p class="field-hint board-size-note">仅支持偶数（${MIN_BOARD_SIZE}/${MIN_BOARD_SIZE + 2}/${MIN_BOARD_SIZE + 4}/${MAX_BOARD_SIZE}）；${isSchro ? '薛定谔模式会逐层缩圈直到中央 4×4（4×4 不缩）。' : '主棋盘按 N×N 生成，死斗地图固定 2×2。'}</p>`
+                  <p class="field-hint board-size-note">仅支持偶数（${MIN_BOARD_SIZE}/${MIN_BOARD_SIZE + 2}/${MIN_BOARD_SIZE + 4}/${MAX_BOARD_SIZE}）；${isSchro ? '薛定谔模式会逐层缩圈直到中央 2×2（4×4 也会继续缩圈）。' : '主棋盘按 N×N 生成，死斗地图固定 2×2。'}</p>`
             }
           </div>
 
@@ -768,7 +786,7 @@ export function renderSetupView(ui: UiState): string {
                 ? `<p class="setup-note">${icon('info')}<span>制杖模式：2~4 人、固定 3×3 棋盘；每人固定拥有诅咒 / 制杖 / 拆杖（均无限制）。只能停在空地或自己的杖格；每步至多 +1 高度；普通攻击只能打不高于自己的相邻格；制杖可在空地暴露并逼出其他玩家；拆杖清空高度 ≥ 2 的格子并杀死站在上面的所有人。</span></p>
                    <p class="setup-note setup-note--ai">${icon('users')}<span>AI 固定为困难难度，与人类信息对称：只读取公开的杖与归属、公开日志、自己的真实位置与血量；初始位置按随机顺序秘密选择（AI 自动选位）。</span></p>`
                 : isSchro
-                  ? `<p class="setup-note">${icon('info')}<span>薛定谔模式：没有初始坐标，只有公开报告约束下的可能位置集合；所有玩家同屏操作，没有热座交接。每人 3 个不同技能（可多被动，眩晕仅双人）；无领域、无击杀奖励。报告不自洽扣 0.5 血并重报；第 9 轮开始前首次缩圈，提前两轮预警，最终安全区 4×4。</span></p>
+                  ? `<p class="setup-note">${icon('info')}<span>薛定谔模式：没有初始坐标，只有公开报告约束下的可能位置集合；所有玩家同屏操作，没有热座交接。每人 3 个不同技能（可多被动，眩晕仅双人）；无领域、无击杀奖励。报告不自洽扣 0.5 血并重报；第 9 轮开始前首次缩圈，提前两轮预警，最终安全区 2×2。</span></p>
                      <p class="setup-note setup-note--ai">${icon('users')}<span>AI 固定为困难难度，所有玩家信息完全相同；AI 填写 3 个技能仍由你在这里选择。</span></p>`
                   : `<p class="setup-note">${icon('info')}<span>技能选择公开；初始位置按随机顺序秘密选择，可以重叠。选位顺序即行动顺序；「眩晕」仅双人局可选；棋盘大小可调（${MIN_BOARD_SIZE}~${MAX_BOARD_SIZE} 的偶数，默认 ${BOARD_SIZE}×${BOARD_SIZE}）。</span></p>
                      <p class="setup-note setup-note--ai">${icon('users')}<span>AI 分为简单 / 普通 / 困难三档，均与人类信息对称：只读取公开日志、自己的位置与状态，不查看对手隐藏位置或裁判私记；轮到 AI 时会自动行动。</span></p>`
@@ -2812,7 +2830,7 @@ export function renderRulesModal(skillId?: SkillId | null, mode: GameMode = 'cla
               <li><b>位置私密</b>：你只能看到自己的位置；选位与移动默认不公开。</li>
               <li><b>日志公开</b>：搜区、查行列、手电、攻击目标与结果等按规则写入公开日志，所有人可见；桌面端公开日志固定在棋盘左上侧。</li>
               <li><b>攻击与阵亡提示</b>：发生攻击时，被攻击的格子在所有棋盘上显示「×」；若有玩家阵亡，直接公开显示该玩家的棋子位置；两者都只显示一轮。</li>
-              <li><b>雾散公开</b>：对局结束时先公开全部玩家（含已淘汰者）的最后位置，由赢家确认后进入结算；结算页可查看完整对局回放与裁判面板。</li>
+              <li><b>最后一击与结算</b>：对局结束时不再停留在确认页，而是先在棋盘上播放最后一步（含击杀最后对手的攻击）动画，随后直接进入结算并公开全部玩家（含已淘汰者）的最后位置；结算页可查看完整对局回放与裁判面板。</li>
               <li><b>机器裁判</b>：所有结算由机器自动完成；对局进行中不显示裁判面板，对局结束后可在结算页公开查看全部真实状态与裁判记录。</li>
               <li><b>秘密学习技能</b>：击杀玩家后可以秘密学习一个新技能并<b>新增到技能库存</b>（原有技能全部保留；若已拥有该主动/触发技能则叠加次数，如金刀剩 5 次时再学金刀 → 11 次），其他玩家只知道你学习了新技能、不知道具体内容；被动技能每名玩家整局最多拥有/学习一个。</li>
               <li><b>隐秘</b>：拥有「隐秘」的玩家不能被搜区或查行列指定为目标，但不免疫手电；死斗中失效。</li>
@@ -2983,6 +3001,233 @@ export function renderChangelogModal(): string {
 }
 
 // ---------------------------------------------------------------------------
+// 仅剩 AI 玩家时的自动对局观战视图（不遮挡棋盘，显示全部 AI 位置与行动动画）
+// ---------------------------------------------------------------------------
+
+function classicSnapshotFromState(game: GameState): ReplaySnapshot {
+  return {
+    phase: game.phase,
+    turnNumber: game.turnNumber,
+    boardSize: game.boardSize,
+    turnOrder: [...game.turnOrder],
+    currentPlayerIndex: game.currentPlayerIndex,
+    players: game.players.map((player) => ({
+      id: player.id,
+      name: player.name,
+      isAi: player.isAi,
+      aiDifficulty: player.aiDifficulty,
+      skillId: player.skillId,
+      skills: player.skills.map((entry) => ({ ...entry })),
+      alive: player.alive,
+      hp: player.hp,
+      position: player.position ? { ...player.position } : null,
+      ...(player.duelPosition ? { duelPosition: { ...player.duelPosition } } : {}),
+      inDuel: player.inDuel,
+      skillUsesLeft: player.skillUsesLeft,
+      consecutiveLeCount: player.consecutiveLeCount,
+      shoutStreak: player.shoutStreak,
+      victoryPoints: player.victoryPoints,
+      normalAttacksPerformed: player.normalAttacksPerformed,
+      invincibleTurns: player.invincibleTurns,
+    })),
+    duel: game.duel
+      ? {
+          participants: [...game.duel.participants],
+          order: [...game.duel.order],
+          currentIndex: game.duel.currentIndex,
+          activatorId: game.duel.activatorId,
+          stage: game.duel.stage,
+        }
+      : null,
+    boardMarks: [],
+  };
+}
+
+function classicReplayInfoHighlights(
+  step: GameState['replay'][number] | null,
+  snapshot: ReplaySnapshot,
+): InfoBoardHighlight[] {
+  const action = step?.action;
+  if (!action) return [];
+  const size = snapshot.boardSize;
+  if (action.type === 'searchArea') {
+    const target = snapshot.players.find((player) => player.id === action.targetId);
+    if (!target?.alive || !target.position) return [];
+    const quadrant = quadrantOf(target.position, size);
+    return [{ kind: 'quadrant', quadrant, label: `${target.name} · ${quadrant}`, tone: 'target' }];
+  }
+  if (action.type === 'inspectLine') {
+    const target = snapshot.players.find((player) => player.id === action.targetId);
+    const actor = snapshot.players.find((player) => player.id === step.actorId);
+    const highlights: InfoBoardHighlight[] = [];
+    if (target?.alive && target.position) {
+      const index = action.lineType === 'row' ? target.position.row - 1 : target.position.col;
+      highlights.push({
+        kind: 'line',
+        lineType: action.lineType,
+        index,
+        label: `${target.name} · ${lineLabel(action.lineType, index)}`,
+        tone: 'target',
+      });
+    }
+    if (actor?.alive && actor.position) {
+      const actorLineType: LineType = action.lineType === 'row' ? 'col' : 'row';
+      const index = actorLineType === 'row' ? actor.position.row - 1 : actor.position.col;
+      highlights.push({
+        kind: 'line',
+        lineType: actorLineType,
+        index,
+        label: `${actor.name} · ${lineLabel(actorLineType, index)}`,
+        tone: 'actor',
+      });
+    }
+    return highlights;
+  }
+  return [];
+}
+
+type ClassicReplayPlayerFallback = {
+  id: string;
+  name: string;
+  isAi?: boolean;
+  aiDifficulty?: AiDifficulty;
+};
+
+function renderClassicReplayPlayersTable(
+  snapshot: ReplaySnapshot,
+  fallbackPlayers: ClassicReplayPlayerFallback[] = [],
+): string {
+  const rows = snapshot.players
+    .map((player, seatIndex) => {
+      const fallback = fallbackPlayers.find((item) => item.id === player.id);
+      const isAi = player.isAi ?? fallback?.isAi;
+      const difficulty = player.aiDifficulty ?? fallback?.aiDifficulty;
+      const typeLabel = replayPlayerTypeLabel(isAi, difficulty);
+      const skillsText = player.skills
+        .map(
+          (entry) =>
+            `${SKILLS[entry.skillId].name}${entry.usesLeft === null ? '∞' : `×${entry.usesLeft}`}`,
+        )
+        .join(' / ');
+      return `
+        <tr class="${player.alive ? '' : 'is-dead'}">
+          <td>
+            <span class="replay-player-cell">
+              ${tokenMarkup(player.name, seatIndex, { size: 'xs', title: player.name, extraClass: player.alive ? '' : 'token--fallen' })}
+              <span>
+                <b>${escapeHtml(player.name)}</b>
+                <small class="replay-player-meta"><em class="replay-player-type ${isAi === true ? 'is-ai' : isAi === false ? 'is-human' : 'is-unknown'}">${escapeHtml(typeLabel)}</em><span>${escapeHtml(skillsText)}</span></small>
+                <small class="replay-player-stats">普攻 ${player.normalAttacksPerformed} · 无敌 ${player.invincibleTurns} · 胜点 ${player.victoryPoints}</small>
+              </span>
+            </span>
+          </td>
+          <td><span class="ref-status ${player.alive ? 'ref-status--alive' : 'ref-status--dead'}">${player.alive ? '存活' : '淘汰'}</span></td>
+          <td><span class="hp-badge${player.hp <= 0 ? ' is-zero' : ''}">${player.hp}</span></td>
+          <td class="mono">${escapeHtml(replayPositionText(player, snapshot))}</td>
+          <td><span class="replay-stat-line">${player.skills.length > 0 ? escapeHtml(player.skills.map((entry) => `${SKILLS[entry.skillId].name}${entry.usesLeft === null ? '∞' : `×${entry.usesLeft}`}`).join(' / ')) : '—'}</span></td>
+        </tr>`;
+    })
+    .join('');
+  return `<table class="ref-table replay-table classic-replay-table">
+    <thead>
+      <tr><th>玩家 / 类型 / 战绩</th><th>状态</th><th>血量</th><th>位置</th><th>技能（剩余次数）</th></tr>
+    </thead>
+    <tbody>${rows}</tbody>
+  </table>`;
+}
+
+export function renderClassicSpectateView(game: GameState, _ui: UiState): string {
+  const steps = game.replay;
+  const latest = steps.length > 0 ? steps[steps.length - 1] : null;
+  const prev = steps.length > 1 ? steps[steps.length - 2] : null;
+  const snapshot = latest ? latest.snapshot : classicSnapshotFromState(game);
+  const isDuelBoard = isReplayDuelSnapshot(snapshot);
+  const marks = replayMarksForSnapshot(snapshot, isDuelBoard);
+  const fx = latest ? buildReplayBattleFx(latest, prev?.snapshot ?? null) : null;
+  const infoHtml = renderInfoHighlightLayer(
+    isDuelBoard ? [] : classicReplayInfoHighlights(latest, snapshot),
+    snapshot.boardSize,
+  );
+  const currentName = latest?.actorName ?? 'AI';
+  const stepLabel = latest?.label ?? '准备开始';
+  const stepDetail = latest?.detail ?? '仅剩 AI 玩家：棋盘保持可见，AI 将自动完成选位与行动。';
+  const timelineHtml = steps
+    .slice(-8)
+    .map((item, index, arr) => {
+      const stepIndex = steps.length - arr.length + index;
+      const isCurrent = stepIndex === steps.length - 1;
+      return `<li class="spectate-timeline-item${isCurrent ? ' is-current' : ''}">
+        <span class="replay-step-no">${String(stepIndex + 1).padStart(2, '0')}</span>
+        <span class="spectate-timeline-main">
+          <b>${escapeHtml(item.actorName)} · ${escapeHtml(item.label)}</b>
+          <small>${escapeHtml(item.detail)}</small>
+        </span>
+      </li>`;
+    })
+    .join('');
+  const playersTableHtml = renderClassicReplayPlayersTable(snapshot, game.players);
+
+  return `
+    <div class="page turn-page ai-spectate-page">
+      <div class="turn-heading schro-heading ai-spectate-heading">
+        <div>
+          <div class="eyebrow">
+            <span class="turn-chip">${icon('eye')} AI 观战</span>
+            <span>仅剩 AI 玩家 · 自动对局进行中</span>
+          </div>
+          <h1><span class="name-accent">${escapeHtml(currentName)}</span> 正在行动…</h1>
+        </div>
+        <span class="privacy-pill">${icon('eye')} 棋盘保持可见 · 不遮挡</span>
+      </div>
+      <div class="ai-spectate-lead">
+        <span>${icon('info')}</span>
+        <p>仅剩 AI 玩家：不再显示全屏 AI 遮罩，棋盘持续可见，并像回放一样播放每一步操作动画、显示所有 AI 玩家的真实位置与操作结果。</p>
+      </div>
+      <div class="ai-spectate-grid">
+        <section class="panel board-panel ai-spectate-board-panel">
+          <div class="replay-board-head">
+            <div class="replay-board-chips">
+              <span class="turn-chip${isDuelBoard ? ' turn-chip--duel' : ''}">${isDuelBoard ? '死斗 2×2' : `主棋盘 ${snapshot.boardSize}×${snapshot.boardSize}`}</span>
+              <span class="meta-chip">${escapeHtml(replayPhaseLabel(snapshot))}</span>
+              <span class="meta-chip">第 ${steps.length} 步</span>
+            </div>
+          </div>
+          ${renderReplayBoard(snapshot, marks, fx, infoHtml)}
+          ${marks ? boardMarksLegendHtml(marks) : ''}
+          <div class="board-caption">${icon('eye')}<span>与回放信息相同：显示所有存活 AI 的真实位置、阵亡公开标记与操作动态效果。</span></div>
+        </section>
+        <aside class="ai-spectate-side">
+          <section class="panel replay-step-card replay-step-card--${latest?.kind ?? 'action'}">
+            <div class="replay-step-card-head">
+              <em class="replay-kind replay-kind--${latest?.kind ?? 'action'}">${latest ? REPLAY_KIND_LABEL[latest.kind] : '准备'}</em>
+              <b>${escapeHtml(currentName)}</b>
+              <span class="replay-step-card-label">${escapeHtml(stepLabel)}</span>
+            </div>
+            <p>${escapeHtml(stepDetail)}</p>
+          </section>
+          <section class="panel replay-players">
+            <div class="panel-title-row">
+              <h3>${icon('users')} 全部 AI 信息（与回放一致）</h3>
+              <span class="muted">${escapeHtml(replayPhaseLabel(snapshot))}</span>
+            </div>
+            <div class="table-scroll replay-table-scroll">
+              ${playersTableHtml}
+            </div>
+          </section>
+          <section class="panel replay-timeline-card ai-spectate-timeline">
+            <div class="panel-title-row">
+              <h3>${icon('history')} 最近操作</h3>
+              <span class="muted">与回放一致</span>
+            </div>
+            <ol class="replay-timeline">${timelineHtml}</ol>
+          </section>
+        </aside>
+      </div>
+    </div>
+  `;
+}
+
+// ---------------------------------------------------------------------------
 // 对局回放（对局结束后公开的完整逐步回放，含选位/行动/技能/死斗）
 // ---------------------------------------------------------------------------
 
@@ -3017,7 +3262,7 @@ export type ClassicReplayView = {
   replay: GameState['replay'];
   result: GameState['result'];
   winnerIds: string[];
-  players: Array<{ id: string; name: string }>;
+  players: Array<{ id: string; name: string; isAi?: boolean; aiDifficulty?: AiDifficulty }>;
 };
 
 export function renderReplayModal(game: ClassicReplayView, ui: UiState): string {
@@ -3040,34 +3285,17 @@ export function renderReplayModal(game: ClassicReplayView, ui: UiState): string 
   const replayMarks = replayMarksForSnapshot(snapshot, isDuelBoard);
   const prevSnapshot = index > 0 ? steps[index - 1].snapshot : null;
   const replayFx = buildReplayBattleFx(step, prevSnapshot);
+  const infoHtml = renderInfoHighlightLayer(
+    isDuelBoard ? [] : classicReplayInfoHighlights(step, snapshot),
+    snapshot.boardSize,
+  );
 
-  const playersHtml = snapshot.players
-    .map((player, seatIndex) => {
-      const skillsText = player.skills
-        .map((entry) => `${SKILLS[entry.skillId].name}${entry.usesLeft === null ? '∞' : `×${entry.usesLeft}`}`)
-        .join(' / ');
-      return `
-        <tr class="${player.alive ? '' : 'is-dead'}">
-          <td>
-            <span class="replay-player-cell">
-              ${tokenMarkup(player.name, seatIndex, { size: 'xs', title: player.name })}
-              <span><b>${escapeHtml(player.name)}</b><small>${escapeHtml(skillsText)}</small></span>
-            </span>
-          </td>
-          <td><span class="ref-status ${player.alive ? 'ref-status--alive' : 'ref-status--dead'}">${player.alive ? '存活' : '淘汰'}</span></td>
-          <td><span class="hp-badge${player.hp <= 0 ? ' is-zero' : ''}">${player.hp}</span></td>
-          <td class="mono">${escapeHtml(replayPositionText(player, snapshot))}</td>
-          <td class="mono">${player.normalAttacksPerformed}</td>
-          <td class="mono">${player.invincibleTurns}</td>
-          <td class="mono">${player.victoryPoints}</td>
-        </tr>`;
-    })
-    .join('');
+  const playersTableHtml = renderClassicReplayPlayersTable(snapshot, game.players);
 
   const timelineHtml = steps
     .map(
       (item, stepIndex) => `
-        <li>
+        <li class="replay-timeline-item">
           <button
             type="button"
             class="replay-step${stepIndex === index ? ' is-current' : ''}"
@@ -3083,11 +3311,52 @@ export function renderReplayModal(game: ClassicReplayView, ui: UiState): string 
                 <em class="replay-kind replay-kind--${item.kind}">${REPLAY_KIND_LABEL[item.kind]}</em>
               </span>
               <span class="replay-step-label">${escapeHtml(item.label)}</span>
+              <span class="replay-step-result">${escapeHtml(item.detail)}</span>
             </span>
           </button>
+          <button
+            type="button"
+            class="replay-step-detail-btn"
+            data-action="replay-step-detail"
+            data-step="${stepIndex}"
+            data-focus-key="replay-step-detail-${stepIndex}"
+            aria-label="查看第 ${stepIndex + 1} 步详细操作"
+            title="详细查看"
+          >${icon('eye')}<span>详情</span></button>
         </li>`,
     )
     .join('');
+
+  const detailStepIndex =
+    ui.replayDetailStep !== null &&
+    ui.replayDetailStep >= 0 &&
+    ui.replayDetailStep < total
+      ? ui.replayDetailStep
+      : null;
+  const detailStep = detailStepIndex !== null ? steps[detailStepIndex] : null;
+  const detailSnapshotPlayer = detailStep?.snapshot.players.find(
+    (player) => player.id === detailStep.actorId,
+  );
+  const detailFallbackPlayer = detailStep
+    ? game.players.find((player) => player.id === detailStep.actorId)
+    : undefined;
+  const detailHtml =
+    detailStep && detailStepIndex !== null
+      ? renderReplayDetailModal({
+          stepIndex: detailStepIndex,
+          total,
+          kindLabel: REPLAY_KIND_LABEL[detailStep.kind],
+          kindClass: detailStep.kind,
+          actorName: detailStep.actorName,
+          actorType: replayPlayerTypeLabel(
+            detailSnapshotPlayer?.isAi ?? detailFallbackPlayer?.isAi,
+            detailSnapshotPlayer?.aiDifficulty ?? detailFallbackPlayer?.aiDifficulty,
+          ),
+          label: detailStep.label,
+          detail: detailStep.detail,
+          snapshotHtml: renderClassicReplayPlayersTable(detailStep.snapshot, game.players),
+        })
+      : '';
 
   const duelOrderHtml = snapshot.duel
     ? `<span class="replay-duel-order">${icon('domain')} 死斗顺序：${snapshot.duel.order
@@ -3125,21 +3394,10 @@ export function renderReplayModal(game: ClassicReplayView, ui: UiState): string 
                 </div>
                 ${duelOrderHtml}
               </div>
-              ${renderReplayBoard(snapshot, replayMarks, replayFx)}
+              ${renderReplayBoard(snapshot, replayMarks, replayFx, infoHtml)}
               ${boardMarksLegendHtml(replayMarks)}
             </div>
 
-            <div class="panel replay-step-card replay-step-card--${step.kind}">
-              <div class="replay-step-card-head">
-                <em class="replay-kind replay-kind--${step.kind}">${REPLAY_KIND_LABEL[step.kind]}</em>
-                <b>${escapeHtml(step.actorName)}</b>
-                <span class="replay-step-card-label">${escapeHtml(step.label)}</span>
-              </div>
-              <p>${escapeHtml(step.detail)}</p>
-            </div>
-          </div>
-
-          <aside class="replay-side">
             <div class="panel replay-controls">
               <div class="replay-progress">
                 <span>回放进度</span>
@@ -3160,18 +3418,24 @@ export function renderReplayModal(game: ClassicReplayView, ui: UiState): string 
               <p class="replay-shortcut-hint">${icon('info')} 键盘 ← / → 切换步骤，空格播放或暂停</p>
             </div>
 
+            <div class="panel replay-step-card replay-step-card--${step.kind}">
+              <div class="replay-step-card-head">
+                <em class="replay-kind replay-kind--${step.kind}">${REPLAY_KIND_LABEL[step.kind]}</em>
+                <b>${escapeHtml(step.actorName)}</b>
+                <span class="replay-step-card-label">${escapeHtml(step.label)}</span>
+              </div>
+              <p>${escapeHtml(step.detail)}</p>
+            </div>
+          </div>
+
+          <aside class="replay-side">
             <div class="panel replay-players">
               <div class="panel-title-row">
                 <h3>${icon('users')} 当前步骤状态</h3>
                 <span class="muted">${escapeHtml(replayPhaseLabel(snapshot))}</span>
               </div>
               <div class="table-scroll replay-table-scroll">
-                <table class="ref-table replay-table">
-                  <thead>
-                    <tr><th>玩家</th><th>状态</th><th>血量</th><th>位置</th><th>普攻</th><th>无敌</th><th>胜点</th></tr>
-                  </thead>
-                  <tbody>${playersHtml}</tbody>
-                </table>
+                ${playersTableHtml}
               </div>
             </div>
 
@@ -3194,6 +3458,7 @@ export function renderReplayModal(game: ClassicReplayView, ui: UiState): string 
         </footer>
       </div>
     </div>
+    ${detailHtml}
   `;
 }
 
