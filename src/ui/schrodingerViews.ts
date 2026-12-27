@@ -1651,7 +1651,7 @@ export function renderShareModal(link: string, copied: boolean): string {
       <div class="modal share-modal" role="dialog" aria-modal="true" aria-labelledby="share-title">
         <header class="modal-head">
           <div>
-            <span class="eyebrow">${icon('arrowRight')} 回放迁移 · 加密链接</span>
+            <span class="eyebrow">${icon('arrowRight')} 回放分享 · 紧凑链接</span>
             <h2 id="share-title">分享回放链接</h2>
           </div>
           <button type="button" class="icon-btn" data-action="close-share" data-focus-key="share-close" aria-label="关闭分享弹窗">${icon('close')}</button>
@@ -1659,7 +1659,7 @@ export function renderShareModal(link: string, copied: boolean): string {
         <div class="modal-body">
           <div class="referee-warning referee-warning--public">
             ${icon('lock')}
-            <span>回放数据已压缩并使用 AES-GCM 加密后放入链接的 <code>#replay=</code> 片段；密钥随链接片段一起传递（无需服务器，拿到链接即可离线观看；带完整性校验，不能随意篡改）。</span>
+            <span>回放数据已用紧凑二进制编码（快照只记录与上一步的差异）并压缩后放入链接的 <code>#replay=</code> 片段；无需服务器，拿到链接即可离线观看；带校验和，不能随意篡改；旧版链接仍可打开。</span>
           </div>
           <label class="field-label" for="share-link-input">分享链接</label>
           <input id="share-link-input" class="input share-link-input" type="text" readonly value="${escapeHtml(link)}" data-share-link />
@@ -1667,7 +1667,7 @@ export function renderShareModal(link: string, copied: boolean): string {
             <button type="button" class="btn btn-primary" data-action="copy-share-link" data-focus-key="copy-share-link">${icon('check')}<span>${copied ? '已复制到剪贴板' : '复制链接'}</span></button>
             <button type="button" class="btn btn-secondary" data-action="close-share" data-focus-key="share-close-primary">关闭</button>
           </div>
-          <p class="mini-note">${icon('info')} 链接可能较长；请完整复制。打开链接时会自动解密并直接进入只读回放。</p>
+          <p class="mini-note">${icon('info')} 链接已尽量精简；请完整复制。打开链接时会自动解码并直接进入只读回放。</p>
         </div>
       </div>
     </div>`;

@@ -87,6 +87,7 @@ describe('版本更新日志', () => {
     expect(v32Text).toContain('十字格');
     expect(v32Text).toContain('退路');
     expect(v32Text).toContain('1/初始人数');
+    expect(v32Text).toContain('旧链接');
     expect(v32Text).toContain('1 次普通攻击');
     expect(v32Text).toContain('回合提示');
     expect(v32Text).not.toContain('AI');

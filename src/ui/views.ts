@@ -2662,7 +2662,7 @@ export function renderResultView(game: GameState): string {
             class="btn btn-secondary"
             data-action="share-replay"
             data-focus-key="result-share"
-            title="对局结束 · 生成加密分享回放链接"
+            title="对局结束 · 生成回放分享链接"
           >
             ${icon('arrowRight')}<span>分享回放链接</span>
           </button>
