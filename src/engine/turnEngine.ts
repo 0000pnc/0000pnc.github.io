@@ -670,6 +670,11 @@ function applyNextClassicShrink(state: GameState): void {
       player.alive = false;
       player.hp = 0;
       victims.push({ player, coord: { ...pos } });
+      // 被缩圈淘汰的玩家不再保留待结算的补刀/击杀奖励（否则待领取奖励会指向已死亡玩家，
+      // 回合顺延给下一位存活者后行动会被「击杀奖励状态异常」拒绝——大规模自对弈发现）。
+      if (state.pendingFinisher?.playerId === player.id) state.pendingFinisher = null;
+      if (state.pendingKillReward?.playerId === player.id) state.pendingKillReward = null;
+      player.extraTurns = 0;
     }
   }
   const cellsText = batch.map(formatCoord).join('、');
@@ -688,11 +693,36 @@ function applyNextClassicShrink(state: GameState): void {
   if (victims.length > 0) evaluateGameOver(state);
 }
 
+/** 缩圈淘汰了当前应行动的玩家时，把回合顺延到下一个存活玩家（并结算其眩晕跳过回合）。 */
+function ensureAliveCurrentPlayerAfterShrink(state: GameState): void {
+  if (state.phase !== 'normal') return;
+  const current = getPlayer(state, state.turnOrder[state.currentPlayerIndex]);
+  if (current && current.alive) return;
+  const nextIndex = nextAliveIndex(state, state.currentPlayerIndex);
+  state.currentPlayerIndex = nextIndex;
+  const next = getPlayer(state, state.turnOrder[nextIndex]);
+  if (next && next.alive) {
+    while (next.stunSkipTurns > 0) {
+      next.stunSkipTurns -= 1;
+      next.turnsTaken += 1;
+      addPublicLog(
+        state,
+        'stun',
+        `${next.name} 的回合被跳过（眩晕，剩余 ${next.stunSkipTurns} 个跳过回合）。`,
+      );
+      state.turnNumber += 1;
+    }
+  }
+  evaluateGameOver(state);
+}
+
 function maybeApplyClassicShrink(state: GameState): void {
   let guard = 0;
   while (guard < 8 && isClassicShrinkDue(state)) {
     guard += 1;
     applyNextClassicShrink(state);
+    if (state.phase !== 'normal') break;
+    ensureAliveCurrentPlayerAfterShrink(state);
     if (state.phase !== 'normal') break;
   }
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addPublicLog, type GameState } from '../src/engine/state';
+import { addPublicLog, allCoords, type GameState } from '../src/engine/state';
 import {
   applyAction,
   classicCurrentRoundNumber,
@@ -76,6 +76,84 @@ describe('v3.2 经典模式缩圈：规则与引擎', () => {
     expect(isClassicShrinkDue(state)).toBe(false);
     p(state, 'p1').turnsTaken = 8; // 即将开始第 9 个自己的回合 → 到缩圈时点
     expect(isClassicShrinkDue(state)).toBe(true);
+  });
+
+  it('确定击杀最后一名对手直接获胜 / 呐喊凑满点数直接获胜时，压过站在下一批缩圈格上的逃离惩罚（大规模自对弈发现）', () => {
+    // 自对弈发现：站在即将缩掉的格子上时 shrinkPositionScore 扣 −60，而普通击杀只加 22 / 呐喊立即获胜仅 80，
+    // 导致 AI 在能一箭杀死最后对手直接获胜时仍选择「了」逃到安全格，错失必胜（3~6 人局每 7200 局约 138~209 次）。
+    const batches = generateShrinkBatches(6);
+    const removed = batches.slice(0, 4).flat();
+    const nextBatch = batches[4];
+    const removedKeys = new Set(removed.map(key));
+    const nextKeys = new Set(nextBatch.map(key));
+    const danger = nextBatch[0];
+    const finalCells = allCoords(6).filter((coord) => !removedKeys.has(key(coord)) && !nextKeys.has(key(coord)));
+    const safeCell = finalCells[0];
+    const buildObs = () => {
+      const state = started([
+        { name: 'AI', skillId: 'bow', at: key(danger), controller: 'ai', aiDifficulty: 'hard' },
+        { name: '乙', skillId: 'flashlight', at: key(safeCell) },
+      ]);
+      state.shrinkBatches = batches;
+      state.shrinkBatchesApplied = 4;
+      state.removedCells = removed.map((coord) => ({ ...coord }));
+      for (const id of ['p1', 'p2']) p(state, id).turnsTaken = 15; // 新一轮第 16 轮，下一批缩圈在第 17 轮 → gap=1
+      const obs = buildObservation(state, 'p1');
+      obs.beliefs.p2 = { candidates: [safeCell], exact: true };
+      return { state, obs };
+    };
+    const first = buildObs();
+    expect(first.obs.shrink.nextShrinkCells.map(key)).toContain(key(danger));
+    expect(first.obs.shrink.nextRound! - first.obs.shrink.currentRound).toBe(1);
+    for (const difficulty of ['normal', 'hard'] as const) {
+      for (let seed = 1; seed <= 6; seed += 1) {
+        const action = chooseAction(structuredClone(first.obs), mulberry32(seed * 13 + 7), difficulty);
+        expect(action).toMatchObject({ type: 'bow', target: safeCell });
+      }
+    }
+
+    // 呐喊立即凑满胜利点数：同样应压过「先逃离缩圈格」。
+    const shoutObs = buildObs().obs;
+    shoutObs.self.normalAttacksPerformed = 1;
+    shoutObs.self.victoryPoints = 2;
+    shoutObs.self.shoutStreak = 1;
+    for (const difficulty of ['normal', 'hard'] as const) {
+      for (let seed = 1; seed <= 6; seed += 1) {
+        const action = chooseAction(structuredClone(shoutObs), mulberry32(seed * 5 + 1), difficulty);
+        // 呐喊直接凑满点数或一箭击杀最后对手都会立即获胜；绝不能为逃离缩圈格而放弃必胜动作。
+        expect(['shout', 'bow']).toContain(action.type);
+      }
+    }
+  });
+
+  it('击杀获得奖励并额外行动时被缩圈淘汰：待领取奖励随死亡清除，回合顺延给下一位存活玩家（大规模自对弈发现）', () => {
+    // 复现：首位存活玩家 p1 在第 8 个自己的回合击杀 p2 获得击杀奖励（extraTurns+1），
+    // 同一回合收尾时进入缩圈时点，p1 站在首批缩掉的角格上被淘汰。
+    // 修复前 pendingKillReward 仍指向已死亡的 p1，回合顺延后下一位玩家任何行动都会被拒绝。
+    const state = started(
+      [
+        { name: '甲', skillId: 'flashlight', at: '1a' },
+        { name: '乙', skillId: 'flashlight', at: '1b' },
+        { name: '丙', skillId: 'flashlight', at: '3c' },
+        { name: '丁', skillId: 'flashlight', at: '3d' },
+      ],
+      undefined,
+      false,
+      false,
+    );
+    for (const id of ['p1', 'p2', 'p3', 'p4']) p(state, id).turnsTaken = 7;
+    const kill = attempt(state, { type: 'normalAttack', target: c('1b') });
+    expect(kill.ok).toBe(true);
+    expect(p(state, 'p1').alive).toBe(false);
+    expect(p(state, 'p2').alive).toBe(false);
+    expect(state.shrinkBatchesApplied).toBe(1);
+    expect(state.pendingKillReward).toBeNull();
+    expect(state.phase).toBe('normal');
+    expect(state.duel).toBeNull();
+    // 回合顺延到下一个存活玩家（p3），且 p3 能正常行动（不会因遗留奖励状态被拒绝）。
+    expect(current(state)).toBe('p3');
+    expect(passWithFlashlight(state)).toBe(true);
+    expect(current(state)).toBe('p4');
   });
 
   it('缩圈时停留在被缩掉格子上的玩家被直接淘汰并公开位置，其余玩家安全；缩圈写入回放快照', () => {

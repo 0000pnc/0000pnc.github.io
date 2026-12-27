@@ -1547,3 +1547,243 @@ describe('v3.2 薛定谔模式：布局、呐喊门槛与无敌目标', () => {
     }
   });
 });
+
+describe('v3.2 薛定谔模式：缩圈淘汰当前行动者后回合顺延（大规模自对弈训练发现）', () => {
+  it('所有对手都拥有「隐秘」时引擎拒绝搜区/查行列（无合法目标），AI 也不会选择它们；空目标回答返回失败而不抛错', () => {
+    // 大规模自对弈发现：薛定谔 AI 的 aiActionTypes 未排除隐秘对手，4 人局残局只剩隐秘对手时
+    // AI 模拟「搜区/查行列」会生成 targetId='' 的回答，引擎 getSchrodingerPlayer('') 直接抛错。
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: '甲', skillIds: ['flashlight', 'sprint', 'bow'], controller: 'ai' },
+          { name: '乙', skillIds: ['stealth', 'spikes', 'curse'], controller: 'ai' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    expect(canStartSchrodingerAction(state, 'searchArea')).not.toBeNull();
+    expect(canStartSchrodingerAction(state, 'inspectLine')).not.toBeNull();
+    expect(startSchrodingerAction(state, 'searchArea').ok).toBe(false);
+    expect(startSchrodingerAction(state, 'inspectLine').ok).toBe(false);
+    for (const r of [0.1, 0.5, 0.9]) {
+      const action = chooseSchrodingerActionType(state, () => r);
+      expect(action).toBeTruthy();
+      expect(action).not.toBe('searchArea');
+      expect(action).not.toBe('inspectLine');
+    }
+
+    // 有可选目标时，提交空目标/不存在的目标必须被拒绝而不是抛出异常；随后仍可正常提交合法目标。
+    const pendingState = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: '甲', skillIds: ['flashlight', 'sprint', 'bow'], controller: 'human' },
+          { name: '乙', skillIds: ['sprint', 'spikes', 'curse'], controller: 'human' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    expect(startSchrodingerAction(pendingState, 'searchArea').ok).toBe(true);
+    const prompt = getSchrodingerPrompt(pendingState)!;
+    expect(prompt.kind).toBe('targetPlayer');
+    expect(submitSchrodingerAnswer(pendingState, { kind: 'targetPlayer', targetId: '' }).ok).toBe(false);
+    expect(submitSchrodingerAnswer(pendingState, { kind: 'targetPlayer', targetId: 'nope' }).ok).toBe(false);
+    expect(submitSchrodingerAnswer(pendingState, { kind: 'targetPlayer', targetId: 'p2' }).ok).toBe(true);
+  });
+
+  it('缩圈恰好淘汰当前应行动的玩家时自动顺延到下一个存活玩家，不会把回合卡在已淘汰玩家身上', () => {
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: '甲', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'ai' },
+          { name: '乙', skillIds: ['curse', 'goldenBlade', 'spikes'], controller: 'ai' },
+          { name: '丙', skillIds: ['heavyStrike', 'crush', 'invincible'], controller: 'ai' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    expect(getSchrodingerCurrentPlayer(state).id).toBe('p1');
+    startShrinkPending(state);
+    let guard = 0;
+    let p1Answered = 0;
+    while (state.pending && guard < 20) {
+      guard += 1;
+      const prompt = getSchrodingerPrompt(state)!;
+      expect(prompt.kind).toBe('shrinkSafe');
+      // 当前应行动的甲自报「不在安全区」被缩圈淘汰；其他人报告在安全区内。
+      const res = submitSchrodingerAnswer(
+        state,
+        prompt.playerId === 'p1'
+          ? { kind: 'shrinkSafe', safe: false }
+          : { kind: 'shrinkSafe', safe: true },
+      );
+      if (!res.ok) throw new Error(res.error);
+      if (prompt.playerId === 'p1') p1Answered += 1;
+    }
+    expect(p1Answered).toBeGreaterThan(0);
+    expect(state.phase).not.toBe('gameOver');
+    expect(state.players.find((p) => p.id === 'p1')?.alive).toBe(false);
+    // 回合不能停在已淘汰的 p1 身上：顺延到下一个存活玩家，AI 仍可正常选择行动。
+    const current = getSchrodingerCurrentPlayer(state);
+    expect(current.alive).toBe(true);
+    expect(current.id).toBe('p2');
+    expect(chooseSchrodingerActionType(state, FIXED_RNG)).not.toBeNull();
+  });
+
+  it('攻击目标兜底选择不会打自己的单格：可能位置只剩目标格且没有确定在格内的对手时改选安全格', () => {
+    // 大规模自对弈在 8×8 残局发现：所有候选目标都因自伤风险被否定时，旧的 targetCoord 兜底会选中
+    // 「有对手可能所在的自己的单格」，行动者报告在目标格而对手报告不在 → 自己打死自己（finisherAttack 尤为明显）。
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: '甲', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'ai' },
+          { name: '乙', skillIds: ['curse', 'sprint', 'spikes'], controller: 'ai' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    const p1 = state.players.find((p) => p.id === 'p1')!;
+    const p2 = state.players.find((p) => p.id === 'p2')!;
+    p1.possible = [c('1a')];
+    p2.possible = [c('1a'), c('2b')]; // 对手可能与自己同格，但并未锁定在该格
+    for (const actionType of ['normalAttack', 'finisherAttack', 'bow', 'curse'] as const) {
+      state.pending = { actionType } as unknown as SchrodingerState['pending'];
+      const answer = chooseSchrodingerPromptAnswer(state, {
+        id: 'probe',
+        playerId: 'p1',
+        kind: 'targetCoord',
+        question: '',
+      });
+      expect(answer.kind).toBe('targetCoord');
+      if (answer.kind === 'targetCoord') {
+        expect('1a').not.toBe(
+          `${answer.coord.row}${String.fromCharCode(97 + answer.coord.col)}`,
+        );
+      }
+    }
+
+    // 自对弈种子 5223385（2 人 8×8 残局）：普攻未命中后触发补刀，p1 可能位置 {3d,4c}、p2 锁定在远处 5e。
+    // 若补刀选目标 3d，报告目标后可能集合会收窄为「能普攻 3d 的起点」= {3d}，p1 必须报告在 3d 而附近无对手 → 自杀。
+    p1.possible = [c('3d'), c('4c')];
+    p2.possible = [c('5e')];
+    for (const actionType of ['normalAttack', 'finisherAttack'] as const) {
+      state.pending = { actionType } as unknown as SchrodingerState['pending'];
+      const answer = chooseSchrodingerPromptAnswer(state, {
+        id: 'probe2',
+        playerId: 'p1',
+        kind: 'targetCoord',
+        question: '',
+      });
+      expect(answer.kind).toBe('targetCoord');
+      if (answer.kind === 'targetCoord') {
+        const text = `${answer.coord.row}${String.fromCharCode(97 + answer.coord.col)}`;
+        expect(text).not.toBe('3d');
+      }
+    }
+  });
+
+  it('残局双方可能位置都是对角两格时不会互相空挥普通攻击；补刀没有安全目标时直接放弃', () => {
+    // 大规模自对弈发现（8×8 种子 3221163）：缩圈后只剩中央 2×2（4d/4e/5d/5e），双方可能位置都是对角两格
+    // {4d,5e}。攻击 4d/5e 会把行动者可能位置收窄为单人格并被迫报告在目标格（对手报告不在 → 自杀），
+    // 4e/5d 又不在对手可能位置中；旧兜底会选一个必失目标，双方互相普通攻击空挥到 120 回合强制呐喊。
+    const state = createSchrodingerGame(
+      {
+        boardSize: 8,
+        players: [
+          { name: '甲', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'ai' },
+          { name: '乙', skillIds: ['spikes', 'sprint', 'curse'], controller: 'ai' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    const centralKeys = new Set(['4d', '4e', '5d', '5e']);
+    state.removedCells = allCoords(8)
+      .filter((coord) => !centralKeys.has(`${coord.row}${String.fromCharCode(97 + coord.col)}`))
+      .map((coord) => ({ ...coord }));
+    state.shrinkBatchesApplied = state.shrinkBatches.length;
+    state.turnNumber = 30; // 未到 120 回合强制推进阈值
+    const p1 = state.players.find((p) => p.id === 'p1')!;
+    const p2 = state.players.find((p) => p.id === 'p2')!;
+    p1.possible = [c('4d'), c('5e')];
+    p2.possible = [c('4d'), c('5e')];
+    for (const r of [0.1, 0.5, 0.9]) {
+      const action = chooseSchrodingerActionType(state, () => r);
+      expect(action).not.toBeNull();
+      expect(action).not.toBe('normalAttack');
+    }
+    state.pendingFinisher = { playerId: 'p1' };
+    expect(chooseSchrodingerActionType(state, FIXED_RNG)).toBe('declineFinisher');
+  });
+
+  it('缩圈必死风险在局面评估中权重足够高：可能位置全在下一批缩掉的格子上时评分大幅低于安全格', () => {
+    // 大规模自对弈发现：旧评估对「可能位置全部落在下一批缩圈格」只扣 170 分（局面分再乘 ~0.35 ≈ 50），
+    // 远小于击杀/进攻收益，导致 AI 为保留进攻机会把可能集合留在缩圈区、缩圈时被淘汰。
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: '甲', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'ai' },
+          { name: '乙', skillIds: ['curse', 'sprint', 'spikes'], controller: 'ai' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    const p1 = state.players.find((p) => p.id === 'p1')!;
+    p1.possible = [c('1a')]; // 首批缩掉的四角之一
+    const dangerous = _schrodingerAiHelpers.evaluateSchrodingerState(state, 'p1');
+    p1.possible = [c('2b')]; // 安全格
+    const safe = _schrodingerAiHelpers.evaluateSchrodingerState(state, 'p1');
+    expect(safe - dangerous).toBeGreaterThan(10_000);
+  });
+
+  it('终局僵局破除：2×2 残局无多格覆盖技能时不会无限「了」/查行列循环，超过 120 回合后主动普通攻击并呐喊推进', () => {
+    // 大规模自对弈发现种子 3021507（玩家1：疾跑/隐秘/无敌，玩家2：大压/金刀/弓箭）：
+    // 缩圈全部结束后只剩中央 2×2，双方都没有能一次覆盖多格的技能；单格攻击每次只能排除一个格，
+    // 对手下一次「了」又把可能集合扩散回 3~4 格，双方又不愿先呐喊暴露自己，结果 1 万+ 回合不结束。
+    function mulberry32(seed: number): () => number {
+      let a = seed >>> 0;
+      return () => {
+        a = (a + 0x6d2b79f5) >>> 0;
+        let t = a;
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+    const rng = mulberry32(3021507);
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: 'AI-1', skillIds: ['sprint', 'stealth', 'invincible'], controller: 'ai' },
+          { name: 'AI-2', skillIds: ['crush', 'goldenBlade', 'bow'], controller: 'ai' },
+        ],
+      },
+      rng,
+    );
+    let guard = 0;
+    while (state.phase !== 'gameOver' && guard < 2500) {
+      guard += 1;
+      if (state.pending) {
+        const prompt = getSchrodingerPrompt(state)!;
+        const res = submitSchrodingerAnswer(state, chooseSchrodingerPromptAnswer(state, prompt, rng));
+        expect(res.ok).toBe(true);
+        continue;
+      }
+      if (state.pendingTurnEnd) {
+        expect(confirmSchrodingerTurn(state).ok).toBe(true);
+        continue;
+      }
+      const actionType = chooseSchrodingerActionType(state, rng);
+      expect(actionType).not.toBeNull();
+      expect(startSchrodingerAction(state, actionType!).ok).toBe(true);
+    }
+    expect(state.phase).toBe('gameOver');
+    expect(state.turnNumber).toBeLessThan(300);
+    // 超过阈值后 AI 主动推进：出现普通攻击与呐喊，并由呐喊/淘汰正常分出胜负。
+    expect(state.replay.some((step) => step.label.includes('呐喊'))).toBe(true);
+  }, 30000);
+});

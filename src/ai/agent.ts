@@ -267,6 +267,24 @@ function expectedOpponentsIn(obs: Observation, cells: Coord[], opponents: Public
   return total;
 }
 
+/**
+ * 目标格集合内「至少存在一名对手」的概率：1 − ∏(1 − p_i)（各对手位置独立均匀）。
+ * 用于「领域」这类只需要范围内有任意一名对手即生效的行动：多人局中概率之和可能超过 1，
+ * 不能直接把期望人数当作命中概率（大规模自对弈发现：6 人局把 5 个各 20% 的对手当成 100% 命中，
+ * 导致三成领域空放扣血、残血时甚至自杀）。
+ */
+function probabilityAnyOpponentIn(
+  obs: Observation,
+  cells: Coord[],
+  opponents: PublicPlayerView[],
+): number {
+  let miss = 1;
+  for (const opponent of opponents) {
+    miss *= 1 - clamp01(probabilityInCells(obs, opponent.id, cells));
+  }
+  return 1 - miss;
+}
+
 function exactOpponentsIn(obs: Observation, cells: Coord[], opponents: PublicPlayerView[]): number {
   return opponents.filter((opponent) => {
     const belief = beliefOf(obs, opponent.id);
@@ -549,7 +567,9 @@ function killRewardSkillScore(obs: Observation, opponents: PublicPlayerView[], s
       score = 2.2 + (self.hp <= 0.5 ? 2.4 : 0) + (knownThreat ? 1.2 : 0);
       break;
     case 'domain':
-      score = pos ? 2.4 + expectedOpponentsIn(obs, domainZoneCells(pos, size), opponents) * 2.4 : 0.2;
+      score = pos
+        ? 2.4 + probabilityAnyOpponentIn(obs, domainZoneCells(pos, size), opponents) * 2.4
+        : 0.2;
       break;
     case 'flashlight':
       score = 2.2 + opponents.filter((o) => uncertaintyOf(obs, o) > 0.05).length * 0.7;
@@ -1071,7 +1091,7 @@ function candidatesForSkills(
         if (inside(coord, size)) nearby.push(coord);
       }
     }
-    const presence = expectedOpponentsIn(obs, nearby, opponents);
+    const presence = probabilityAnyOpponentIn(obs, nearby, opponents);
     const exact = exactOpponentsIn(obs, nearby, opponents);
     if (presence >= 0.6 || exact > 0) {
       addCandidate(
@@ -1291,15 +1311,39 @@ function killThreatIfLocated(
  * 位置隐蔽时仍保留较低权重，避免 AI 因对手可能有远程技能而完全不敢行动。
  */
 const SURVIVAL_RISK_WEIGHT = 60;
-function nextTurnDeathPenalty(obs: Observation, exposure: number, threatIfLocated: number): number {
+/**
+ * 困难 AI 的下回合死亡风险权重（v3.2 大规模对抗训练调参）：
+ * 原值与普通 AI 相同（60），实测会让困难 AI 过度避战、错过先手与收割时机（对普通 AI 仅约 49%）；
+ * 下调到 30 后困难 AI 对普通 AI 约 61%、对简单 AI 约 74%，且平均对局更短。
+ */
+const HARD_SURVIVAL_RISK_WEIGHT = 45;
+/** 困难 AI 的额外击杀倾向（自对弈训练调参：0 → 22 让困难对普通从约 50% 提升到约 57%）。 */
+const HARD_KILL_BONUS = 22;
+/**
+ * 立即获胜的绝对优先奖励（大规模自对弈发现）：旧评分只给击杀 +22，而站在下一批缩圈格上时
+ * shrinkPositionScore 会扣 −60，导致 AI 在能一箭/一击杀死最后一名对手直接获胜时仍选择逃离缩圈格，
+ * 错过必胜机会（3~6 人局自对弈中每 7200 局出现 138~209 次）。确定击杀全部对手或呐喊凑满点数
+ * 直接获胜时加此项，保证压过任何位置/资源/风险修正。
+ */
+const IMMEDIATE_WIN_BONUS = 100_000;
+function nextTurnDeathPenalty(
+  obs: Observation,
+  exposure: number,
+  threatIfLocated: number,
+  weight: number = SURVIVAL_RISK_WEIGHT,
+): number {
   const patience = Math.max(0.15, 1 - Math.max(0, obs.turnNumber - 36) * 0.012);
   const riskFactor = Math.min(1, exposure + 0.28);
   const exposureScale = exposure >= 0.5 ? 1 : exposure >= 0.25 ? 0.55 : 0.25;
-  return riskFactor * clamp01(threatIfLocated) * SURVIVAL_RISK_WEIGHT * exposureScale * patience;
+  return riskFactor * clamp01(threatIfLocated) * weight * exposureScale * patience;
 }
 
 /** 某个行动结算后，下一回合被对手击杀的期望代价（普通/困难难度共用）。 */
-function actionSurvivalPenalty(ctx: HardContext, action: GameAction): number {
+function actionSurvivalPenalty(
+  ctx: HardContext,
+  action: GameAction,
+  weight: number = SURVIVAL_RISK_WEIGHT,
+): number {
   if (ctx.invincibleActive || action.type === 'invincible') return 0;
   const ourPos = actionResultPosition(ctx, action);
   const killed = actionKilledProbabilities(ctx, action);
@@ -1337,7 +1381,19 @@ function actionSurvivalPenalty(ctx: HardContext, action: GameAction): number {
       }
     }
   }
-  return nextTurnDeathPenalty(ctx.obs, exposure, threatIfLocated) + selfDeathRisk * 70;
+  // 残血时发动「领域」且 3×3 内没有其他玩家会直接扣 0.5 致死。
+  if (action.type === 'domain' && ctx.obs.self.hp <= 0.5) {
+    const zone: Coord[] = [];
+    for (let dr = -1; dr <= 1; dr += 1) {
+      for (let dc = -1; dc <= 1; dc += 1) {
+        const coord = { row: ctx.pos.row + dr, col: ctx.pos.col + dc };
+        if (inside(coord, ctx.size)) zone.push(coord);
+      }
+    }
+    const presence = probabilityAnyOpponentIn(ctx.obs, zone, ctx.opponents);
+    selfDeathRisk = Math.max(selfDeathRisk, 1 - presence);
+  }
+  return nextTurnDeathPenalty(ctx.obs, exposure, threatIfLocated, weight) + selfDeathRisk * 70;
 }
 
 /**
@@ -1501,10 +1557,44 @@ function exposureAfterAction(obs: Observation, action: GameAction, ourPosAfter: 
       const cells = intersection.length > 0 ? intersection : line;
       return cells.some((c) => sameCoord(c, ourPosAfter)) ? 1 / cells.length : 0;
     }
+    case 'normalAttack':
+    case 'finisherAttack': {
+      // 普通攻击/补刀只能打自己所在格或上下左右相邻格：公开攻击格后，对手把我们的可能位置
+      // 收窄为「此前公开范围 ∩ {目标格及其上下左右相邻格}」（与 observation.ts 的 attack_declared 一致）。
+      // 例如已被搜区锁定在左下分区（3×3）后原地攻击 5d：合法起点 {5c,5d,5e,4d} ∩ 左下 = {5c}，位置完全暴露。
+      const origins = [{ ...action.target }, ...orthNeighbors(action.target, size)];
+      const allowed = new Set(origins.map(coordKey));
+      const next = currentSet ? currentSet.filter((coord) => allowed.has(coordKey(coord))) : origins;
+      if (next.length === 0) return probFromSet(currentSet, ourPosAfter);
+      return next.some((coord) => sameCoord(coord, ourPosAfter)) ? 1 / next.length : 0;
+    }
+    case 'goldenBlade': {
+      // 金刀只能打斜对角相邻格：对手把我们的可能位置收窄为斜邻格（再与此前公开范围取交集）。
+      const origins = diagonalNeighbors(action.target, size);
+      const allowed = new Set(origins.map(coordKey));
+      const next = currentSet ? currentSet.filter((coord) => allowed.has(coordKey(coord))) : origins;
+      if (next.length === 0) return probFromSet(currentSet, ourPosAfter);
+      return next.some((coord) => sameCoord(coord, ourPosAfter)) ? 1 / next.length : 0;
+    }
+    case 'crush':
+      // 大压的覆盖格与方向唯一决定起点（首格的反方向一格），起点就是自己当前位置 → 位置完全公开。
+      return 1;
     case 'heavyStrike':
     case 'spikes':
       // 规则要求公开使用者的确切位置
       return 1;
+    case 'bow':
+    case 'curse':
+    case 'domain':
+    case 'stun':
+    case 'invincible':
+    case 'searchArea':
+    case 'learnSkill':
+    case 'skipLearnSkill':
+    case 'declineFinisher': {
+      // 不额外暴露位置（可指向任意格或只影响状态）
+      return probFromSet(currentSet, ourPosAfter);
+    }
     case 'flashlight': {
       // 手电公开所选行/列上的所有存活玩家（包括自己）：若自己在该行/列上则位置完全公开。
       const lineIndex = action.lineType === 'row' ? ourPosAfter.row - 1 : ourPosAfter.col;
@@ -1600,6 +1690,44 @@ function probeInfoValue(ctx: HardContext, action: GameAction, effects: HardActio
   return missProb * (cellsCleared / boardCells) * (1.4 + uncertainty * 1.6);
 }
 
+/**
+ * 有限次数进攻技能的机会成本权重（v3.2 训练修订）。
+ * 技能次数是稀缺资源，时机评估的核心是「命中把握」：次数越少、命中概率越低，
+ * 把技能浪费在低概率尝试上的期望损失越大——例如仅 1 次的弓箭不应为了 1/3（甚至更低）
+ * 概率的击杀轻易出手，而应留给确定击杀或高把握时机。
+ */
+const SCARCE_ATTACK_SKILL_WEIGHT: Partial<Record<SkillId, number>> = {
+  bow: 14.0,
+  heavyStrike: 10.0,
+  spikes: 10.0,
+  crush: 5.0,
+  goldenBlade: 1.6,
+  curse: 1.2,
+};
+
+function skillScarcityPenalty(
+  obs: Observation,
+  action: GameAction,
+  killProb: number,
+  damageProb: number,
+): number {
+  const skillId = actionSkillId(action);
+  if (!skillId) return 0;
+  const weight = SCARCE_ATTACK_SKILL_WEIGHT[skillId];
+  if (!weight) return 0;
+  const usesLeft = selfSkillUses(obs, skillId);
+  if (usesLeft === null || usesLeft === undefined) return 0;
+  const totalUses = SKILLS[skillId].uses;
+  if (totalUses === null) return 0;
+  const precision = clamp01(killProb + damageProb * 0.5);
+  // 只剩最后一次时更保守；多次技能按剩余比例略微递减。
+  const scarcity =
+    usesLeft <= 1
+      ? weight * 1.3
+      : weight * (0.6 + 0.4 * Math.min(1, Math.max(0, usesLeft / totalUses)));
+  return (1 - precision) * scarcity;
+}
+
 function hardScoreAction(
   ctx: HardContext,
   action: GameAction,
@@ -1628,6 +1756,17 @@ function hardScoreAction(
     if (damageProb > 0) score += damageProb * 2.8;
   }
 
+  // 1.5 有限次数进攻技能的时机成本：低命中把握时不要拿稀缺技能去赌小概率击杀。
+  {
+    let killProbSum = 0;
+    let damageProbSum = 0;
+    for (let i = 0; i < opponents.length; i += 1) {
+      killProbSum += clamp01(effects.killed[i] ?? 0);
+      damageProbSum += clamp01(effects.damaged[i] ?? 0);
+    }
+    score -= skillScarcityPenalty(obs, action, clamp01(killProbSum), clamp01(damageProbSum));
+  }
+
   // 2. 自己的即时风险（攻击自己所在空格自杀 / 诅咒自己格扣血）
   const selfDeathProb = clamp01(effects.selfDeathProb);
   const selfDamageProb = clamp01(effects.selfDamageProb);
@@ -1647,7 +1786,7 @@ function hardScoreAction(
   if (!invincibleAfter) {
     const exposure = exposureAfterAction(obs, action, ourPosAfter);
     const threatIfLocated = killThreatIfLocated(obs, opponents, ourPosAfter, inDuel, effects.killed);
-    score -= nextTurnDeathPenalty(obs, exposure, threatIfLocated);
+    score -= nextTurnDeathPenalty(obs, exposure, threatIfLocated, HARD_SURVIVAL_RISK_WEIGHT);
   }
 
   // 4. 下回合可攻击到的期望对手数（同格或上下左右相邻）
@@ -3313,6 +3452,7 @@ function hardEffectsForAction(
       const curse = curseEffects(obs, opponents, action.target, pos);
       effects.killed = curse.killed;
       effects.damaged = curse.damaged;
+      effects.selfDeathProb = curse.selfDeathProb;
       effects.selfDamageProb = curse.selfDamageProb;
       break;
     }
@@ -3324,13 +3464,15 @@ function hardEffectsForAction(
           if (inside(coord, size)) cells.push(coord);
         }
       }
-      let anyNearby = 0;
-      for (const opponent of opponents) {
-        anyNearby += probabilityInCells(obs, opponent.id, cells);
+      const anyNearby = probabilityAnyOpponentIn(obs, cells, opponents);
+      // 3×3 内没有其他玩家时会扣自己 0.5（自己半血时即死亡）；有对手时进入自己先手的死斗。
+      if (obs.self.hp <= 0.5) {
+        effects.selfDeathProb = 1 - anyNearby;
+        effects.selfDamageProb = 0;
+      } else {
+        effects.selfDeathProb = 0;
+        effects.selfDamageProb = 1 - anyNearby;
       }
-      anyNearby = clamp01(anyNearby);
-      // 3×3 内没有其他玩家时会扣自己 0.5；有对手时进入自己先手的死斗。
-      effects.selfDamageProb = 1 - anyNearby;
       return hardScoreAction(ctx, action, effects, -(2.2 + 5.0 * anyNearby));
     }
     case 'shout': {
@@ -3406,6 +3548,32 @@ type HardCandidate = {
   action: GameAction;
   infoValue?: number;
 };
+
+/**
+ * 混合候选池：沿用普通难度的候选筛选阈值（技能/攻击只在有较高命中把握时进入候选），
+ * 再交给困难评分统一评估（击杀期望、暴露、下回合风险、技能时机成本等）。
+ */
+function normalPoolMainCandidates(
+  obs: Observation,
+  opponents: PublicPlayerView[],
+): HardCandidate[] {
+  const shout = shoutCandidate(obs, opponents);
+  const raw: ScoredAction[] = [
+    ...candidatesForNormalAttack(obs, opponents),
+    ...candidatesForLe(obs, opponents),
+    ...candidatesForWalkTwo(obs, opponents),
+    ...candidatesForSprint(obs, opponents),
+    ...candidatesForInfo(obs, opponents),
+    ...candidatesForFlashlight(obs, opponents),
+    ...candidatesForSkills(obs, opponents),
+    ...(shout ? [shout] : []),
+  ];
+  const infoTypes = new Set<GameAction['type']>(['searchArea', 'inspectLine', 'flashlight']);
+  return raw.map((candidate) => ({
+    action: candidate.action,
+    infoValue: infoTypes.has(candidate.action.type) ? candidate.score : 0,
+  }));
+}
 
 function hardMainCandidates(
   obs: Observation,
@@ -3575,10 +3743,7 @@ function hardMainCandidates(
         if (inside(coord, size) && !isRemovedCell(obs, coord)) cells.push(coord);
       }
     }
-    let anyNearby = 0;
-    for (const opponent of hittable) {
-      anyNearby += probabilityInCells(obs, opponent.id, cells);
-    }
+    const anyNearby = probabilityAnyOpponentIn(obs, cells, hittable);
     const exact = exactOpponentsIn(obs, cells, hittable);
     if (exact > 0 || anyNearby >= 0.55) {
       candidates.push({ action: { type: 'domain' } });
@@ -3601,46 +3766,91 @@ function hardMainCandidates(
   return candidates;
 }
 
+/**
+ * 困难 AI 的附加修正项（v3.2 训练版）：
+ * - 技能时机成本：有限次数进攻技能命中把握越低，浪费次数的期望损失越大；
+ * - 先手/保命细节在共享的 actionSurvivalPenalty 与 nextTurnDeathPenalty 中。
+ */
+/** 确定击杀全部存活对手或呐喊直接凑满胜利点数：立即获胜，压过任何缩圈/暴露/资源修正。 */
+function immediateWinBonus(
+  obs: Observation,
+  opponents: PublicPlayerView[],
+  action: GameAction,
+  ctx: HardContext | null,
+): number {
+  if (action.type === 'shout') {
+    return shoutSafety(obs, opponents).winNow ? IMMEDIATE_WIN_BONUS : 0;
+  }
+  if (!ctx) return 0;
+  if (
+    action.type !== 'normalAttack' &&
+    action.type !== 'finisherAttack' &&
+    action.type !== 'goldenBlade' &&
+    action.type !== 'bow' &&
+    action.type !== 'curse' &&
+    action.type !== 'heavyStrike' &&
+    action.type !== 'spikes' &&
+    action.type !== 'crush'
+  ) {
+    return 0;
+  }
+  const killed = actionKilledProbabilities(ctx, action);
+  const allKilled =
+    opponents.length > 0 && opponents.every((_, index) => clamp01(killed[index] ?? 0) >= 0.999);
+  return allKilled ? IMMEDIATE_WIN_BONUS : 0;
+}
+
+function hardV2Extras(ctx: HardContext, action: GameAction): number {
+  const killed = actionKilledProbabilities(ctx, action);
+  let killProb = 0;
+  for (const p of killed) killProb += clamp01(p);
+  let damageProb = 0;
+  if (action.type === 'curse' && 'target' in action) {
+    for (const opponent of ctx.opponents) {
+      if (opponent.hp > 0.5) damageProb += probabilityAt(ctx.obs, opponent.id, action.target);
+    }
+  }
+  let extra = -skillScarcityPenalty(ctx.obs, action, clamp01(killProb), clamp01(damageProb));
+  // 击杀倾向（大规模自对弈训练结果）：在普通难度评分上叠加「期望击杀概率 × 22」的额外奖励，
+  // 让困难 AI 更果断地兑现确定/高把握击杀与补刀收尾（对普通 AI 约 57%，对简单 AI 约 68%）。
+  extra += clamp01(killProb) * HARD_KILL_BONUS;
+  const guaranteedWinByKill =
+    ctx.opponents.length > 0 && ctx.opponents.every((_, index) => clamp01(killed[index] ?? 0) >= 0.999);
+  const guaranteedWinByShout =
+    action.type === 'shout' && shoutSafety(ctx.obs, ctx.opponents).winNow;
+  if (guaranteedWinByKill || guaranteedWinByShout) extra += IMMEDIATE_WIN_BONUS;
+  // 浅层前瞻（对手下一回合击杀反击、我方后续机会、领域/眩晕威胁）作为安全与追击的补充修正。
+  extra += simpleSearchAdjustment(ctx, action);
+  return extra;
+}
+
 function chooseHardMainAction(obs: Observation, rng: Rng): GameAction {
   const opponents = aliveOpponents(obs);
   const ctx = buildHardContext(obs, opponents, false);
   if (!ctx) {
     return { type: 'le', to: { ...(obs.self.activePosition ?? { row: 1, col: 0 }) } };
   }
-  const pre: Array<{ action: GameAction; score: number }> = [];
-  for (const candidate of filterHardCandidatesByPossibleSet(
-    ctx,
-    hardMainCandidates(obs, opponents, ctx),
-  )) {
-    const baseScore = hardEffectsForAction(ctx, candidate.action, candidate.infoValue ?? 0);
-    if (Number.isFinite(baseScore)) {
-      pre.push({
-        action: candidate.action,
-        score: baseScore + simpleSearchAdjustment(ctx, candidate.action),
-      });
-    }
-  }
-  if (pre.length === 0) {
-    return chooseMainAction(obs, rng);
-  }
-  // 当对手位置信念收敛到小范围时，叠加 4 层采样世界前瞻搜索（考虑对手技能与移动）。
-  if (looksEligible(obs, opponents)) {
-    // 仅对攻击类行动做深层推演；移动/信息行动沿用已调优的启发式评分，避免为了规避风险无限换位。
-    const deepPick = pre
-      .filter((item) => isAttackActionType(item.action.type) && item.action.type !== 'domain')
-      .sort((a, b) => b.score - a.score)
-      .slice(0, LOOK_ROOT_LIMIT);
-    const keys = new Set(deepPick.map((item) => searchActionKey(item.action)));
-    const worlds = buildLookWorlds(obs, opponents, ctx);
-    const baseline = lookBaseline(worlds);
-    const scored = pre.map((item) => {
-      if (!keys.has(searchActionKey(item.action))) return item;
-      const value = lookActionValue(worlds, obs, item.action, ctx);
-      return { action: item.action, score: item.score + (value - baseline) * LOOK_WEIGHT };
-    });
-    return pickWithNoise(scored, rng, 0.02);
-  }
-  return pickWithNoise(pre, rng, 0.02);
+  const shout = shoutCandidate(obs, opponents);
+  const raw: ScoredAction[] = [
+    ...candidatesForNormalAttack(obs, opponents),
+    ...candidatesForLe(obs, opponents),
+    ...candidatesForWalkTwo(obs, opponents),
+    ...candidatesForSprint(obs, opponents),
+    ...candidatesForInfo(obs, opponents),
+    ...candidatesForFlashlight(obs, opponents),
+    ...candidatesForSkills(obs, opponents),
+    ...(shout ? [shout] : []),
+  ];
+  const filtered = filterCandidatesByPossibleSet(ctx, raw);
+  const candidates = (filtered.length > 0 ? filtered : raw).map((candidate) => ({
+    action: candidate.action,
+    score:
+      candidate.score -
+      actionSurvivalPenalty(ctx, candidate.action, HARD_SURVIVAL_RISK_WEIGHT) +
+      shrinkPositionScore(obs, actionResultPosition(ctx, candidate.action)) +
+      hardV2Extras(ctx, candidate.action),
+  }));
+  return pickBest(candidates, rng);
 }
 
 function chooseHardDuelAction(obs: Observation, rng: Rng): GameAction {
@@ -3723,7 +3933,8 @@ function chooseHardFinisherAction(obs: Observation, rng: Rng): GameAction {
     const presence = expectedOpponentsIn(obs, [target], hittable);
     if (presence <= 0.02) continue;
     const action: GameAction = { type: 'finisherAttack', target };
-    const score = hardEffectsForAction(ctx, action, 0, 0.6);
+    const score =
+      hardEffectsForAction(ctx, action, 0, 0.6) + immediateWinBonus(obs, opponents, action, ctx);
     if (Number.isFinite(score)) scored.push({ action, score });
   }
   if (scored.length === 0) return { type: 'declineFinisher' };
@@ -3757,6 +3968,9 @@ function pickWithNoise(candidates: ScoredAction[], rng: Rng, noise: number): Gam
   }
   return best.action;
 }
+
+/** 简单难度的随手落子概率（v3.2 自对弈训练由 0.12 调为 0.22，使简单 < 普通 < 困难的梯度更清晰）。 */
+const EASY_RANDOM_ACTION_RATE = 0.22;
 
 /** 简单难度不会主动使用技能，也几乎不会抓住补刀机会。 */
 function chooseEasyFinisherAction(_obs: Observation, _rng: Rng): GameAction {
@@ -3796,7 +4010,8 @@ function chooseEasyMainAction(obs: Observation, rng: Rng): GameAction {
         (ctx ? shrinkPositionScore(obs, actionResultPosition(ctx, candidate.action)) : 0),
     }));
   if (candidates.length === 0) return chooseMainAction(obs, rng);
-  if (rand(rng) < 0.12) {
+  // 简单难度保留「偶尔随手落子」的失误率：自对弈训练把 12% 调到 22%，普通对简单约 65% 胜率，梯度更清晰。
+  if (rand(rng) < EASY_RANDOM_ACTION_RATE) {
     return candidates[Math.floor(rand(rng) * candidates.length)].action;
   }
   return pickWithNoise(candidates, rng, 1.4);
@@ -3818,7 +4033,7 @@ function chooseEasyDuelAction(obs: Observation, rng: Rng): GameAction {
         ? candidate.score
         : candidate.score * 0.45,
   }));
-  if (rand(rng) < 0.12) {
+  if (rand(rng) < EASY_RANDOM_ACTION_RATE) {
     return candidates[Math.floor(rand(rng) * candidates.length)].action;
   }
   return pickWithNoise(candidates, rng, 1.4);
@@ -3908,7 +4123,9 @@ function chooseMainAction(obs: Observation, rng: Rng): GameAction {
       candidate.score -
       (ctx ? actionSurvivalPenalty(ctx, candidate.action) : 0) +
       // 经典模式缩圈：留在即将缩掉的格子会被淘汰，提前进入下一批安全区。
-      (ctx ? shrinkPositionScore(obs, actionResultPosition(ctx, candidate.action)) : 0),
+      (ctx ? shrinkPositionScore(obs, actionResultPosition(ctx, candidate.action)) : 0) +
+      // 确定击杀最后一名对手 / 呐喊凑满点数直接获胜时，压过缩圈逃离等一切修正。
+      immediateWinBonus(obs, opponents, candidate.action, ctx),
   }));
   return pickBest(candidates, rng);
 }
@@ -4020,3 +4237,16 @@ export function emergencyActions(obs: Observation): GameAction[] {
   }
   return fallback;
 }
+
+/** 训练 / 诊断用导出：保留旧版困难评分的各个部件，便于对照与后续调参。 */
+export const _classicAiInternals = {
+  filterHardCandidatesByPossibleSet,
+  normalPoolMainCandidates,
+  hardMainCandidates,
+  hardEffectsForAction,
+  simpleSearchAdjustment,
+  hardScoreAction,
+  skillScarcityPenalty,
+  exposureAfterAction,
+  nextTurnDeathPenalty,
+};

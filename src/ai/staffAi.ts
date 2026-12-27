@@ -277,14 +277,53 @@ function beliefCoords(beliefs: Beliefs, playerId: string): Coord[] {
   return staffCoords();
 }
 
-type OpponentBelief = { player: StaffPlayer; possible: Coord[] };
+type OpponentBelief = {
+  player: StaffPlayer;
+  /** AI 决策使用的可能位置（根局面会剔除近期反复猜空的格子）。 */
+  possible: Coord[];
+  /**
+   * 公开信息是否真正把该对手锁定为唯一位置（依据未剔除的公开信念集合）。
+   * 近期猜空剔除可能把多格压缩成单格，但那是启发式而非确定信息：不能据此允许攻击自己所在格等高风险动作
+   * （大规模自对弈 3 人局发现：剔除后误以为对手确定在自己格上，普通攻击自己格自杀）。
+   */
+  certain: boolean;
+};
+
+/**
+ * 僵局破除（自对弈训练发现）：统计行动者最近在公开日志中对每个格子「攻击/诅咒未命中」的次数。
+ * 若同一格在最近 30 条公开日志里被我们猜空 ≥ 3 次，说明对手（尤其走 2 步在两个安全落点间往返时）很可能
+ * 一直在避开这个「猜了就死」的落点；继续按均匀信念反复猜同一格只会陷入无限循环。
+ * 在对手可能位置集合中暂时剔除这类格子（全部被剔除时保留原集合），促使 AI 改为寻路接近、制杖压缩或换格。
+ */
+function recentMissCounts(state: StaffState, actorId: string): Map<string, number> {
+  const counts = new Map<string, number>();
+  const log = state.publicLog ?? [];
+  const windowStart = Math.max(0, log.length - 30);
+  for (let i = windowStart; i < log.length; i += 1) {
+    for (const ev of log[i].events ?? []) {
+      if (ev.type === 'staff_cell_empty' && ev.actorId === actorId) {
+        const key = coordKey(ev.target);
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+    }
+  }
+  return counts;
+}
 
 /** 行动者视角下每名存活对手的可能位置集合（只使用公开日志）。 */
 function opponentBeliefs(state: StaffState, actorId: string, logs?: readonly StaffLogEntry[]): OpponentBelief[] {
   const beliefs = buildBeliefs(state, logs);
+  // 只有根局面（logs 缺省）读取 state.publicLog 做「反复猜空」剔除；模拟合并日志时不做该启发式。
+  const misses = logs ? null : recentMissCounts(state, actorId);
   return state.players
     .filter((player) => player.alive && player.id !== actorId)
-    .map((player) => ({ player, possible: beliefCoords(beliefs, player.id) }));
+    .map((player) => {
+      const possible = beliefCoords(beliefs, player.id);
+      const certain = possible.length === 1;
+      if (!misses || misses.size === 0 || possible.length <= 1) return { player, possible, certain };
+      const filtered = possible.filter((cell) => (misses.get(coordKey(cell)) ?? 0) < 3);
+      return { player, possible: filtered.length > 0 ? filtered : possible, certain };
+    });
 }
 
 /** 其他人眼中的某玩家（公开可能位置集合的键）；用于评估自己行动后的暴露程度。 */
@@ -340,7 +379,8 @@ function buildConstraints(
   for (const info of beliefs) {
     const keys = new Set(info.possible.map(coordKey));
     for (const key of keys) possibleKeys.add(key);
-    if (keys.size === 1) {
+    // 只有公开信息真正锁定的单格才算「确定有对手」，不能把近期猜空剔除后的单格当作确定。
+    if (info.certain) {
       for (const key of keys) certainKeys.add(key);
     }
   }

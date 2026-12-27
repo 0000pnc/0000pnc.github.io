@@ -92,6 +92,13 @@ describe('版本更新日志', () => {
     expect(v32Text).toContain('观战每步间隔缩短 0.5 秒');
     expect(v32Text).toContain('1 次普通攻击');
     expect(v32Text).toContain('回合提示');
+    expect(v32Text).toContain('自对弈');
+    expect(v32Text).toContain('公开攻击格');
+    expect(v32Text).toContain('回合自动顺延');
+    expect(v32Text).toContain('破除走位循环');
+    expect(v32Text).toContain('领域按命中概率判断');
+    expect(v32Text).toContain('待领奖励随死亡清除');
+    expect(v32Text).toContain('终局僵局主动推进');
     expect(v32Text).not.toContain('AI');
     expect(v32Text).not.toContain('测试');
     expect(v32Text).not.toContain('工程');

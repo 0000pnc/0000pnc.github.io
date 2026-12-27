@@ -1194,6 +1194,50 @@ describe('v3.1 制杖模式：强化后的困难 AI', () => {
     }
   }, 30000);
 
+  it('僵局破除：同一格在近期日志里被自己猜空 3 次后不再当作对手可能落点（打破走 2 步循环）', () => {
+    const state = staffStarted([{ at: '2b', controller: 'ai' }, { at: '1a' }]);
+    const pushEvent = (events: StaffState['publicLog'][number]['events']): void => {
+      state.publicLog.push({
+        id: state.nextLogId,
+        turn: state.turnNumber,
+        kind: 'info',
+        text: '',
+        events,
+      });
+      state.nextLogId += 1;
+    };
+    // 模拟循环：对手每次走 2 步的公开落点集合都是 {1a, 1b}，我们连续 3 次猜 1a 都落空。
+    for (let i = 0; i < 3; i += 1) {
+      pushEvent([{ type: 'staff_walkTwo', actorId: 'p2', origin: c('3a'), destinations: [c('1a'), c('1b')] }]);
+      pushEvent([
+        { type: 'staff_cell_empty', actorId: 'p1', target: c('1a'), actorAtTarget: false, via: 'normalAttack' },
+      ]);
+    }
+    pushEvent([{ type: 'staff_walkTwo', actorId: 'p2', origin: c('3a'), destinations: [c('1a'), c('1b')] }]);
+    // 公开信念仍是 {1a, 1b}；但 AI 决策用的信念会剔除被反复猜空的 1a，避免无限循环猜同一格。
+    expect([...(_staffAiHelpers.buildBeliefs(state).get('p2') ?? [])].sort()).toEqual(['1a', '1b']);
+    const filteredBelief = _staffAiHelpers.opponentBeliefs(state, 'p1')[0];
+    expect(filteredBelief.possible.map(keyOf)).toEqual(['1b']);
+    // 猜空剔除只是启发式：公开信息仍是两格可能，不能当成「确定在 1b」用于允许攻击自己所在格等动作。
+    expect(filteredBelief.certain).toBe(false);
+    const constraints = _staffAiHelpers.buildConstraints(state, 'p1', [filteredBelief]);
+    expect(constraints.certainKeys.size).toBe(0);
+    expect(constraints.possibleKeys.has('1b')).toBe(true);
+    // 公开事件真正锁定单格时（staff_reveal）才算确定。
+    state.publicLog.push({
+      id: state.nextLogId,
+      turn: state.turnNumber,
+      kind: 'info',
+      text: '',
+      events: [{ type: 'staff_reveal', playerId: 'p2', coord: c('1c') }],
+    });
+    state.nextLogId += 1;
+    const revealed = _staffAiHelpers.opponentBeliefs(state, 'p1')[0];
+    expect(revealed.possible.map(keyOf)).toEqual(['1c']);
+    expect(revealed.certain).toBe(true);
+    expect(_staffAiHelpers.buildConstraints(state, 'p1', [revealed]).certainKeys.has('1c')).toBe(true);
+  }, 30000);
+
   it('长局猜测阈值逐步放开（保证对局收束），且全 AI 对局在强化后仍能合法结束', () => {
     expect(_staffAiHelpers.minGuessProbability(1)).toBe(0.25);
     expect(_staffAiHelpers.minGuessProbability(17)).toBe(0.25);

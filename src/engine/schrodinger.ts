@@ -967,6 +967,20 @@ export function canStartSchrodingerAction(
   if (actionType === 'searchArea' && actor.searchUsesLeft <= 0) {
     return '本局搜区次数已用完。';
   }
+  if (actionType === 'searchArea' || actionType === 'inspectLine') {
+    // 隐秘玩家不能被搜区/查行列指定；若所有其他存活玩家都隐秘，则没有合法目标。
+    const hasTarget = getSchrodingerOrderedPlayers(state).some(
+      (player) =>
+        player.alive &&
+        player.id !== actor.id &&
+        !schrodingerPlayerHasSkill(player, 'stealth'),
+    );
+    if (!hasTarget) {
+      return actionType === 'searchArea'
+        ? '没有可指定的搜区目标（隐秘玩家不能被指定）。'
+        : '没有可指定的查行列目标（隐秘玩家不能被指定）。';
+    }
+  }
   if (actionType === 'shout' && actor.normalAttacksPerformed < SHOUT_NORMAL_ATTACKS_REQUIRED) {
     return `必须先进行至少 ${SHOUT_NORMAL_ATTACKS_REQUIRED} 次普通攻击才能「呐喊」（当前 ${actor.normalAttacksPerformed} 次；补刀不额外计数）。`;
   }
@@ -1153,7 +1167,7 @@ function handleParamAnswer(
   switch (prompt.kind) {
     case 'targetPlayer': {
       if (answer.kind !== 'targetPlayer') return fail('回答类型不匹配。');
-      const target = getSchrodingerPlayer(state, answer.targetId);
+      const target = state.players.find((item) => item.id === answer.targetId);
       if (!target || !target.alive || target.id === actor.id) {
         return fail('必须选择一名其他存活玩家。');
       }
@@ -1606,6 +1620,31 @@ function validateShrinkRound(state: SchrodingerState, pending: SchrodingerPendin
   if (state.phase === 'gameOver') {
     state.pendingTurnEnd = false;
     return ok(state);
+  }
+  // 若缩圈淘汰的恰好是当前应行动的玩家，顺延到下一个存活玩家（并结算其眩晕跳过回合），
+  // 避免回合停在已淘汰的玩家身上导致 AI 无行动、对局卡住（大规模自对弈训练发现）。
+  const shrinkCurrent = getSchrodingerCurrentPlayer(state);
+  if (!shrinkCurrent || !shrinkCurrent.alive) {
+    const nextIndex = nextAliveIndex(state, state.currentPlayerIndex);
+    state.currentPlayerIndex = nextIndex;
+    const next = playerById(state, state.turnOrder[nextIndex]);
+    if (next && next.alive) {
+      while (next.stunSkipTurns > 0) {
+        next.stunSkipTurns -= 1;
+        next.turnsTaken += 1;
+        pushLog(
+          state,
+          'stun',
+          `${next.name} 的回合被跳过（眩晕，剩余 ${next.stunSkipTurns} 个跳过回合）。`,
+        );
+        state.turnNumber += 1;
+        state.completedTurns += 1;
+      }
+    }
+    if (evaluateSchrodingerGameOver(state)) {
+      state.pendingTurnEnd = false;
+      return ok(state);
+    }
   }
   // 如果缩圈结算时已经跨过下一批缩圈时点（例如跳过回合使首位玩家回合数连跨两轮），继续下一次缩圈
   maybeStartShrink(state);

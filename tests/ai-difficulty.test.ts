@@ -18,6 +18,7 @@ import {
 import { getWalkTwoDestinations } from '../src/engine/moveRules';
 import { buildObservation } from '../src/ai/observation';
 import {
+  _classicAiInternals,
   chooseAction,
   chooseDuelStartPosition,
   chooseStartPosition,
@@ -548,5 +549,114 @@ describe('三档难度自对弈与强度', () => {
     expect(hardVsNormal.aWins).toBeGreaterThan(hardVsNormal.bWins);
     expect(hardVsEasy.aWins).toBeGreaterThan(hardVsEasy.bWins);
     expect(normalVsEasy.aWins).toBeGreaterThan(normalVsEasy.bWins);
+  });
+});
+
+describe('v3.2 自对弈训练修订：暴露评估、技能时机与残血领域', () => {
+  it('普通攻击会公开攻击格：已被搜区锁定在分区后原地攻击会让坐标完全暴露，普通/困难 AI 都不会这样送命', () => {
+    // 复现玩家反馈回放（6×6，玩家1=弓箭、玩家2=金刀）：双方各搜区一次后，
+    // 玩家2 知道玩家1 在左下分区；玩家2 若在 5c 普通攻击 5d 未命中，合法起点 {5c,5d,5e,4d} ∩ 左下 = {5c}，
+    // 坐标完全暴露，随后被玩家1 的弓箭直接击杀。
+    const state = started([
+      { name: '玩家1', skillId: 'goldenBlade', at: '5c', controller: 'ai', aiDifficulty: 'hard' },
+      { name: '玩家2', skillId: 'bow', at: '5f' },
+    ]);
+    must(state, { type: 'searchArea', targetId: 'p2' }); // 玩家1 → 玩家2 在右下分区
+    must(state, { type: 'searchArea', targetId: 'p1' }); // 玩家2 → 玩家1 在左下分区
+    expect(getCurrentPlayer(state).id).toBe('p1');
+    const obs = buildObservation(state, 'p1');
+    expect(obs.selfExposure.exact).toBe(false);
+    expect(obs.selfExposure.candidates?.map(formatCoord).sort()).toEqual([
+      '4a', '4b', '4c', '5a', '5b', '5c', '6a', '6b', '6c',
+    ]);
+    // 直接验证暴露评估：在 5c 普通攻击 5d 后，对手眼中只剩 5c 一个可能位置（暴露度 1）。
+    expect(
+      _classicAiInternals.exposureAfterAction(obs, { type: 'normalAttack', target: c('5d') }, c('5c')),
+    ).toBe(1);
+    // 移动到其他格（如 5b）时不会完全暴露：公开可能位置从 9 格扩散到 15 格，5b 只是其中之一。
+    expect(
+      _classicAiInternals.exposureAfterAction(obs, { type: 'le', to: c('5b') }, c('5b')),
+    ).toBeCloseTo(1 / 15, 5);
+    for (const difficulty of ['normal', 'hard'] as const) {
+      for (let seed = 1; seed <= 8; seed += 1) {
+        const action = chooseAction(structuredClone(obs), mulberry32(seed * 13 + 5), difficulty);
+        const attacksExposedCell =
+          action.type === 'normalAttack' && formatCoord(action.target) === '5d';
+        expect(attacksExposedCell).toBe(false);
+      }
+    }
+  });
+
+  it('有限次数技能的时机评估：困难 AI 不会把仅 1 次的弓箭用在 1/3 命中率的猜测上，确定击杀时果断使用', () => {
+    const state = started([
+      { name: 'AI', skillId: 'bow', at: '2d', controller: 'ai', aiDifficulty: 'hard' },
+      { name: '乙', skillId: 'sprint', at: '6f' },
+    ]);
+    const obs = buildObservation(state, 'p1');
+    obs.beliefs.p2 = { candidates: [c('1a'), c('6a'), c('6e')], exact: false };
+    for (let seed = 1; seed <= 8; seed += 1) {
+      const action = chooseAction(structuredClone(obs), mulberry32(seed * 7 + 1), 'hard');
+      expect(action.type).not.toBe('bow');
+    }
+    const exact = buildObservation(state, 'p1');
+    exact.beliefs.p2 = { candidates: [c('1a')], exact: true };
+    for (let seed = 1; seed <= 4; seed += 1) {
+      expect(chooseAction(structuredClone(exact), mulberry32(seed * 7 + 1), 'hard')).toMatchObject({
+        type: 'bow',
+        target: c('1a'),
+      });
+    }
+  });
+
+  it('残血时发动「领域」必须确认 3×3 内确有对手：低把握时普通/困难都不会自扣 0.5 送死', () => {
+    const state = started([
+      { name: 'AI', skillId: 'domain', at: '2d', controller: 'ai', aiDifficulty: 'hard' },
+      { name: '乙', skillId: 'sprint', at: '6f' },
+    ]);
+    const obs = buildObservation(state, 'p1');
+    obs.self.hp = 0.5;
+    // 3 个可能位置里只有 1 个在 2d 的 3×3 领域范围内（其余在远处）。
+    obs.beliefs.p2 = { candidates: [c('2e'), c('6a'), c('6f')], exact: false };
+    for (const difficulty of ['normal', 'hard'] as const) {
+      for (let seed = 1; seed <= 6; seed += 1) {
+        const action = chooseAction(structuredClone(obs), mulberry32(seed * 3 + 1), difficulty);
+        expect(action.type).not.toBe('domain');
+      }
+    }
+    // 确定对手就在 3×3 内（斜角相邻、不在普通攻击范围）时，困难 AI 仍会选择领域（进入自己先手的死斗）。
+    const certain = buildObservation(state, 'p1');
+    certain.self.hp = 0.5;
+    certain.beliefs.p2 = { candidates: [c('1c')], exact: true };
+    const chosen = new Set<string>();
+    for (let seed = 1; seed <= 6; seed += 1) {
+      chosen.add(chooseAction(structuredClone(certain), mulberry32(seed), 'hard').type);
+    }
+    expect(chosen.has('domain')).toBe(true);
+  });
+
+  it('多人局「领域」命中评估按“至少有一名对手在 3×3 内”的概率计算：5 名各 20% 的对手不能被当成 100% 命中', () => {
+    // 大规模自对弈发现：旧评估把期望人数（概率之和）当成命中概率；5 名对手各 20% → 和=1.0 被当成必中，
+    // 实际至少一人在范围内的概率只有 1 − 0.8^5 ≈ 67%，导致六人局约三成领域空放扣血、残血时自杀。
+    const state = started([
+      { name: 'AI', skillId: 'domain', at: '2d', controller: 'ai', aiDifficulty: 'hard' },
+      { name: '乙', skillId: 'sprint', at: '6a' },
+      { name: '丙', skillId: 'sprint', at: '6b' },
+      { name: '丁', skillId: 'sprint', at: '6c' },
+      { name: '戊', skillId: 'sprint', at: '6d' },
+      { name: '己', skillId: 'sprint', at: '6e' },
+    ]);
+    const obs = buildObservation(state, 'p1');
+    obs.self.hp = 0.5;
+    const far = ['1a', '1f', '6a', '6f'];
+    for (const id of ['p2', 'p3', 'p4', 'p5', 'p6']) {
+      // 每人 5 个可能位置：只有 3c 落在 2d 的 3×3 领域范围内（每名对手 p=0.2）。
+      obs.beliefs[id] = { candidates: [c('3c'), ...far.map((text) => c(text))], exact: false };
+    }
+    for (const difficulty of ['normal', 'hard'] as const) {
+      for (let seed = 1; seed <= 10; seed += 1) {
+        const action = chooseAction(structuredClone(obs), mulberry32(seed * 11 + 3), difficulty);
+        expect(action.type).not.toBe('domain');
+      }
+    }
   });
 });

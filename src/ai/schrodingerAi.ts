@@ -312,8 +312,11 @@ function subsetSafetyScore(state: SchrodingerState, playerId: string, subset: Co
   if (curseRisk > 0) score -= curseRisk * 150;
   const nextBatch = new Set(nextShrinkCells(state).map(coordKey));
   const inNext = subset.filter((cell) => nextBatch.has(coordKey(cell))).length;
-  if (inNext === subset.length) score -= 170;
-  else score -= inNext * 6;
+  // 缩圈是必然发生的确定性死亡：可能位置全部落在下一批缩掉的格子里时，若不离开就会在缩圈结算时被淘汰。
+  // 原惩罚仅 −170（在局面评估中再乘 ~0.3 只剩 ~50），远小于击杀/血量/进攻收益，导致 AI 为了保留击杀
+  // 机会选择把可能集合留在缩圈区，实测约 5%~7% 的对局出现可避免的缩圈死亡（大规模自对弈发现）。
+  if (inNext === subset.length) score -= 50_000;
+  else score -= inNext * 400;
   return score;
 }
 
@@ -449,6 +452,8 @@ function hasUsefulInfoTarget(
   actionType: SchrodingerActionType,
 ): boolean {
   if (target.id === actor.id || !target.alive) return false;
+  // 隐秘玩家不能被搜区 / 查行列指定（若所有对手都隐秘，引擎会拒绝发起该行动）。
+  if (schrodingerPlayerHasSkill(target, 'stealth')) return false;
   const before = target.possible.length;
   if (before <= 1) return false;
   if (actionType === 'searchArea') {
@@ -503,6 +508,13 @@ function aiActionTypes(
   actor: SchrodingerPlayer,
 ): SchrodingerActionType[] {
   return SCHRODINGER_ACTION_TYPES.filter((type) => {
+    if (type === 'normalAttack') {
+      // 没有任何既合法又不会自伤/不会自爆位置的普通攻击目标时，不把一步浪费在必然落空的攻击上。
+      // 大规模自对弈发现（8×8 残局）：双方可能位置都是对角两格 {4d,5e} 时，攻击 4d 会把行动者
+      // 可能位置收窄为单人格 4d 并被迫报告在 4d（对手报告不在 → 自杀），而其他合法目标又打不到人；
+      // 旧兜底会选一个必失目标，导致双方互相空挥普通攻击直到 120 回合强制呐喊。
+      return bestTargetForAttack(state, actor, 'normalAttack') !== null;
+    }
     if (type === 'searchArea' || type === 'inspectLine') {
       return hasAnyUsefulInfoTarget(state, actor, type);
     }
@@ -1042,7 +1054,12 @@ export function chooseSchrodingerPromptAnswer(
       const opponents = getSchrodingerAlivePlayers(state).filter(
         (opponent) => opponent.id !== player.id,
       );
+      // 兜底目标：优先选择不会自伤的目标格。行动者的可能位置只剩目标格时，它必须报告「在目标格」；
+      // 若目标格内没有“锁定的对手”会一起报告在目标格，攻击会打到自己（半血诅咒会自杀）。
+      // 旧兜底只找「有对手可能所在的合法目标」，可能选中自己的单格导致 finisherAttack/攻击自杀
+      // （大规模自对弈在 8×8 残局发现）。
       let fallback: Coord | null = null;
+      let safeFallback: Coord | null = null;
       for (const target of playable) {
         const legal =
           normalized === 'normalAttack' || normalized === 'finisherAttack'
@@ -1051,12 +1068,31 @@ export function chooseSchrodingerPromptAnswer(
               ? diagonalOrigins(player.possible, target).length > 0
               : true;
         if (!legal) continue;
+        // 报告目标格后，普通攻击类会把行动者的可能集合收窄为「能攻击到目标格的起点」。
+        // 若收窄后只剩目标格本身，行动者必须报告「在目标格」；格内没有确定在的对手时就会打到自己
+        // （例如可能位置 {3d,4c} 选择目标 3d：4c 是斜邻不能普通攻击 3d，收窄后只剩 3d）。
+        const originsAfter =
+          normalized === 'normalAttack' || normalized === 'finisherAttack'
+            ? normalOrigins(player.possible, target)
+            : normalized === 'goldenBlade'
+              ? diagonalOrigins(player.possible, target)
+              : player.possible;
+        const reportsInsideTarget =
+          originsAfter.length > 0 && originsAfter.every((cell) => coordsEqual(cell, target));
+        const guaranteedOpponentAtTarget = opponents.some(
+          (opponent) => opponent.possible.length === 1 && coordsEqual(opponent.possible[0], target),
+        );
+        const selfHarm = reportsInsideTarget && !guaranteedOpponentAtTarget;
         if (!fallback) fallback = target;
-        if (opponents.some((opponent) => opponent.possible.some((cell) => coordsEqual(cell, target)))) {
+        if (!selfHarm && !safeFallback) safeFallback = target;
+        if (
+          !selfHarm &&
+          opponents.some((opponent) => opponent.possible.some((cell) => coordsEqual(cell, target)))
+        ) {
           return { kind: 'targetCoord', coord: { ...target } };
         }
       }
-      return { kind: 'targetCoord', coord: { ...(fallback ?? playable[0]) } };
+      return { kind: 'targetCoord', coord: { ...(safeFallback ?? fallback ?? playable[0]) } };
     }
     case 'crushCells': {
       const best = bestCrush(state, player);
@@ -1192,8 +1228,10 @@ export function chooseSchrodingerActionType(
     if (!nextActorId || nextActorId === actor.id) return node.onePlyScore;
     const replied = simulateBestOpponentReply(simulated, nextActorId, rng);
     const afterReply = evaluateSchrodingerState(replied, actor.id);
-    // 极小极大：以对手最佳回应后的局面为主，同时保留一步行动的进攻/布局倾向。
-    return afterReply * 0.72 + node.onePlyScore * 0.28;
+    // 极小极大：以对手最佳回应后的局面为主；一步分只作很小的方向性倾向（裁剪到 ±1,200 后 × 0.12，最多 ±144），
+    // 避免一步评估里「立即击杀/扣血」的乐观收益盖过对手回应后的真实局面（与制杖 AI 的修正一致）。
+    const tiebreak = Math.max(-1200, Math.min(1200, node.onePlyScore - afterReply)) * 0.12;
+    return afterReply + tiebreak;
   };
 
   const chooseBest = (types: SchrodingerActionType[]): SchrodingerActionType | null => {
@@ -1220,7 +1258,23 @@ export function chooseSchrodingerActionType(
 
   if (state.pendingFinisher) {
     if (state.pendingFinisher.playerId !== actor.id) return null;
+    // 没有安全且可能命中的补刀目标时直接放弃，避免为消耗补刀次数而空挥甚至自伤。
+    if (!bestTargetForAttack(state, actor, 'finisherAttack')) return 'declineFinisher';
     return chooseBest(['finisherAttack', 'declineFinisher']) ?? 'declineFinisher';
+  }
+
+  // 终局僵局破除（大规模自对弈发现）：缩圈全部结束后棋盘只剩中央 2×2，若双方都没有多格覆盖技能，
+  // 「了」/查行列可以无限重置连续「了」并把可能位置重新扩散，而单格攻击又永远追不上扩散速度，
+  // 双方也不愿先呐喊暴露坐标，导致对局可无限循环（实测 2/3 人局出现 1 万+ 回合不结束）。
+  // 超过阈值回合后改为主动推进：先补一次普通攻击满足呐喊前置，之后每回合优先「呐喊」积累胜利点数，
+  // 逼迫对手应对（或自己凑满点数直接获胜）。
+  const ANTI_STALL_TURN = 120;
+  if (state.turnNumber >= ANTI_STALL_TURN) {
+    if (actor.normalAttacksPerformed < SHOUT_NORMAL_ATTACKS_REQUIRED) {
+      if (canStartSchrodingerAction(state, 'normalAttack') === null) return 'normalAttack';
+    } else if (canStartSchrodingerAction(state, 'shout') === null) {
+      return 'shout';
+    }
   }
 
   const availableTypes = aiActionTypes(state, actor);
