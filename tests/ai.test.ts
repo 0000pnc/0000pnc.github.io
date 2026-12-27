@@ -99,6 +99,9 @@ describe('AI 信息集：信息对称保证', () => {
         'hp',
         'id',
         'inDuel',
+        // v3.2：无敌剩余回合数改为公开可推导信息（使用「无敌」公开宣布 5 回合、每个自己的回合结束公开可数），
+        // 仍不读取对手隐藏状态：上面篡改 b2.invincibleTurns 并不影响观察（obsA 与 obsB 完全相等）。
+        'invincibleTurns',
         'isAi',
         'isSelf',
         'name',

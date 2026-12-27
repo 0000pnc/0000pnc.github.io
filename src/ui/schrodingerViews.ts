@@ -854,17 +854,10 @@ export function renderSchrodingerTurnView(state: SchrodingerState, ui: UiState):
   return `
     <div class="page schro-page" style="${colorVars(seatIndex(state, currentId))}">
       <div class="schro-grid">
-        <aside class="schro-side">
-          <section class="panel schro-players-card">
-            <div class="panel-title-row">
-              <h3>${icon('users')} 场上玩家与技能</h3>
-              <span class="muted">信息完全公开</span>
-            </div>
-            <ol class="schro-player-list">${playersHtml}</ol>
-          </section>
+        <aside class="schro-side schro-side--left" aria-label="公开信息">
           <section class="panel log-card schro-log-card">
             <div class="panel-title-row">
-              <h3>${icon('eye')} 公开记录</h3>
+              <h3>${icon('eye')} 公开信息</h3>
               <span class="log-count">${state.publicLog.length} 条</span>
             </div>
             <div class="log-scroll schro-log-scroll" data-log-scroll tabindex="0">
@@ -920,7 +913,16 @@ export function renderSchrodingerTurnView(state: SchrodingerState, ui: UiState):
           }
         </section>
 
-        ${renderActionPanel(state, ui)}
+        <div class="schro-side schro-side--right">
+          ${renderActionPanel(state, ui)}
+          <section class="panel schro-players-card" aria-label="场上玩家与技能">
+            <div class="panel-title-row">
+              <h3>${icon('users')} 场上玩家与技能</h3>
+              <span class="muted">信息完全公开</span>
+            </div>
+            <ol class="schro-player-list">${playersHtml}</ol>
+          </section>
+        </div>
       </div>
     </div>`;
 }
@@ -1589,7 +1591,7 @@ export function renderSchrodingerRulesModal(): string {
               <li><b>普通攻击 / 补刀 / 金刀 / 弓箭 / 诅咒</b>：行动者选择目标格并受攻击几何约束（普通攻击/补刀=目标格及正交相邻；金刀=斜对角；弓箭/诅咒=任意格）；所有玩家逐一报告是否在目标格；按原规则结算命中、无敌、击杀、补刀与诅咒扣血。</li>
               <li><b>重击 / 尖刺</b>：行动者报告自己公开的坐标；系统生成攻击范围；所有玩家报告是否在范围内，在则报告具体坐标，不在则移除全部被攻击格。</li>
               <li><b>大压</b>：行动者报告被攻击的格子（1~3 个同方向连续格）；行动者可能集合缩小为能正好打出这些格子的起点集合；所有玩家报告是否在任一被攻击格。</li>
-              <li><b>呐喊</b>：必须先进行过 2 次普通攻击；行动者报告一个公开坐标，可能集合缩为该坐标；连续使用从第 2 次起每次获得 1 个胜利点数。</li>
+              <li><b>呐喊</b>：进行过 1 次普通攻击即可（v3.2 起门槛与经典模式一致）；行动者报告一个公开坐标，可能集合缩为该坐标；连续使用从第 2 次起每次获得 1 个胜利点数。</li>
               <li><b>无敌 / 眩晕</b>：无需报告坐标；眩晕仍仅双人，刷新双方 2 回合额度而非叠加。</li>
             </ul>
           </section>

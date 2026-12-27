@@ -27,9 +27,10 @@ import {
 import {
   buildStaffReplayViewFromState,
   renderStaffReplayModal,
+  renderStaffSpectateView,
   renderStaffTurnView,
 } from '../src/ui/staffViews';
-import { renderBattleFxLayer } from '../src/ui/board';
+import { renderStaffFxLayer } from '../src/ui/staffFx';
 import { buildStaffReplayBattleFx } from '../src/ui/modeFx';
 import { renderRulesModal } from '../src/ui/views';
 import type { UiState } from '../src/ui/types';
@@ -669,6 +670,137 @@ describe('v3.1 制杖模式：强化后的困难 AI', () => {
       unknownCandidates.some((action) => action.type === 'curse' && keyOf(action.target) === '2b'),
     ).toBe(false);
   });
+
+  /**
+   * 复现玩家反馈的一局（回放 #0~#3）：玩家1 在 1b，AI 在 2b 被玩家1 在 2b 制杖暴露 → 强制「了」到 2a。
+   * 此时轮到 AI：AI 在 2a，玩家1 的公开可能位置为全盘 9 格。
+   */
+  function userReplayOpening(): StaffState {
+    const state = staffStarted([
+      { name: '玩家1', at: '1b', controller: 'human' },
+      { name: '玩家2', at: '2b', controller: 'ai' },
+    ]);
+    must(state, { type: 'craftStaff', target: c('2b') });
+    expect(state.pendingForcedLe.map((item) => item.playerId)).toEqual(['p2']);
+    const forced = resolveStaffForcedLe(state, 'p2', c('2a'));
+    expect(forced.ok).toBe(true);
+    expect(getStaffCurrentPlayer(state).id).toBe('p2');
+    expect(state.players[1].position).toEqual(c('2a'));
+    return state;
+  }
+
+  it('对手位置完全未知（9 格可能）时不做盲猜攻击/诅咒/拆杖：优先制杖经营与藏身走位', () => {
+    const state = userReplayOpening();
+    const beliefs = _staffAiHelpers.opponentBeliefs(state, 'p2');
+    expect(beliefs[0].possible).toHaveLength(9);
+    const types = new Set<string>();
+    for (let seed = 1; seed <= 12; seed += 1) {
+      const probe = structuredClone(state);
+      const action = chooseStaffAction(probe, seededRng(seed * 31 + 7));
+      expect(action).not.toBeNull();
+      if (!action) continue;
+      types.add(action.type);
+      // 低命中率盲猜被过滤：不选择普通攻击 / 诅咒 / 拆杖
+      expect(['normalAttack', 'curse', 'dismantleStaff']).not.toContain(action.type);
+      const check = structuredClone(state);
+      expect(applyStaffAction(check, action).ok).toBe(true);
+    }
+    // 候选集中于制杖（既是搜索也是建立高度 1 安全屋）与移动
+    expect([...types].every((type) => ['craftStaff', 'le', 'walkTwo'].includes(type))).toBe(true);
+    expect(types.has('craftStaff') || types.has('le')).toBe(true);
+  });
+
+  it('对手可能位置 5 格（命中率 20%）时仍不做盲猜；公开可能位置只含对手可能所在格', () => {
+    const state = userReplayOpening();
+    must(state, { type: 'normalAttack', target: c('1a') }); // AI（2a）攻击 1a 未命中（回放 #4）
+    must(state, { type: 'craftStaff', target: c('1b') }); // 玩家1 在 1b 制杖（回放 #5）
+    const beliefs = _staffAiHelpers.opponentBeliefs(state, 'p2');
+    expect(beliefs[0].possible.map(keyOf).sort()).toEqual(['1b', '1c', '2a', '2b', '2c']);
+    expect(_staffAiHelpers.hitProbabilityAt(beliefs, c('1b'))).toBeCloseTo(0.2, 5);
+    expect(_staffAiHelpers.minGuessProbability(state.turnNumber)).toBe(0.25);
+    for (let seed = 1; seed <= 10; seed += 1) {
+      const probe = structuredClone(state);
+      const action = chooseStaffAction(probe, seededRng(seed * 17 + 3));
+      expect(action).not.toBeNull();
+      if (!action) continue;
+      expect(['normalAttack', 'curse', 'dismantleStaff']).not.toContain(action.type);
+      expect(applyStaffAction(structuredClone(state), action).ok).toBe(true);
+    }
+  });
+
+  it('公开被诅咒命中后半血且位置暴露：优先用隐藏移动（了 / 走 2 步）立刻脱离，而不是留在原地盲猜', () => {
+    const state = userReplayOpening();
+    must(state, { type: 'normalAttack', target: c('1a') });
+    must(state, { type: 'craftStaff', target: c('1b') });
+    must(state, { type: 'le', to: c('3a') }); // 回放 #6：AI 了到 3a
+    must(state, { type: 'curse', target: c('3a') }); // 回放 #7：玩家1 诅咒 3a 命中 → AI 半血且坐标公开
+    const me = getStaffCurrentPlayer(state);
+    expect(me.id).toBe('p2');
+    expect(me.position).toEqual(c('3a'));
+    expect(me.hp).toBe(0.5);
+    // 公开日志中的 staff_hit 事件让所有人都知道 AI 当时位于 3a
+    expect([..._staffAiHelpers.publicBeliefKeysFor(state, 'p2', state.publicLog)]).toEqual(['3a']);
+    for (let seed = 1; seed <= 12; seed += 1) {
+      const probe = structuredClone(state);
+      const action = chooseStaffAction(probe, seededRng(seed * 13 + 5));
+      expect(action).not.toBeNull();
+      if (!action) continue;
+      // 必须移动离开 3a（le / walkTwo），不能留在原地攻击/诅咒/制杖
+      expect(['le', 'walkTwo']).toContain(action.type);
+      if (action.type === 'le' || action.type === 'walkTwo') {
+        expect(keyOf(action.to)).not.toBe('3a');
+      }
+      expect(applyStaffAction(structuredClone(state), action).ok).toBe(true);
+    }
+    // 隐藏移动后公开可能位置集合扩大（对手无法再稳定猜中）
+    const afterMove = structuredClone(state);
+    expect(applyStaffAction(afterMove, { type: 'le', to: c('2a') }).ok).toBe(true);
+    const expanded = _staffAiHelpers.publicBeliefKeysFor(afterMove, 'p2', afterMove.publicLog);
+    expect(expanded.size).toBeGreaterThan(1);
+  });
+
+  it('长局猜测阈值逐步放开（保证对局收束），且全 AI 对局在强化后仍能合法结束', () => {
+    expect(_staffAiHelpers.minGuessProbability(1)).toBe(0.25);
+    expect(_staffAiHelpers.minGuessProbability(17)).toBe(0.25);
+    expect(_staffAiHelpers.minGuessProbability(18)).toBe(0.12);
+    expect(_staffAiHelpers.minGuessProbability(27)).toBe(0.12);
+    expect(_staffAiHelpers.minGuessProbability(28)).toBe(0);
+
+    const rng = seededRng(20261227);
+    const state = createStaffGame(
+      {
+        players: [
+          { name: 'AI-甲', controller: 'ai' },
+          { name: 'AI-乙', controller: 'ai' },
+        ],
+      },
+      rng,
+    );
+    let guard = 0;
+    while (state.phase !== 'gameOver' && guard < 3000) {
+      guard += 1;
+      if (state.phase === 'picking') {
+        const picker = getStaffCurrentPicker(state)!;
+        const res = pickStaffStartPosition(state, picker.id, chooseStaffStartPosition(state, picker.id, rng));
+        if (!res.ok) throw new Error(res.error);
+        continue;
+      }
+      if (state.pendingForcedLe.length > 0) {
+        const pending = state.pendingForcedLe[0];
+        const to = chooseStaffForcedLe(state, pending.playerId, rng);
+        if (!to) throw new Error('强制「了」没有合法落点');
+        const res = resolveStaffForcedLe(state, pending.playerId, to);
+        if (!res.ok) throw new Error(res.error);
+        continue;
+      }
+      const action = chooseStaffAction(state, rng);
+      if (!action) throw new Error('AI 没有合法行动');
+      const res = applyStaffAction(state, action);
+      if (!res.ok) throw new Error(`AI 行动 ${action.type} 被拒绝：${res.error}`);
+    }
+    expect(guard).toBeLessThan(3000);
+    expect(state.phase).toBe('gameOver');
+  }, 60000);
 });
 
 describe('v3.1 制杖模式：规则手札、回放显示与分享链接', () => {
@@ -789,8 +921,12 @@ describe('v3.1 制杖模式：规则手札、回放显示与分享链接', () =>
     expect(html).toContain('AI · 困难');
     expect(html).toContain('制杖∞');
     expect(html).toContain('replay-player-type');
-    expect(html).toContain('board-fx-layer');
-    expect(html).toContain('spectate-fx-cell');
+    // 观战使用与回放一致、与 3×3 格位对齐的专属动画层（制杖：目标格光柱与徽标）
+    expect(html).toContain('board-fx-layer staff-fx-layer');
+    expect(html).toContain('data-fx="craftStaff"');
+    expect(html).toContain('staff-fx-grid');
+    expect(html).toContain('sf-craft-pillar');
+    expect(html).toContain('制杖！');
     expect(html).toContain('AI-甲 · 制杖 → 1a');
 
     // 仍有人类存活时不进入 AI 观战（保持原有局内隐私视图）
@@ -804,7 +940,7 @@ describe('v3.1 制杖模式：规则手札、回放显示与分享链接', () =>
   });
 });
 
-describe('v3.2 制杖模式：与经典模式一致的动态效果', () => {
+describe('v3.2 制杖模式：与 3×3 格位对齐的专属动态效果（局内 / 回放 / 观战共用）', () => {
   const baseUi = (): UiState =>
     ({
       screen: 'turn',
@@ -818,7 +954,7 @@ describe('v3.2 制杖模式：与经典模式一致的动态效果', () => {
       staffTarget: null,
     }) as unknown as UiState;
 
-  it('制杖：公开目标格扫描环 + 「制杖！」浮标；局内版本不携带隐藏位置', () => {
+  it('制杖：目标格光柱 + 扩散光环 + 顶部「制杖！」徽标；共 9 个格位槽且只激活目标格', () => {
     const state = staffStarted([{ at: '2b' }, { at: '3c' }]);
     must(state, { type: 'craftStaff', target: c('1a') });
     const steps = state.replay;
@@ -829,26 +965,37 @@ describe('v3.2 制杖模式：与经典模式一致的动态效果', () => {
     expect(fx?.target).toEqual(c('1a'));
     expect(fx?.from).toEqual(c('2b'));
     expect(fx?.infoLabel).toBe('制杖！');
-    const html = renderBattleFxLayer(fx, 3);
+    const html = renderStaffFxLayer(fx);
+    expect(html).toContain('board-fx-layer staff-fx-layer');
     expect(html).toContain('data-fx="craftStaff"');
-    expect(html).toContain('fx-scan');
+    expect((html.match(/class="[^"]*staff-fx-slot/g) ?? []).length).toBe(9);
+    expect((html.match(/staff-fx-slot--active/g) ?? []).length).toBe(1);
+    expect(html).toContain('data-fx-coord="1a"');
+    expect(html).toContain('staff-fx-slot--craft');
+    expect(html).toContain('sf-craft-pillar');
+    expect(html).toContain('sf-ring--craft');
+    expect(html).toContain('sf-badge');
     expect(html).toContain('制杖！');
-    // 局内（不公开全部位置）版本不携带行动者起点
+    // 局内（不公开全部位置）版本不携带行动者起点，效果层仍只出现在目标格（不暴露 2b）
     const hidden = buildStaffReplayBattleFx(last, prev, { publicAll: false });
     expect(hidden?.actionType).toBe('craftStaff');
     expect(hidden?.from).toBeNull();
-    expect(hidden?.infoLabel).toBe('制杖！');
-    // 回放弹窗中渲染出动态效果层
+    const hiddenHtml = renderStaffFxLayer(hidden);
+    expect(hiddenHtml).toContain('data-fx-coord="1a"');
+    expect(hiddenHtml).not.toContain('data-fx-coord="2b"');
+    // 回放弹窗中渲染出同一套专属动画层
     const replayHtml = renderStaffReplayModal(buildStaffReplayViewFromState(state), {
       ...baseUi(),
       replayOpen: true,
       replayStep: state.replay.length - 1,
     } as UiState);
+    expect(replayHtml).toContain('board-fx-layer staff-fx-layer');
     expect(replayHtml).toContain('data-fx="craftStaff"');
+    expect(replayHtml).toContain('sf-craft-pillar');
     expect(replayHtml).toContain('制杖！');
   });
 
-  it('拆杖 / 诅咒：播放命中爆裂或诅咒紫色格动画；局内带 battleFx 时渲染到棋盘上', () => {
+  it('拆杖 / 诅咒：橙色碎裂与紫色侵蚀动画；局内带 battleFx 时渲染到棋盘上', () => {
     const state = staffStarted([{ at: '2b' }, { at: '3c' }]);
     // p1 在 1a 连续制杖两次堆到高度 2（每次行动后自动轮到下一位玩家），随后 p2 随意行动，p1 再拆杖。
     must(state, { type: 'craftStaff', target: c('1a') });
@@ -865,9 +1012,12 @@ describe('v3.2 制杖模式：与经典模式一致的动态效果', () => {
     );
     expect(dismantle?.actionType).toBe('dismantleStaff');
     expect(dismantle?.infoLabel).toBe('拆杖！');
-    const dismantleHtml = renderBattleFxLayer(dismantle, 3);
+    const dismantleHtml = renderStaffFxLayer(dismantle);
+    expect(dismantleHtml).toContain('board-fx-layer staff-fx-layer');
     expect(dismantleHtml).toContain('data-fx="dismantleStaff"');
-    expect(dismantleHtml).toContain('fx-hit-burst');
+    expect(dismantleHtml).toContain('data-fx-coord="1a"');
+    expect(dismantleHtml).toContain('sf-burst--dismantle');
+    expect(dismantleHtml).toContain('sf-shard');
     expect(dismantleHtml).toContain('拆杖！');
 
     must(state, { type: 'curse', target: c('3a') });
@@ -880,13 +1030,150 @@ describe('v3.2 制杖模式：与经典模式一致的动态效果', () => {
     expect(curse?.actionType).toBe('curse');
     expect(curse?.from).toBeNull();
     expect(curse?.target).toEqual(c('3a'));
-    const curseHtml = renderBattleFxLayer(curse, 3);
+    const curseHtml = renderStaffFxLayer(curse);
     expect(curseHtml).toContain('data-fx="curse"');
-    expect(curseHtml).toContain('fx-curse-cell');
+    expect(curseHtml).toContain('data-fx-coord="3a"');
+    expect(curseHtml).toContain('sf-curse-wave');
+    expect(curseHtml).toContain('sf-curse-swirl');
+    expect(curseHtml).toContain('诅咒！');
+    // 局内版本不包含行动者的隐藏位置槽位
+    expect(curseHtml).not.toContain('data-fx-coord="2b"');
 
     state.currentPlayerIndex = 1;
     const liveHtml = renderStaffTurnView(state, { ...baseUi(), battleFx: curse } as UiState);
+    expect(liveHtml).toContain('board-fx-layer staff-fx-layer');
     expect(liveHtml).toContain('data-fx="curse"');
+    expect(liveHtml).toContain('sf-badge');
+  });
+
+  it('攻击 / 击杀 / 移动 / 选位：斩击星爆、击杀二连斩与整盘闪红；了与走 2 步按行动区分', () => {
+    const state = staffStarted([{ at: '2b' }, { at: '3c' }]);
+    // 攻击落空：单斩 + 落空徽标，无击杀闪光（p1 在 2b，攻击相邻的 1b）
+    must(state, { type: 'normalAttack', target: c('1b') });
+    const missStep = state.replay[state.replay.length - 1];
+    const miss = buildStaffReplayBattleFx(missStep, state.replay[state.replay.length - 2].snapshot, {
+      publicAll: false,
+    });
+    expect(miss?.actionType).toBe('normalAttack');
+    expect(miss?.killedIds).toEqual([]);
+    const missHtml = renderStaffFxLayer(miss);
+    expect(missHtml).toContain('data-fx="normalAttack"');
+    expect(missHtml).toContain('data-fx-coord="1b"');
+    expect(missHtml).toContain('sf-slash');
+    expect(missHtml).toContain('sf-burst--attack');
+    expect(missHtml).toContain('落空');
+    expect(missHtml).not.toContain('sf-slash--2');
+    expect(missHtml).not.toContain('sf-kill-flash');
+
+    // 轮到 p2（3c）：了 → 3b（回放中区分「了」与「走 2 步」）
+    must(state, { type: 'le', to: c('3b') });
+    const leStep = state.replay[state.replay.length - 1];
+    const leFx = buildStaffReplayBattleFx(leStep, state.replay[state.replay.length - 2].snapshot, {
+      publicAll: true,
+    });
+    expect(leFx?.actionType).toBe('le');
+    const leHtml = renderStaffFxLayer(leFx);
+    expect(leHtml).toContain('data-fx="le"');
+    expect(leHtml).toContain('data-fx-coord="3c"'); // 出发格
+    expect(leHtml).toContain('data-fx-coord="3b"'); // 落点格
+    expect(leHtml).toContain('sf-move-from');
+    expect(leHtml).toContain('>了</b>');
+
+    // p1 从 2b 走 2 步到 3c（2b→2c→3c 或 2b→3b→3c）：核对动画与徽标
+    must(state, { type: 'walkTwo', to: c('3c') });
+    const walkStep = state.replay[state.replay.length - 1];
+    const walkFx = buildStaffReplayBattleFx(walkStep, state.replay[state.replay.length - 2].snapshot, {
+      publicAll: true,
+    });
+    expect(walkFx?.actionType).toBe('walkTwo');
+    const walkHtml = renderStaffFxLayer(walkFx);
+    expect(walkHtml).toContain('data-fx="walkTwo"');
+    expect(walkHtml).toContain('走 2 步');
+    expect(walkHtml).toContain('data-fx-coord="2b"');
+    expect(walkHtml).toContain('data-fx-coord="3c"');
+
+    // p2 走 2 步 3b→2a；p1 了到 2c；p2 了到相邻的 2b；p1 普通攻击 2b 击杀 p2
+    must(state, { type: 'walkTwo', to: c('2a') });
+    must(state, { type: 'le', to: c('2c') });
+    must(state, { type: 'le', to: c('2b') });
+    expect(state.players.find((p) => p.id === 'p1')?.position).toEqual(c('2c'));
+    expect(state.players.find((p) => p.id === 'p2')?.position).toEqual(c('2b'));
+    must(state, { type: 'normalAttack', target: c('2b') });
+    expect(state.phase).toBe('gameOver');
+    const killStep = state.replay[state.replay.length - 1];
+    const killFx = buildStaffReplayBattleFx(killStep, state.replay[state.replay.length - 2].snapshot, {
+      publicAll: true,
+    });
+    expect(killFx?.actionType).toBe('normalAttack');
+    expect(killFx?.killedIds.length).toBe(1);
+    const killHtml = renderStaffFxLayer(killFx);
+    expect(killHtml).toContain('data-fx-coord="2b"');
+    expect(killHtml).toContain('击杀！');
+    expect((killHtml.match(/sf-slash\b/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect(killHtml).toContain('sf-kill-flash');
+
+    // 选位步骤：回放中播放选位光环与「选位」徽标
+    const pickFx = buildStaffReplayBattleFx(state.replay[0], null, { publicAll: true });
+    expect(pickFx?.actionType).toBe('pick');
+    const pickHtml = renderStaffFxLayer(pickFx);
+    expect(pickHtml).toContain('data-fx="pick"');
+    expect(pickHtml).toContain('选位');
+    expect(pickHtml).toContain('sf-ring--pick');
+
+    // 非 3×3 或空效果不渲染
+    expect(renderStaffFxLayer(null)).toBe('');
+    expect(renderStaffFxLayer({ ...pickFx!, boardSize: 6 })).toBe('');
+  });
+
+  it('诅咒（回放 / 观战）：从施咒者所在格到被诅咒格绘制魔力光束与飞行弹；局内隐藏位置不绘制', () => {
+    const state = staffStarted([{ at: '2b' }, { at: '3c' }]);
+    must(state, { type: 'le', to: c('2a') }); // p1 了到 2a（行动结束，轮到 p2）
+    must(state, { type: 'curse', target: c('3a') }); // p2 在 3c 诅咒 3a
+    const steps = state.replay;
+    const curseStep = steps[steps.length - 1];
+    const prev = steps[steps.length - 2].snapshot;
+    expect(curseStep.label).toBe('诅咒 → 3a');
+    const publicFx = buildStaffReplayBattleFx(curseStep, prev, { publicAll: true });
+    expect(publicFx?.actionType).toBe('curse');
+    expect(publicFx?.from).toEqual(c('3c'));
+    expect(publicFx?.target).toEqual(c('3a'));
+    const publicHtml = renderStaffFxLayer(publicFx);
+    expect(publicHtml).toContain('staff-fx-layer--curse-arc');
+    expect(publicHtml).toContain('sf-curse-arc');
+    expect(publicHtml).toContain('sf-curse-beam');
+    expect(publicHtml).toContain('sf-curse-bolt');
+    expect(publicHtml).toContain('data-fx-coord="3c"'); // 施咒者所在格
+    expect(publicHtml).toContain('data-fx-coord="3a"'); // 被诅咒格
+    expect(publicHtml).toContain('sf-curse-cast');
+    // 从 3c（第 3 列）指向 3a（第 1 列）：水平向左，长度 2 格（与棋盘尺寸无关的精确换算）
+    expect(publicHtml).toContain('rotate(180.00deg)');
+    expect(publicHtml).toContain('* 2.00000)');
+
+    // 局内（不公开全部位置）：不携带 from，不绘制光束，也不暴露施咒者所在格
+    const hiddenFx = buildStaffReplayBattleFx(curseStep, prev, { publicAll: false });
+    expect(hiddenFx?.from).toBeNull();
+    const hiddenHtml = renderStaffFxLayer(hiddenFx);
+    expect(hiddenHtml).not.toContain('sf-curse-arc');
+    expect(hiddenHtml).not.toContain('sf-curse-beam');
+    expect(hiddenHtml).not.toContain('sf-curse-bolt');
+    expect(hiddenHtml).not.toContain('staff-fx-layer--curse-arc');
+    expect(hiddenHtml).not.toContain('data-fx-coord="3c"');
+    expect(hiddenHtml).toContain('data-fx-coord="3a"');
+
+    // 回放弹窗与观战（不遮挡的自动对局视图）使用同一套带光束的动画
+    const replayHtml = renderStaffReplayModal(buildStaffReplayViewFromState(state), {
+      ...baseUi(),
+      replayOpen: true,
+      replayStep: state.replay.length - 1,
+    } as UiState);
+    expect(replayHtml).toContain('sf-curse-arc');
+    expect(replayHtml).toContain('sf-curse-bolt');
+    expect(replayHtml).toContain('data-fx-coord="3c"');
+    const spectateHtml = renderStaffSpectateView(state, baseUi());
+    expect(spectateHtml).toContain('sf-curse-arc');
+    expect(spectateHtml).toContain('sf-curse-bolt');
+    expect(spectateHtml).toContain('data-fx-coord="3c"');
+    expect(spectateHtml).toContain('data-fx-coord="3a"');
   });
 
   it('回放布局：控制区位于棋盘下方，右侧玩家表包含血量与位置列', () => {

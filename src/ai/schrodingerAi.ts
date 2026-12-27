@@ -20,6 +20,7 @@ import {
   Direction,
   LineType,
   Quadrant,
+  SHOUT_NORMAL_ATTACKS_REQUIRED,
   SkillId,
   allCoords,
   coordKey,
@@ -485,7 +486,7 @@ function hasOpponentShoutThreat(state: SchrodingerState, actorId: string): boole
 }
 
 function shoutWinsNow(actor: SchrodingerPlayer): boolean {
-  if (actor.normalAttacksPerformed < 2) return false;
+  if (actor.normalAttacksPerformed < SHOUT_NORMAL_ATTACKS_REQUIRED) return false;
   const target = schrodingerRequiredVictoryPoints(actor);
   const gain = actor.shoutStreak >= 1 ? 1 : 0;
   return actor.victoryPoints + gain >= target;
@@ -650,7 +651,8 @@ function scoreCoverageAttack(
     const weight = threatWeight(state, opponent);
     if (inside === opponent.possible.length) {
       if (opponent.invincibleTurns > 0) {
-        score += 40;
+        // 对手处于无敌：覆盖其全部可能位置也不会造成任何伤害或缩小可能集合（已知位置），不构成收益。
+        score += 0;
       } else {
         killedOpponents.add(opponent.id);
         score += 1180 * weight + (opponent.hp <= 0.5 ? 60 : 0);
@@ -755,7 +757,8 @@ function scoreTargetAttack(
     const weight = threatWeight(state, opponent);
     if (opponent.possible.length === 1) {
       if (opponent.invincibleTurns > 0) {
-        score += 45;
+        // 已知确切位置但处于无敌：攻击/诅咒不会造成伤害，也不会获得新信息 —— 纯属浪费一步，不得分并轻罚。
+        score -= 25;
       } else if (lethal) {
         killedOpponents.add(opponent.id);
         score += 1250 * weight + (opponent.hp <= 0.5 ? 60 : 0);
@@ -1265,6 +1268,9 @@ export const _schrodingerAiHelpers = {
   countOpponentKills,
   canKillSet,
   curseGuessRisk,
+  scoreTargetAttack,
+  bestTargetForAttack,
+  scoreCoverageAttack,
 };
 
 export type { SchrodingerAnswer };

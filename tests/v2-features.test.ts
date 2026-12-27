@@ -117,7 +117,7 @@ describe('v2.0 · 「走 2 步」与足力健禁止回到出发格', () => {
 });
 
 describe('v2.0 · 普通操作「呐喊」与胜利点数', () => {
-  it('必须先进行至少 2 次普通攻击；普通攻击 + 补刀合计只算 1 次', () => {
+  it('呐喊门槛为 1 次普通攻击（v3.2 调整）；普通攻击 + 补刀合计只算 1 次', () => {
     const state = started([
       { skillId: 'finisher', at: '1a' },
       { skillId: 'flashlight', at: '6f' },
@@ -128,6 +128,12 @@ describe('v2.0 · 普通操作「呐喊」与胜利点数', () => {
       must(state, { type: 'flashlight', lineType: 'row', index: 0 });
     };
 
+    // 尚未进行普通攻击时不能呐喊。
+    const tooEarly = attempt(state, { type: 'shout' });
+    expect(tooEarly.ok).toBe(false);
+    if (!tooEarly.ok) expect(tooEarly.error).toContain('必须先进行至少 1 次普通攻击');
+    expect(p(state, 'p1').shoutStreak).toBe(0);
+
     // 一次普通攻击未命中触发补刀；补刀只算一次普通攻击序列，不额外计数。
     must(state, { type: 'normalAttack', target: c('2a') });
     expect(p(state, 'p1').normalAttacksPerformed).toBe(1);
@@ -135,17 +141,7 @@ describe('v2.0 · 普通操作「呐喊」与胜利点数', () => {
     expect(p(state, 'p1').normalAttacksPerformed).toBe(1);
     passOthers();
 
-    const tooEarly = attempt(state, { type: 'shout' });
-    expect(tooEarly.ok).toBe(false);
-    if (!tooEarly.ok) expect(tooEarly.error).toContain('必须先进行至少 2 次普通攻击');
-    expect(p(state, 'p1').shoutStreak).toBe(0);
-
-    // 第二次普通攻击（以及补刀）后达到 2 次，此时可以呐喊。
-    must(state, { type: 'normalAttack', target: c('2a') });
-    must(state, { type: 'finisherAttack', target: c('1b') });
-    expect(p(state, 'p1').normalAttacksPerformed).toBe(2);
-    passOthers();
-
+    // 只需 1 次普通攻击即可开始「呐喊」（连续第 2 次起才得分）。
     must(state, { type: 'shout' });
     expect(p(state, 'p1').shoutStreak).toBe(1);
     expect(p(state, 'p1').victoryPoints).toBe(0);
@@ -289,8 +285,8 @@ describe('v2.0 · 普通操作「呐喊」与胜利点数', () => {
       expect(chooseAction(obs, mulberry32(3), difficulty)).toEqual({ type: 'shout' });
     }
 
-    // 少一次普通攻击时，即使分数已满也不能选择呐喊。
-    p(aiState, 'p1').normalAttacksPerformed = 1;
+    // 一次普通攻击都没进行时（v3.2 起门槛为 1 次），即使分数已满也不能选择呐喊。
+    p(aiState, 'p1').normalAttacksPerformed = 0;
     const blockedObs = buildObservation(aiState, 'p1');
     for (const difficulty of ['easy', 'normal', 'hard'] as const) {
       expect(chooseAction(blockedObs, mulberry32(3), difficulty).type).not.toBe('shout');

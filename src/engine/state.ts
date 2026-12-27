@@ -17,8 +17,8 @@ export const SEARCH_AREA_LIMIT = 5;
 export const VICTORY_POINTS_TO_WIN = 3;
 /** 拥有「眩晕」的玩家需要达到该胜利点数才能直接获胜。 */
 export const STUN_VICTORY_POINTS_TO_WIN = 4;
-/** 必须至少进行过这么多次普通攻击才能「呐喊」（补刀不额外计数）。 */
-export const SHOUT_NORMAL_ATTACKS_REQUIRED = 2;
+/** 必须至少进行过这么多次普通攻击才能「呐喊」（补刀不额外计数）。v3.2 起只需 1 次。 */
+export const SHOUT_NORMAL_ATTACKS_REQUIRED = 1;
 
 /** 定制棋盘大小必须为 4~10 之间的偶数（4、6、8、10）。 */
 export function isValidBoardSize(size: number): boolean {
@@ -133,6 +133,27 @@ export type PublicEvent =
       playerId: string;
     }
   | { type: 'duel_start'; participants: string[] }
+  | {
+      /**
+       * 经典模式缩圈（v3.2，公开信息）：本批缩掉的格子与因此被淘汰的玩家。
+       * 所有仍存活的玩家都不可能位于这些格子上；被淘汰者位置即其所在被缩掉的格子。
+       */
+      type: 'shrink';
+      batchIndex: number;
+      removed: Coord[];
+      victims: Array<{ playerId: string; coord: Coord }>;
+    }
+  | {
+      /** 公开使用「无敌」：连续 turns 个自己的回合免疫伤害（含当前回合）。 */
+      type: 'invincible';
+      actorId: string;
+      turns: number;
+    }
+  | {
+      /** 某玩家刚结束一个自己的回合（含额外回合；眩晕跳过回合不算）：用于公开推导无敌剩余回合数。 */
+      type: 'own_turn_end';
+      actorId: string;
+    }
   | { type: 'duel_end'; survivorId: string | null };
 
 export type DuelState = {
@@ -207,6 +228,8 @@ export type PlayerState = {
   publicSkills: SkillId[];
   /** 尚未被公开揭示的秘密学习次数（≥0；用于对手观察中的“存在未知技能/未知强化”提示）。 */
   secretLearnCount: number;
+  /** 已结束的自己的回合数（含眩晕跳过回合与额外回合；用于经典模式缩圈的轮次与预警）。 */
+  turnsTaken: number;
   /** 连续使用普通操作 1「了」的自己的回合数（0~2）。 */
   consecutiveLeCount: number;
   /** 连续使用普通操作「呐喊」的自己的行动次数（任何其他行动都会清零）。 */
@@ -309,6 +332,9 @@ export type ReplaySnapshot = {
   duel: ReplayDuelSnapshot | null;
   /** 该步骤执行后仍在显示期内的公开临时标记（攻击「×」、阵亡位置公开一轮）。 */
   boardMarks: BoardMark[];
+  /** 经典模式缩圈（v3.2）：该步骤后主棋盘已缩掉的格子与下一批将缩掉的格子（旧分享回放可缺省）。 */
+  removedCells?: Coord[];
+  nextShrinkCells?: Coord[];
 };
 
 export type ReplayStepKind = 'pick' | 'duelPick' | 'action' | 'duelAction';
@@ -369,6 +395,12 @@ export type GameState = {
   replay: ReplayStep[];
   /** 公开棋盘临时标记：攻击格「×」与阵亡玩家位置公开（显示一轮）。 */
   boardMarks: BoardMark[];
+  /** 经典模式缩圈（v3.2）：主棋盘缩圈批次（逐层外→内，最终保留中央 2×2）。 */
+  shrinkBatches: Coord[][];
+  /** 已应用的缩圈批次数。 */
+  shrinkBatchesApplied: number;
+  /** 主棋盘上已被缩掉的格子（不可进入、不可停留；缩圈时站在其中的玩家被淘汰）。 */
+  removedCells: Coord[];
 };
 
 export type GameAction =

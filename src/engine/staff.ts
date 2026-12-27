@@ -63,7 +63,14 @@ export type StaffPublicEvent =
   | { type: 'staff_hit'; actorId: string; target: Coord; hitIds: string[] }
   | { type: 'staff_reveal'; playerId: string; coord: Coord }
   | { type: 'staff_forced_le'; playerId: string; destinations: Coord[]; died: boolean }
-  | { type: 'staff_craft'; actorId: string; target: Coord; exposedIds: string[] }
+  | {
+      type: 'staff_craft';
+      actorId: string;
+      target: Coord;
+      exposedIds: string[];
+      /** 制杖前该格是否为空地（空地制杖才会公开并强制同格其他玩家「了」；旧回放可缺省）。 */
+      wasEmpty?: boolean;
+    }
   | { type: 'staff_dismantle'; actorId: string; target: Coord; killedIds: string[] };
 
 export type StaffLogEntry = Omit<LogEntry, 'events'> & { events?: StaffPublicEvent[] };
@@ -1054,6 +1061,7 @@ export function applyStaffAction(state: StaffState, action: StaffAction): StaffE
           actorId: actor.id,
           target,
           exposedIds: affected.map((player) => player.id),
+          wasEmpty,
         },
       ]);
 

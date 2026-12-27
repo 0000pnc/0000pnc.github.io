@@ -32,9 +32,9 @@ import {
   staffCellOwners,
 } from '../engine/staff';
 import type { SharedReplay } from '../share/replayLink';
-import { renderBattleFxLayer, renderSpectateFxLayer, type SpectateFxMark } from './board';
 import { escapeHtml, cx } from './dom';
 import { buildStaffReplayBattleFx } from './modeFx';
+import { renderStaffFxLayer } from './staffFx';
 import { renderReplayDetailModal, replayPlayerTypeLabel } from './replayDetail';
 import { icon, SKILL_ICONS, type IconName } from './icons';
 import { colorVars, tokenMarkup } from './theme';
@@ -655,30 +655,6 @@ function staffSnapshotFromState(state: StaffState): StaffReplaySnapshot {
   };
 }
 
-function buildStaffSpectateFxMarks(snapshot: StaffReplaySnapshot, prev: StaffReplaySnapshot | null): SpectateFxMark[] {
-  const marks: SpectateFxMark[] = [];
-  for (const mark of snapshot.boardMarks) {
-    if (mark.kind === 'attack') marks.push({ coord: mark.coord, tone: 'attack' });
-    else if (mark.kind === 'curse') marks.push({ coord: mark.coord, tone: 'curse' });
-    else if (mark.kind === 'death') marks.push({ coord: mark.coord, tone: 'death' });
-  }
-  for (const player of snapshot.players) {
-    if (!player.position) continue;
-    const before = prev?.players.find((item) => item.id === player.id);
-    if (!before?.position || coordKey(before.position) !== coordKey(player.position)) {
-      marks.push({ coord: player.position, tone: 'move' });
-    }
-  }
-  const prevStaff = prev?.staff ?? {};
-  for (const coord of allCoords(3)) {
-    const key = coordKey(coord);
-    const before = prevStaff[key]?.length ?? 0;
-    const after = snapshot.staff[key]?.length ?? 0;
-    if (after !== before) marks.push({ coord, tone: 'staff' });
-  }
-  return marks;
-}
-
 /** 仅剩 AI 玩家时的自动对局观战视图：棋盘不遮挡，显示所有 AI 位置并播放每步操作动画。 */
 const STAFF_REPLAY_SKILLS_TEXT = STAFF_SKILL_IDS.map(
   (skillId) => `${SKILLS[skillId].name}∞`,
@@ -724,8 +700,11 @@ export function renderStaffSpectateView(state: StaffState, _ui: UiState): string
   const latest = steps.length > 0 ? steps[steps.length - 1] : null;
   const prev = steps.length > 1 ? steps[steps.length - 2] : null;
   const snapshot = latest ? latest.snapshot : staffSnapshotFromState(state);
-  const fxMarks = buildStaffSpectateFxMarks(snapshot, prev?.snapshot ?? null);
-  const fxHtml = renderSpectateFxLayer(fxMarks, 3, latest?.label);
+  // 观战与回放共用同一套与 3×3 格位对齐的专属动态效果（选位 / 制杖 / 拆杖 / 攻击 / 诅咒 / 移动）。
+  const spectateFx = latest
+    ? buildStaffReplayBattleFx(latest, prev?.snapshot ?? null, { publicAll: true })
+    : null;
+  const fxHtml = renderStaffFxLayer(spectateFx);
   const boardHtml = renderStaffBoard(
     { staff: snapshot.staff, boardMarks: snapshot.boardMarks, players: snapshot.players },
     {
@@ -837,10 +816,7 @@ export function renderStaffTurnView(state: StaffState, ui: UiState): string {
   let actionPanelHtml = '';
   let viewerId: string | null = null;
   // 刚结算的行动播放一次公开动态效果（制杖/拆杖/攻击/诅咒/击杀）；只含公开信息，不暴露隐藏位置。
-  const fxHtml =
-    ui.battleFx && !ui.battleFx.inDuel && ui.battleFx.boardSize === 3
-      ? renderBattleFxLayer(ui.battleFx, 3)
-      : '';
+  const fxHtml = renderStaffFxLayer(ui.battleFx);
 
   if (isForcedPhase) {
     const pending = state.pendingForcedLe[0];
@@ -1280,7 +1256,7 @@ export function renderStaffReplayModal(data: StaffReplayView, ui: UiState): stri
       tokens: snapshot.players
         .filter((player) => player.alive && player.position)
         .map((player) => ({ playerId: player.id })),
-      fxHtml: renderBattleFxLayer(replayFx, 3),
+      fxHtml: renderStaffFxLayer(replayFx),
     },
   );
 

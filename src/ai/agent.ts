@@ -57,6 +57,62 @@ function allCells(size: number): Coord[] {
   return cells;
 }
 
+// ---------------------------------------------------------------------------
+// v3.2 经典模式新规则辅助：缩圈（已缩掉格子 / 落点安全评分）与对手无敌（公开信息推导）
+// ---------------------------------------------------------------------------
+
+/** 对手是否处于「无敌」（公开事件推导：无敌期间任何攻击/诅咒都不会对其造成伤害）。 */
+function isInvincibleOpponent(opponent: PublicPlayerView): boolean {
+  return opponent.alive && opponent.invincibleTurns > 0;
+}
+
+/** 可被伤害的对手（排除无敌中的对手）；用于攻击/技能/诅咒候选生成与击杀估计。 */
+function hittableOpponents(opponents: PublicPlayerView[]): PublicPlayerView[] {
+  return opponents.filter((opponent) => !isInvincibleOpponent(opponent));
+}
+
+/** 经典模式缩圈：该格是否已被缩掉（仅主棋盘；死斗 2×2 棋盘不受缩圈影响）。 */
+function isRemovedCell(obs: Observation, coord: Coord): boolean {
+  if (obs.phase !== 'main') return false;
+  return obs.shrink.removedCells.some((cell) => sameCoord(cell, coord));
+}
+
+/** 两步移动（走 2 步 / 足力健走 2 格）是否存在不经过已缩掉格子的路径（落点本身也不能已被缩掉）。 */
+function hasSafeTwoStepPath(obs: Observation, origin: Coord, to: Coord): boolean {
+  if (isRemovedCell(obs, to)) return false;
+  if (obs.phase !== 'main' || obs.shrink.removedCells.length === 0) return true;
+  const size = obs.boardSize;
+  const originNeighbors = orthNeighbors(origin, size);
+  const middles = originNeighbors.filter(
+    (cell) => !sameCoord(cell, to) && manhattan(cell, to) === 1,
+  );
+  return middles.some((cell) => !isRemovedCell(obs, cell));
+}
+
+/**
+ * 经典模式缩圈：对某个落点 / 停留位置的评分（正数偏好，负数惩罚）。
+ * - 已缩掉的格子不可进入：返回极大惩罚（候选生成处也会过滤）；
+ * - 下一批将缩掉的格子：若缩圈迫在眉睫（本次行动后先于自己下次行动发生）则留在那里必被淘汰，重罚；
+ *   越接近缩圈惩罚越大，促使 AI 提前向安全区靠拢；
+ * - 不在下一批的格子（下一批之后仍安全）：在缩圈临近时给予少量安全加分。
+ */
+function shrinkPositionScore(obs: Observation, coord: Coord): number {
+  if (obs.phase !== 'main') return 0;
+  const shrink = obs.shrink;
+  if (shrink.nextRound === null || shrink.batchesLeft <= 0) return 0;
+  if (isRemovedCell(obs, coord)) return -1000;
+  const gap = shrink.nextRound - shrink.currentRound;
+  const inNext = shrink.nextShrinkCells.some((cell) => sameCoord(cell, coord));
+  if (inNext) {
+    if (gap <= 1) return -60; // 行动结束后缩圈立即 / 先于自己下次行动发生：留在该格 = 被淘汰
+    if (gap === 2) return -9; // 还有一次行动机会逃离
+    if (gap === 3) return -3.5;
+    if (gap <= 5) return -1.2;
+    return -0.35;
+  }
+  return gap <= 2 ? 0.45 : 0.12;
+}
+
 function orthNeighbors(coord: Coord, size: number): Coord[] {
   const candidates: Coord[] = [
     { row: coord.row - 1, col: coord.col },
@@ -399,7 +455,7 @@ function shoutSafety(obs: Observation, opponents: PublicPlayerView[]): {
 
 function shoutCandidate(obs: Observation, opponents: PublicPlayerView[]): ScoredAction | null {
   if (obs.phase !== 'main') return null;
-  // 规则：必须先进行过至少 2 次普通攻击（补刀不额外计数）才能呐喊。
+  // 规则：必须进行过至少 SHOUT_NORMAL_ATTACKS_REQUIRED 次普通攻击（补刀不额外计数）才能呐喊（v3.2 起为 1 次）。
   if (obs.self.normalAttacksPerformed < SHOUT_NORMAL_ATTACKS_REQUIRED) return null;
   const info = shoutSafety(obs, opponents);
   if (!info.winNow && (!info.safe || hasShoutThreat(opponents))) return null;
@@ -602,9 +658,11 @@ function movementScore(
     approach -= 0.3 * priority * (totalDistance / belief.candidates.length);
   }
 
+  // 经典模式缩圈（v3.2）：留在即将缩掉的格子会被淘汰，提前向下一批安全区靠拢。
+  const shrink = shrinkPositionScore(obs, destination);
   if (sameCoord(destination, pos)) {
     // 原地/折返：基础分较低；同样要计入与已知/推测敌人的距离，否则会原地绕圈。
-    return base * 0.55 + center * 0.12 - samePresence * 1.4 + approach;
+    return base * 0.55 + center * 0.12 - samePresence * 1.4 + approach + shrink;
   }
 
   // 走到敌人可能所在的格子（重叠）有风险：对方可能反手攻击自己所在格；
@@ -615,7 +673,8 @@ function movementScore(
     adjacencyExact * 1.2 -
     samePresence * 1.8 +
     center * 0.2 +
-    approach
+    approach +
+    shrink
   );
 }
 
@@ -637,6 +696,7 @@ function candidatesForLe(obs: Observation, opponents: PublicPlayerView[]): Score
   if (self.consecutiveLeCount >= 2) return candidates;
 
   for (const destination of orthNeighbors(pos, obs.boardSize)) {
+    if (isRemovedCell(obs, destination)) continue; // 已缩掉的格子不可进入
     addCandidate(
       candidates,
       { type: 'le', to: destination },
@@ -652,6 +712,7 @@ function candidatesForLe(obs: Observation, opponents: PublicPlayerView[]): Score
     !self.footStrengthUsedLastTurn
   ) {
     for (const destination of walkTwoDestinations(pos, obs.boardSize)) {
+      if (!hasSafeTwoStepPath(obs, pos, destination)) continue;
       addCandidate(
         candidates,
         { type: 'le', to: destination, footStrengthTwo: true },
@@ -675,6 +736,7 @@ function candidatesForWalkTwo(
   const ownCellExact = exactOpponentsIn(obs, [pos], opponents);
 
   for (const destination of walkTwoDestinations(pos, obs.boardSize)) {
+    if (!hasSafeTwoStepPath(obs, pos, destination)) continue; // 落点或两条必经中间格均已被缩掉
     let score = movementScore(obs, destination, 0.62, opponents);
     // 走 2 步会公开出发点；略低于「了」的隐蔽性。
     if (isReturnSpear) {
@@ -699,6 +761,7 @@ function candidatesForSprint(
   const base = self.consecutiveLeCount >= 2 ? 0.7 : 0.42;
   for (const destination of allCells(obs.boardSize)) {
     if (manhattan(pos, destination) > 6) continue;
+    if (isRemovedCell(obs, destination)) continue; // 已缩掉的格子不可进入
     addCandidate(
       candidates,
       { type: 'sprint', to: destination },
@@ -717,15 +780,18 @@ function candidatesForNormalAttack(
   const candidates: ScoredAction[] = [];
   const size = obs.boardSize;
   const targets = [pos, ...orthNeighbors(pos, size)];
+  // 处于「无敌」的对手不会受到伤害：不把攻击浪费在他们身上（只统计可被伤害的对手）。
+  const hittable = hittableOpponents(opponents);
 
   for (const target of targets) {
+    if (isRemovedCell(obs, target)) continue; // 已缩掉的格子不可能有玩家
     const isOwnCell = sameCoord(target, pos);
-    const presence = expectedOpponentsIn(obs, [target], opponents);
-    const exact = exactOpponentsIn(obs, [target], opponents);
+    const presence = expectedOpponentsIn(obs, [target], hittable);
+    const exact = exactOpponentsIn(obs, [target], hittable);
 
     if (isOwnCell) {
       // 攻击自己所在格：格内有其他玩家时击杀对方且自己存活；无其他玩家时自杀（无敌可挡）。
-      // 只有在有较确定把握时才这么做。
+      // 只有在有较确定把握时才这么做（若格内只可能有处于无敌的对手，不视为有效目标）。
       if (presence >= 0.45 || exact > 0) {
         const score = 6.2 + presence * 4 + exact * 3;
         addCandidate(candidates, { type: 'normalAttack', target }, score);
@@ -843,12 +909,15 @@ function candidatesForSkills(
   if (!pos) return candidates;
   const size = obs.boardSize;
   const hasTargets = opponents.length > 0;
+  // 处于「无敌」的对手不会受到伤害：攻击类技能只针对可被伤害的对手（不浪费技能次数）。
+  const hittable = hittableOpponents(opponents);
 
   // 金刀：斜对角相邻 1 格
   if (canUseOwnedSkill(obs, 'goldenBlade')) {
     for (const target of diagonalNeighbors(pos, size)) {
-      const presence = expectedOpponentsIn(obs, [target], opponents);
-      const exact = exactOpponentsIn(obs, [target], opponents);
+      if (isRemovedCell(obs, target)) continue;
+      const presence = expectedOpponentsIn(obs, [target], hittable);
+      const exact = exactOpponentsIn(obs, [target], hittable);
       if (presence >= 0.2 || exact > 0) {
         addCandidate(
           candidates,
@@ -862,9 +931,10 @@ function candidatesForSkills(
   // 弓箭：任意一格。只射有较高概率命中或确切已知的目标格。
   if (canUseOwnedSkill(obs, 'bow')) {
     for (const target of allCells(size)) {
+      if (isRemovedCell(obs, target)) continue;
       const isOwnCell = sameCoord(target, pos);
-      const presence = expectedOpponentsIn(obs, [target], opponents);
-      const exact = exactOpponentsIn(obs, [target], opponents);
+      const presence = expectedOpponentsIn(obs, [target], hittable);
+      const exact = exactOpponentsIn(obs, [target], hittable);
       if (exact > 0) {
         addCandidate(candidates, { type: 'bow', target }, 5.0 + 7 * presence + exact * 3);
       } else if (presence >= 0.3) {
@@ -874,18 +944,18 @@ function candidatesForSkills(
     }
   }
 
-  // 重击：周围 8 格（不含自己格）
+  // 重击：周围 8 格（不含自己格；已缩掉的格子不可能有玩家，不计入覆盖）
   if (canUseOwnedSkill(obs, 'heavyStrike')) {
     const cells: Coord[] = [];
     for (let dr = -1; dr <= 1; dr += 1) {
       for (let dc = -1; dc <= 1; dc += 1) {
         if (dr === 0 && dc === 0) continue;
         const coord = { row: pos.row + dr, col: pos.col + dc };
-        if (inside(coord, size)) cells.push(coord);
+        if (inside(coord, size) && !isRemovedCell(obs, coord)) cells.push(coord);
       }
     }
-    const presence = expectedOpponentsIn(obs, cells, opponents);
-    const exact = exactOpponentsIn(obs, cells, opponents);
+    const presence = expectedOpponentsIn(obs, cells, hittable);
+    const exact = exactOpponentsIn(obs, cells, hittable);
     if (presence >= 0.5 || exact > 0) {
       addCandidate(
         candidates,
@@ -901,12 +971,12 @@ function candidatesForSkills(
     for (const direction of DIRECTIONS) {
       for (const distance of [1, 2]) {
         const coord = stepAlong(pos, direction, distance);
-        if (inside(coord, size)) cells.push(coord);
+        if (inside(coord, size) && !isRemovedCell(obs, coord)) cells.push(coord);
       }
     }
-    const presence = expectedOpponentsIn(obs, cells, opponents);
-    const exact = exactOpponentsIn(obs, cells, opponents);
-    if (presence >= 0.5 || exact > 0) {
+    const presence = expectedOpponentsIn(obs, cells, hittable);
+    const exact = exactOpponentsIn(obs, cells, hittable);
+    if (cells.length > 0 && (presence >= 0.5 || exact > 0)) {
       addCandidate(
         candidates,
         { type: 'spikes' },
@@ -921,11 +991,11 @@ function candidatesForSkills(
       const cells: Coord[] = [];
       for (let distance = 1; distance <= 3; distance += 1) {
         const coord = stepAlong(pos, direction, distance);
-        if (inside(coord, size)) cells.push(coord);
+        if (inside(coord, size) && !isRemovedCell(obs, coord)) cells.push(coord);
       }
       if (cells.length === 0) continue;
-      const presence = expectedOpponentsIn(obs, cells, opponents);
-      const exact = exactOpponentsIn(obs, cells, opponents);
+      const presence = expectedOpponentsIn(obs, cells, hittable);
+      const exact = exactOpponentsIn(obs, cells, hittable);
       if (presence >= 0.5 || exact > 0) {
         addCandidate(
           candidates,
@@ -937,13 +1007,14 @@ function candidatesForSkills(
   }
 
   // 诅咒：任一格，格内其他存活玩家各扣 0.5（hp≤0.5 时致死）；同格有其他玩家时自己不受影响。
+  // 无敌中的对手不受诅咒影响，不计入诅咒价值。
   if (canUseOwnedSkill(obs, 'curse')) {
     for (const target of allCells(size)) {
+      if (isRemovedCell(obs, target)) continue;
       const isOwnCell = sameCoord(target, pos);
       let value = 0;
       let exactHere = 0;
-      for (const opponent of opponents) {
-        if (!opponent.alive) continue;
+      for (const opponent of hittable) {
         const p = probabilityAt(obs, opponent.id, target);
         if (p <= 0) continue;
         value += p * (opponent.hp <= 0.5 ? 3.0 : 1.2);
@@ -955,7 +1026,7 @@ function candidatesForSkills(
       if (value <= 0.05) continue;
       if (isOwnCell && exactHere === 0 && probabilityInCells(obs, obs.selfId, [target]) > 0) {
         // 诅咒自己格且无其他玩家时自己扣 0.5；只有在有较大把握格内有敌人时才冒险/出手。
-        const enemyPresence = expectedOpponentsIn(obs, [target], opponents);
+        const enemyPresence = expectedOpponentsIn(obs, [target], hittable);
         if (enemyPresence < 0.5) continue;
       }
       addCandidate(
@@ -1129,9 +1200,13 @@ function cellAttackEffects(
   target: Coord,
   pos: Coord,
 ): HardActionEffects {
-  const perOpponent = opponents.map((opponent) => probabilityAt(obs, opponent.id, target));
+  // 无敌中的对手免疫伤害：击杀概率为 0（但格内存在无敌对手时仍会挡下对自己的反伤）。
+  const rawPresence = opponents.map((opponent) => probabilityAt(obs, opponent.id, target));
+  const perOpponent = opponents.map((opponent, index) =>
+    isInvincibleOpponent(opponent) ? 0 : rawPresence[index],
+  );
   const selfDeathProb = sameCoord(target, pos)
-    ? clamp01(1 - perOpponent.reduce((sum, p) => sum + p, 0))
+    ? clamp01(1 - rawPresence.reduce((sum, p) => sum + p, 0))
     : 0;
   return {
     killed: perOpponent,
@@ -1148,7 +1223,9 @@ function areaEffects(
   cells: Coord[],
 ): HardActionEffects {
   return {
-    killed: opponents.map((opponent) => probabilityInCells(obs, opponent.id, cells)),
+    killed: opponents.map((opponent) =>
+      isInvincibleOpponent(opponent) ? 0 : probabilityInCells(obs, opponent.id, cells),
+    ),
     damaged: opponents.map(() => 0),
     selfDeathProb: 0,
     selfDamageProb: 0,
@@ -1164,10 +1241,10 @@ function curseEffects(
 ): HardActionEffects {
   const perOpponent = opponents.map((opponent) => probabilityAt(obs, opponent.id, target));
   const killed = opponents.map((opponent, index) =>
-    opponent.hp <= 0.5 ? perOpponent[index] : 0,
+    isInvincibleOpponent(opponent) ? 0 : opponent.hp <= 0.5 ? perOpponent[index] : 0,
   );
   const damaged = opponents.map((opponent, index) =>
-    opponent.hp <= 0.5 ? 0 : perOpponent[index],
+    isInvincibleOpponent(opponent) ? 0 : opponent.hp <= 0.5 ? 0 : perOpponent[index],
   );
   let selfDeathProb = 0;
   let selfDamageProb = 0;
@@ -1269,11 +1346,17 @@ function actionSurvivalPenalty(ctx: HardContext, action: GameAction): number {
  */
 function possibleOpponentCellKeys(obs: Observation, opponents: PublicPlayerView[]): Set<string> | null {
   const keys = new Set<string>();
+  const removed = obs.phase === 'main' ? obs.shrink.removedCells : [];
   for (const opponent of opponents) {
     if (!opponent.alive) continue;
+    // 处于「无敌」的对手不会受到伤害：不把攻击/诅咒浪费在他们可能所在（且只可能在他们）的格子上。
+    if (isInvincibleOpponent(opponent)) continue;
     const belief = beliefOf(obs, opponent.id);
     if (!belief.candidates) return null;
-    for (const cell of belief.candidates) keys.add(coordKey(cell));
+    for (const cell of belief.candidates) {
+      if (removed.some((gone) => sameCoord(gone, cell))) continue; // 已缩掉的格子不可能有存活玩家
+      keys.add(coordKey(cell));
+    }
   }
   return keys;
 }
@@ -1590,6 +1673,9 @@ function hardScoreAction(
     approach -= 0.5 * priority * (total / belief.candidates.length);
   }
   score += approach + 0.16 * centrality(ourPosAfter, size);
+  // 经典模式缩圈（v3.2）：停留在即将缩掉的格子会被淘汰；提前向下一批安全区靠拢。
+  // 攻击/信息行动不会改变位置，因此若当前就站在危险格上，这一项会推动 AI 先逃离。
+  score += shrinkPositionScore(obs, ourPosAfter);
   if (inDuel && (action.type === 'le' || action.type === 'walkTwo')) {
     const overlapProb = clamp01(expectedOpponentsIn(obs, [ourPosAfter], opponents));
     score -= overlapProb * 3.0;
@@ -1643,7 +1729,9 @@ function actionKilledProbabilities(ctx: HardContext, action: GameAction): number
     case 'finisherAttack':
     case 'goldenBlade':
     case 'bow':
-      return opponents.map((opponent) => probabilityAt(obs, opponent.id, action.target));
+      return opponents.map((opponent) =>
+        isInvincibleOpponent(opponent) ? 0 : probabilityAt(obs, opponent.id, action.target),
+      );
     case 'heavyStrike': {
       const cells: Coord[] = [];
       for (let dr = -1; dr <= 1; dr += 1) {
@@ -1675,7 +1763,9 @@ function actionKilledProbabilities(ctx: HardContext, action: GameAction): number
     }
     case 'curse':
       return opponents.map((opponent) =>
-        opponent.hp <= 0.5 ? probabilityAt(obs, opponent.id, action.target) : 0,
+        !isInvincibleOpponent(opponent) && opponent.hp <= 0.5
+          ? probabilityAt(obs, opponent.id, action.target)
+          : 0,
       );
     default:
       return opponents.map(() => 0);
@@ -3325,31 +3415,37 @@ function hardMainCandidates(
   const { pos, size, invincibleActive } = ctx;
   const self = obs.self;
   const candidates: HardCandidate[] = [];
+  // 处于「无敌」的对手不会受到伤害：攻击/技能候选只考虑可被伤害的对手（避免浪费一步）。
+  const hittable = hittableOpponents(opponents);
 
-  // 普通攻击：自己所在格与上下左右相邻格（有命中可能就纳入评估）
+  // 普通攻击：自己所在格与上下左右相邻格（有命中可能就纳入评估；已缩掉的格子与无敌对手不纳入）
   for (const target of [pos, ...orthNeighbors(pos, size)]) {
-    const presence = expectedOpponentsIn(obs, [target], opponents);
+    if (isRemovedCell(obs, target)) continue;
+    const presence = expectedOpponentsIn(obs, [target], hittable);
     if (presence > 0.02) candidates.push({ action: { type: 'normalAttack', target } });
   }
 
-  // 了 / 足力健
+  // 了 / 足力健（已缩掉的格子不可进入；走 2 格还需存在不经过已缩掉格子的路径）
   if (self.consecutiveLeCount < 2) {
     for (const destination of orthNeighbors(pos, size)) {
+      if (isRemovedCell(obs, destination)) continue;
       candidates.push({ action: { type: 'le', to: destination } });
     }
     if (selfHasSkill(obs, 'footStrength') && !self.footStrengthUsedLastTurn) {
       for (const destination of walkTwoDestinations(pos, size)) {
+        if (!hasSafeTwoStepPath(obs, pos, destination)) continue;
         candidates.push({ action: { type: 'le', to: destination, footStrengthTwo: true } });
       }
     }
   }
 
-  // 走 2 步（不能回到出发格）
+  // 走 2 步（不能回到出发格；落点与必经中间格都不能已被缩掉）
   for (const destination of walkTwoDestinations(pos, size)) {
+    if (!hasSafeTwoStepPath(obs, pos, destination)) continue;
     candidates.push({ action: { type: 'walkTwo', to: destination } });
   }
 
-  // 呐喊：需先进行至少 2 次普通攻击；可直接凑满所需点数获胜，或安全局面攒分。
+  // 呐喊：需先进行至少 SHOUT_NORMAL_ATTACKS_REQUIRED 次普通攻击；可直接凑满所需点数获胜，或安全局面攒分。
   if (obs.phase === 'main' && self.normalAttacksPerformed >= SHOUT_NORMAL_ATTACKS_REQUIRED) {
     const shoutInfo = shoutSafety(obs, opponents);
     if (shoutInfo.winNow || (shoutInfo.safe && !hasShoutThreat(opponents))) {
@@ -3357,10 +3453,10 @@ function hardMainCandidates(
     }
   }
 
-  // 疾跑
+  // 疾跑（落点不能已被缩掉）
   if (selfCanUseSkill(obs, 'sprint')) {
     for (const destination of allCells(size)) {
-      if (manhattan(pos, destination) <= 6) {
+      if (manhattan(pos, destination) <= 6 && !isRemovedCell(obs, destination)) {
         candidates.push({ action: { type: 'sprint', to: destination } });
       }
     }
@@ -3374,10 +3470,11 @@ function hardMainCandidates(
     candidates.push({ action: infoCandidate.action, infoValue: infoCandidate.score });
   }
 
-  // 金刀：斜对角相邻格
+  // 金刀：斜对角相邻格（已缩掉的格子与只会命中无敌对手的格子不纳入）
   if (canUseOwnedSkill(obs, 'goldenBlade')) {
     for (const target of diagonalNeighbors(pos, size)) {
-      if (expectedOpponentsIn(obs, [target], opponents) > 0.02) {
+      if (isRemovedCell(obs, target)) continue;
+      if (expectedOpponentsIn(obs, [target], hittable) > 0.02) {
         candidates.push({ action: { type: 'goldenBlade', target } });
       }
     }
@@ -3386,25 +3483,28 @@ function hardMainCandidates(
   // 弓箭：任意有命中可能的格子
   if (canUseOwnedSkill(obs, 'bow')) {
     for (const target of allCells(size)) {
-      if (expectedOpponentsIn(obs, [target], opponents) > 0.02) {
+      if (isRemovedCell(obs, target)) continue;
+      if (expectedOpponentsIn(obs, [target], hittable) > 0.02) {
         candidates.push({ action: { type: 'bow', target } });
       }
     }
   }
 
   // 重击 / 尖刺 / 大压：需要覆盖范围内有足够对手可能性才纳入，避免开局盲目交技能并公开自己位置。
+  // 已缩掉的格子不可能有玩家，不计入覆盖；无敌中的对手不计入。
   const nearby8: Coord[] = [];
   for (let dr = -1; dr <= 1; dr += 1) {
     for (let dc = -1; dc <= 1; dc += 1) {
       if (dr === 0 && dc === 0) continue;
       const coord = { row: pos.row + dr, col: pos.col + dc };
-      if (inside(coord, size)) nearby8.push(coord);
+      if (inside(coord, size) && !isRemovedCell(obs, coord)) nearby8.push(coord);
     }
   }
   if (canUseOwnedSkill(obs, 'heavyStrike')) {
     if (
-      expectedOpponentsIn(obs, nearby8, opponents) >= 0.4 ||
-      exactOpponentsIn(obs, nearby8, opponents) > 0
+      nearby8.length > 0 &&
+      (expectedOpponentsIn(obs, nearby8, hittable) >= 0.4 ||
+        exactOpponentsIn(obs, nearby8, hittable) > 0)
     ) {
       candidates.push({ action: { type: 'heavyStrike' } });
     }
@@ -3414,12 +3514,13 @@ function hardMainCandidates(
     for (const direction of DIRECTIONS) {
       for (const distance of [1, 2]) {
         const coord = stepAlong(pos, direction, distance);
-        if (inside(coord, size)) cross.push(coord);
+        if (inside(coord, size) && !isRemovedCell(obs, coord)) cross.push(coord);
       }
     }
     if (
-      expectedOpponentsIn(obs, cross, opponents) >= 0.35 ||
-      exactOpponentsIn(obs, cross, opponents) > 0
+      cross.length > 0 &&
+      (expectedOpponentsIn(obs, cross, hittable) >= 0.35 ||
+        exactOpponentsIn(obs, cross, hittable) > 0)
     ) {
       candidates.push({ action: { type: 'spikes' } });
     }
@@ -3429,22 +3530,23 @@ function hardMainCandidates(
       const cells: Coord[] = [];
       for (let distance = 1; distance <= 3; distance += 1) {
         const coord = stepAlong(pos, direction, distance);
-        if (inside(coord, size)) cells.push(coord);
+        if (inside(coord, size) && !isRemovedCell(obs, coord)) cells.push(coord);
       }
       if (
         cells.length > 0 &&
-        (expectedOpponentsIn(obs, cells, opponents) >= 0.35 ||
-          exactOpponentsIn(obs, cells, opponents) > 0)
+        (expectedOpponentsIn(obs, cells, hittable) >= 0.35 ||
+          exactOpponentsIn(obs, cells, hittable) > 0)
       ) {
         candidates.push({ action: { type: 'crush', direction } });
       }
     }
   }
 
-  // 诅咒：只评估自己所在格与有对手可能性的格子
+  // 诅咒：只评估自己所在格与有（可被伤害的）对手可能性的格子；已缩掉的格子不可能有玩家
   if (canUseOwnedSkill(obs, 'curse')) {
     for (const target of allCells(size)) {
-      if (sameCoord(target, pos) || expectedOpponentsIn(obs, [target], opponents) > 0.02) {
+      if (isRemovedCell(obs, target) && !sameCoord(target, pos)) continue;
+      if (sameCoord(target, pos) || expectedOpponentsIn(obs, [target], hittable) > 0.02) {
         candidates.push({ action: { type: 'curse', target } });
       }
     }
@@ -3465,19 +3567,19 @@ function hardMainCandidates(
 
   // 领域：双人局只有确切知道对手在 3×3 内才主动开死斗（避免把先手优势赌在随机站位上）；
   // 多人局在 3×3 内至少有较高概率存在对手（期望 ≥ 0.75）时才考虑。
-  if (canUseOwnedSkill(obs, 'domain') && opponents.length > 0) {
+  if (canUseOwnedSkill(obs, 'domain') && hittable.length > 0) {
     const cells: Coord[] = [];
     for (let dr = -1; dr <= 1; dr += 1) {
       for (let dc = -1; dc <= 1; dc += 1) {
         const coord = { row: pos.row + dr, col: pos.col + dc };
-        if (inside(coord, size)) cells.push(coord);
+        if (inside(coord, size) && !isRemovedCell(obs, coord)) cells.push(coord);
       }
     }
     let anyNearby = 0;
-    for (const opponent of opponents) {
+    for (const opponent of hittable) {
       anyNearby += probabilityInCells(obs, opponent.id, cells);
     }
-    const exact = exactOpponentsIn(obs, cells, opponents);
+    const exact = exactOpponentsIn(obs, cells, hittable);
     if (exact > 0 || anyNearby >= 0.55) {
       candidates.push({ action: { type: 'domain' } });
     }
@@ -3550,19 +3652,24 @@ function chooseHardDuelAction(obs: Observation, rng: Rng): GameAction {
   const { pos, size, invincibleActive } = ctx;
   const self = obs.self;
   const candidates: GameAction[] = [];
+  // 无敌中的对手不会受到伤害：不把死斗中的普通攻击浪费在他们身上。
+  const hittable = hittableOpponents(opponents);
 
   for (const target of [pos, ...orthNeighbors(pos, size)]) {
-    const presence = expectedOpponentsIn(obs, [target], opponents);
+    if (isRemovedCell(obs, target)) continue;
+    const presence = expectedOpponentsIn(obs, [target], hittable);
     if (presence > 0.02 || (sameCoord(target, pos) && invincibleActive)) {
       candidates.push({ type: 'normalAttack', target });
     }
   }
   if (self.consecutiveLeCount < 2) {
     for (const destination of orthNeighbors(pos, size)) {
+      if (isRemovedCell(obs, destination)) continue;
       candidates.push({ type: 'le', to: destination });
     }
   }
   for (const destination of walkTwoDestinations(pos, size)) {
+    if (!hasSafeTwoStepPath(obs, pos, destination)) continue;
     candidates.push({ type: 'walkTwo', to: destination });
   }
 
@@ -3607,10 +3714,13 @@ function chooseHardFinisherAction(obs: Observation, rng: Rng): GameAction {
 
   const declineScore = hardEffectsForAction(ctx, { type: 'declineFinisher' }, 0, 0);
   const scored: ScoredAction[] = [];
-  const possible = possibleOpponentCellKeys(obs, opponents);
+  // 补刀也只能对可被伤害的对手使用（无敌中的对手不会受伤）。
+  const hittable = hittableOpponents(opponents);
+  const possible = possibleOpponentCellKeys(obs, hittable);
   for (const target of [pos, ...orthNeighbors(pos, size)]) {
+    if (isRemovedCell(obs, target)) continue;
     if (possible && !possible.has(coordKey(target))) continue;
-    const presence = expectedOpponentsIn(obs, [target], opponents);
+    const presence = expectedOpponentsIn(obs, [target], hittable);
     if (presence <= 0.02) continue;
     const action: GameAction = { type: 'finisherAttack', target };
     const score = hardEffectsForAction(ctx, action, 0, 0.6);
@@ -3680,9 +3790,10 @@ function chooseEasyMainAction(obs: Observation, rng: Rng): GameAction {
     .map((candidate) => ({
       action: candidate.action,
       score:
-        candidate.action.type === 'normalAttack' || candidate.action.type === 'shout'
+        (candidate.action.type === 'normalAttack' || candidate.action.type === 'shout'
           ? candidate.score
-          : candidate.score * (candidate.action.type === 'le' ? 0.28 : 0.14),
+          : candidate.score * (candidate.action.type === 'le' ? 0.28 : 0.14)) +
+        (ctx ? shrinkPositionScore(obs, actionResultPosition(ctx, candidate.action)) : 0),
     }));
   if (candidates.length === 0) return chooseMainAction(obs, rng);
   if (rand(rng) < 0.12) {
@@ -3734,14 +3845,17 @@ function chooseFinisherAction(obs: Observation, rng: Rng): GameAction {
   if (!pos) return { type: 'declineFinisher' };
   const opponents = aliveOpponents(obs);
   const candidates: ScoredAction[] = [];
-  const possible = possibleOpponentCellKeys(obs, opponents);
+  // 补刀不浪费在无敌中的对手或已缩掉的格子上。
+  const hittable = hittableOpponents(opponents);
+  const possible = possibleOpponentCellKeys(obs, hittable);
 
   const targets = [pos, ...orthNeighbors(pos, obs.boardSize)];
   for (const target of targets) {
+    if (isRemovedCell(obs, target)) continue;
     if (possible && !possible.has(coordKey(target))) continue;
     const isOwnCell = sameCoord(target, pos);
-    const presence = expectedOpponentsIn(obs, [target], opponents);
-    const exact = exactOpponentsIn(obs, [target], opponents);
+    const presence = expectedOpponentsIn(obs, [target], hittable);
+    const exact = exactOpponentsIn(obs, [target], hittable);
     if (isOwnCell) {
       if (presence >= 0.5 || exact > 0) {
         addCandidate(
@@ -3790,7 +3904,11 @@ function chooseMainAction(obs: Observation, rng: Rng): GameAction {
   const filtered = ctx ? filterCandidatesByPossibleSet(ctx, raw) : raw;
   const candidates = (filtered.length > 0 ? filtered : raw).map((candidate) => ({
     action: candidate.action,
-    score: candidate.score - (ctx ? actionSurvivalPenalty(ctx, candidate.action) : 0),
+    score:
+      candidate.score -
+      (ctx ? actionSurvivalPenalty(ctx, candidate.action) : 0) +
+      // 经典模式缩圈：留在即将缩掉的格子会被淘汰，提前进入下一批安全区。
+      (ctx ? shrinkPositionScore(obs, actionResultPosition(ctx, candidate.action)) : 0),
   }));
   return pickBest(candidates, rng);
 }
@@ -3878,12 +3996,15 @@ export function emergencyActions(obs: Observation): GameAction[] {
   const pos = obs.self.activePosition;
   const size = obs.boardSize;
   if (pos) {
+    // 紧急回退同样避开已被缩掉的格子（落点与两步路径）。
     if (obs.self.consecutiveLeCount < 2) {
       for (const destination of orthNeighbors(pos, size)) {
+        if (isRemovedCell(obs, destination)) continue;
         fallback.push({ type: 'le', to: destination });
       }
     }
     for (const destination of walkTwoDestinations(pos, size)) {
+      if (!hasSafeTwoStepPath(obs, pos, destination)) continue;
       fallback.push({ type: 'walkTwo', to: destination });
     }
   }

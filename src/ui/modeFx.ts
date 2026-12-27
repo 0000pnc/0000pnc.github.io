@@ -379,9 +379,11 @@ export function buildStaffReplayBattleFx(
     };
   }
   if (from && to && coordKey(from) !== coordKey(to)) {
+    // 区分「了」与「走 2 步」：普通「了」、强制「了」标签以「了」/「强制『了』」开头，走 2 步以「走 2 步」开头。
+    const isWalkTwo = /^走\s*2\s*步/.test(step.label.trim());
     return {
       ...base,
-      actionType: step.kind === 'forcedLe' ? 'le' : 'walkTwo',
+      actionType: isWalkTwo ? 'walkTwo' : 'le',
       from,
       to,
       cells: [{ ...to }],

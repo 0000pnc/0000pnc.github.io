@@ -36,6 +36,7 @@ import {
   requirePlayer,
 } from '../engine/state';
 import { requiredVictoryPointsFor } from '../engine/skillRules';
+import { SHRINK_INITIAL_ROUNDS, SHRINK_ROUND_STEP } from '../engine/shrink';
 
 export type ViewPhase = 'picking' | 'main' | 'duelPicking' | 'duel' | 'gameOver';
 
@@ -68,9 +69,30 @@ export type PublicPlayerView = {
   victoryPointsToWin: number;
   /** 已进行过的普通攻击次数（公开日志可推导；补刀不额外计数）。 */
   normalAttacksPerformed: number;
+  /**
+   * 剩余无敌回合数（v3.2 公开信息：使用「无敌」会公开宣布连续 5 个自己的回合免疫伤害，
+   * 每个自己的回合结束公开可数；0 表示未处于无敌）。无敌期间攻击/诅咒该玩家不会造成伤害。
+   */
+  invincibleTurns: number;
   isSelf: boolean;
   isAi: boolean;
   inDuel: boolean;
+};
+
+/** 经典模式缩圈（公开信息，主棋盘）。 */
+export type ShrinkObservation = {
+  /** 主棋盘上已被缩掉的格子。 */
+  removedCells: Coord[];
+  /** 下一批将缩掉的格子（无剩余批次时为空）。 */
+  nextShrinkCells: Coord[];
+  /** 尚未应用的缩圈批次数。 */
+  batchesLeft: number;
+  /** 当前轮号（按主行动顺序首位存活玩家的回合数计）。 */
+  currentRound: number;
+  /** 下一批缩圈对应的轮号；null 表示缩圈已全部完成。 */
+  nextRound: number | null;
+  /** 首位存活玩家（每一轮从其回合开始）。 */
+  leaderId: string | null;
 };
 
 export type SelfObservation = {
@@ -146,6 +168,8 @@ export type Observation = {
   pendingFinisher: boolean;
   /** 自己是否处于击杀奖励待领取状态（需先秘密学习技能或放弃，然后继续行动）。 */
   pendingKillReward: boolean;
+  /** 经典模式缩圈公开信息（死斗 2×2 棋盘不受缩圈影响，removedCells 仍为当前主棋盘状态）。 */
+  shrink: ShrinkObservation;
 };
 
 // ---------------------------------------------------------------------------
@@ -158,6 +182,8 @@ type Tracker = {
   duel: Map<string, PositionBelief>;
   /** 主棋盘尺寸（N×N）。 */
   mainSize: number;
+  /** 公开推导的无敌剩余回合数（使用「无敌」时设为 5，每个自己的回合结束 -1）。 */
+  invincible: Map<string, number>;
 };
 
 function unknownBelief(): PositionBelief {
@@ -362,6 +388,31 @@ function applyEvent(state: GameState, tracker: Tracker, event: PublicEvent): voi
       tracker.duel = new Map();
       return;
     }
+
+    case 'invincible': {
+      tracker.invincible.set(event.actorId, Math.max(0, event.turns));
+      return;
+    }
+
+    case 'own_turn_end': {
+      const remaining = tracker.invincible.get(event.actorId) ?? 0;
+      if (remaining > 0) tracker.invincible.set(event.actorId, remaining - 1);
+      return;
+    }
+
+    case 'shrink': {
+      // 缩圈：被缩掉的格子不可能有存活玩家（victims 已在此淘汰）；从所有可能位置中排除这些格子。
+      const removed = new Set(event.removed.map(coordKey));
+      for (const [playerId, belief] of tracker.main) {
+        if (!belief.candidates) continue;
+        const remaining = belief.candidates.filter((coord) => !removed.has(coordKey(coord)));
+        tracker.main.set(playerId, { candidates: remaining, exact: remaining.length === 1 });
+      }
+      for (const victim of event.victims) {
+        tracker.main.set(victim.playerId, { candidates: [{ ...victim.coord }], exact: true });
+      }
+      return;
+    }
   }
 }
 
@@ -372,6 +423,7 @@ function replayPublicEvidence(state: GameState): Tracker {
     main: new Map(),
     duel: new Map(),
     mainSize: state.boardSize,
+    invincible: new Map(),
   };
   for (const entry of state.publicLog) {
     if (!entry.events) continue;
@@ -412,7 +464,15 @@ export function buildObservation(state: GameState, playerId: string): Observatio
 
   const tracker = replayPublicEvidence(state);
   const activeMap = tracker.context === 'duel' ? tracker.duel : tracker.main;
-  const selfExposure = cloneBelief(activeMap.get(self.id) ?? unknownBelief());
+  // 经典模式缩圈（公开信息）：主棋盘上已被缩掉的格子不可能有存活玩家。
+  const removedKeys = new Set(state.removedCells.map(coordKey));
+  const withoutRemoved = (belief: PositionBelief): PositionBelief => {
+    if (inDuelContext || !belief.candidates || state.removedCells.length === 0) return belief;
+    const remaining = belief.candidates.filter((coord) => !removedKeys.has(coordKey(coord)));
+    if (remaining.length === 0 || remaining.length === belief.candidates.length) return belief;
+    return { candidates: remaining, exact: remaining.length === 1 };
+  };
+  const selfExposure = withoutRemoved(cloneBelief(activeMap.get(self.id) ?? unknownBelief()));
 
   const beliefs: Record<string, PositionBelief> = {};
   for (const player of state.players) {
@@ -423,8 +483,31 @@ export function buildObservation(state: GameState, playerId: string): Observatio
         : unknownBelief();
       continue;
     }
-    beliefs[player.id] = cloneBelief(activeMap.get(player.id) ?? unknownBelief());
+    beliefs[player.id] = withoutRemoved(cloneBelief(activeMap.get(player.id) ?? unknownBelief()));
   }
+
+  // 缩圈公开信息（经典模式）：已缩掉 / 下一批将缩掉的格子、剩余批次与轮次。
+  const shrinkLeader =
+    state.turnOrder
+      .map((id) => state.players.find((player) => player.id === id))
+      .find((player) => player?.alive) ?? null;
+  const currentMainId = state.turnOrder[state.currentPlayerIndex] ?? null;
+  const shrinkBatchesLeft = Math.max(0, state.shrinkBatches.length - state.shrinkBatchesApplied);
+  const shrinkInfo: ShrinkObservation = {
+    removedCells: state.removedCells.map((coord) => ({ ...coord })),
+    nextShrinkCells: (state.shrinkBatches[state.shrinkBatchesApplied] ?? []).map((coord) => ({
+      ...coord,
+    })),
+    batchesLeft: shrinkBatchesLeft,
+    currentRound: shrinkLeader
+      ? shrinkLeader.turnsTaken + (currentMainId === shrinkLeader.id ? 1 : 0)
+      : 1,
+    nextRound:
+      shrinkBatchesLeft > 0
+        ? SHRINK_INITIAL_ROUNDS + 1 + SHRINK_ROUND_STEP * state.shrinkBatchesApplied
+        : null,
+    leaderId: shrinkLeader?.id ?? null,
+  };
 
   const selfActive = activePosition(self);
   const selfView: SelfObservation = {
@@ -470,6 +553,12 @@ export function buildObservation(state: GameState, playerId: string): Observatio
       shoutStreak: player.shoutStreak,
       victoryPointsToWin: requiredVictoryPointsFor(player),
       normalAttacksPerformed: player.normalAttacksPerformed,
+      // 自己的真实无敌回合取自自身状态；对手的无敌剩余回合数只由公开事件推导（信息对称）。
+      invincibleTurns: !player.alive
+        ? 0
+        : isSelf
+          ? player.invincibleTurns
+          : (tracker.invincible.get(player.id) ?? 0),
       isSelf,
       isAi: player.isAi,
       inDuel: player.inDuel,
@@ -505,6 +594,7 @@ export function buildObservation(state: GameState, playerId: string): Observatio
       (state.phase === 'normal' || state.phase === 'duel') &&
       state.pendingKillReward?.playerId === self.id &&
       active?.id === self.id,
+    shrink: shrinkInfo,
   };
 }
 

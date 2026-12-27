@@ -4,6 +4,7 @@ import {
   SCHRODINGER_MAX_PLAYERS,
   SCHRODINGER_SKILL_POOL,
   type SchrodingerConfig,
+  canStartSchrodingerAction,
   confirmSchrodingerTurn,
   createSchrodingerGame,
   generateShrinkBatches,
@@ -1452,5 +1453,97 @@ describe('v3.0 薛定谔模式：AI 自对弈', () => {
     expect(state.result === 'winner' || state.result === 'draw').toBe(true);
     expect(state.replay.length).toBeGreaterThan(0);
     expect(allCoords(state.boardSize).length).toBe(36);
+  });
+});
+
+describe('v3.2 薛定谔模式：布局、呐喊门槛与无敌目标', () => {
+  it('回合页布局：公开信息占左侧；玩家信息位于右侧回合提示（行动面板）下方', () => {
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: '甲', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'human' },
+          { name: '乙', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'human' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    const html = renderSchrodingerTurnView(state, {
+      error: null,
+      schroCrushCells: [],
+    } as unknown as UiState);
+    const leftIdx = html.indexOf('schro-side--left');
+    const mainIdx = html.indexOf('class="schro-main"');
+    const rightIdx = html.indexOf('schro-side--right');
+    expect(leftIdx).toBeGreaterThan(-1);
+    expect(mainIdx).toBeGreaterThan(leftIdx);
+    expect(rightIdx).toBeGreaterThan(mainIdx);
+    // 左侧：公开信息（公开记录），不含玩家信息卡
+    const leftHtml = html.slice(leftIdx, mainIdx);
+    expect(leftHtml).toContain('公开信息');
+    expect(leftHtml).toContain('schro-log-card');
+    expect(leftHtml).not.toContain('schro-players-card');
+    // 右侧：先是回合提示/行动面板，其下才是场上玩家与技能
+    const rightHtml = html.slice(rightIdx);
+    const actionIdx = rightHtml.indexOf('schro-action-column');
+    const playersIdx = rightHtml.indexOf('schro-players-card');
+    expect(actionIdx).toBeGreaterThan(-1);
+    expect(playersIdx).toBeGreaterThan(actionIdx);
+    expect(rightHtml.slice(actionIdx, playersIdx)).toContain('schro-action-panel');
+    expect(rightHtml.slice(playersIdx)).toContain('场上玩家与技能');
+  });
+
+  it('呐喊需先进行过 1 次普通攻击（v3.2 门槛与经典模式一致）', () => {
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: '甲', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'human' },
+          { name: '乙', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'human' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    expect(canStartSchrodingerAction(state, 'shout')).toContain('必须先进行至少 1 次普通攻击');
+    state.players[0].normalAttacksPerformed = 1;
+    expect(canStartSchrodingerAction(state, 'shout')).toBeNull();
+    state.players[0].normalAttacksPerformed = 0;
+  });
+
+  it('对手处于无敌且位置已被锁定时，攻击/诅咒不再被当作确定击杀收益，AI 不浪费一步去打无敌对手', () => {
+    const state = createSchrodingerGame(
+      {
+        boardSize: 6,
+        players: [
+          { name: 'AI-甲', skillIds: ['bow', 'flashlight', 'sprint'], controller: 'ai' },
+          { name: '乙', skillIds: ['flashlight', 'sprint', 'curse'], controller: 'human' },
+        ],
+      },
+      FIXED_RNG,
+    );
+    const actor = state.players[0];
+    const opponent = state.players[1];
+    actor.possible = [c('3b'), c('3d')];
+    opponent.possible = [c('3c')];
+    // 未无敌：攻击 3c 是确定击杀，分数极高
+    const normalScore = _schrodingerAiHelpers.scoreTargetAttack(state, actor, 'normalAttack', c('3c'));
+    const bowScore = _schrodingerAiHelpers.scoreTargetAttack(state, actor, 'bow', c('3c'));
+    expect(normalScore).toBeGreaterThan(500);
+    expect(bowScore).toBeGreaterThan(500);
+    // 对手无敌：确定位置但攻击/诅咒不造成伤害、也不获得新信息 → 不应得分（并略微扣分）
+    opponent.invincibleTurns = 4;
+    const invincibleNormal = _schrodingerAiHelpers.scoreTargetAttack(state, actor, 'normalAttack', c('3c'));
+    const invincibleBow = _schrodingerAiHelpers.scoreTargetAttack(state, actor, 'bow', c('3c'));
+    const invincibleCurse = _schrodingerAiHelpers.scoreTargetAttack(state, actor, 'curse', c('3c'));
+    expect(invincibleNormal).toBeLessThan(0);
+    expect(invincibleBow).toBeLessThan(0);
+    expect(invincibleCurse).toBeLessThan(0);
+    // 行动选择不会选择去打无敌对手（不选择弓箭/普通攻击/诅咒）
+    for (const r of [0.1, 0.3, 0.5, 0.7, 0.9]) {
+      const action = chooseSchrodingerActionType(state, () => r);
+      expect(action).not.toBe('bow');
+      expect(action).not.toBe('normalAttack');
+      expect(action).not.toBe('curse');
+    }
   });
 });

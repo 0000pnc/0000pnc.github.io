@@ -39,6 +39,7 @@ import {
   BoardMark,
   BoardMarkScope,
   activePosition,
+  allCoords,
   boardSizeFor,
   addPrivateLog,
   coordKey,
@@ -59,6 +60,13 @@ import {
   setActivePosition,
 } from './state';
 import { validateLe, validateSprint, validateWalkTwo } from './moveRules';
+import {
+  SHRINK_INITIAL_ROUNDS,
+  SHRINK_ROUND_STEP,
+  generateShrinkBatches,
+  isShrinkRemoved,
+  shrinkRemovedKeySet,
+} from './shrink';
 import {
   applyHalfDamage,
   attackOutcomeLogKind,
@@ -225,6 +233,7 @@ export function createGame(config: GameConfig, rng: Rng = Math.random): GameStat
     skills: [{ skillId: player.skillId, usesLeft: initialSkillUses(player.skillId) }],
     publicSkills: [player.skillId],
     secretLearnCount: 0,
+    turnsTaken: 0,
     consecutiveLeCount: 0,
     shoutStreak: 0,
     victoryPoints: 0,
@@ -270,10 +279,20 @@ export function createGame(config: GameConfig, rng: Rng = Math.random): GameStat
     nextLogId: 1,
     replay: [],
     boardMarks: [],
+    shrinkBatches: generateShrinkBatches(boardSize),
+    shrinkBatchesApplied: 0,
+    removedCells: [],
   };
 
   const orderNames = turnOrder.map((id) => requirePlayer(state, id).name).join(' → ');
   addPublicLog(state, 'system', `对局开始：随机决定选位顺序与行动顺序为 ${orderNames}。`);
+  if (state.shrinkBatches.length > 0) {
+    addPublicLog(
+      state,
+      'system',
+      `本局共有 ${state.shrinkBatches.length} 次缩圈（经典模式），最终安全区为中央 2×2；按行动顺序首位存活玩家的第 ${SHRINK_INITIAL_ROUNDS + 1} 个自己的回合开始前第一次缩圈（之后每 ${SHRINK_ROUND_STEP} 轮一批，跳过与额外回合均计入，提前两轮预警）。`,
+    );
+  }
 
   return state;
 }
@@ -323,6 +342,8 @@ function captureReplaySnapshot(state: GameState): ReplaySnapshot {
         ...mark,
         coord: { ...mark.coord },
       })),
+    removedCells: state.removedCells.map((coord) => ({ ...coord })),
+    nextShrinkCells: nextClassicShrinkCells(state),
   };
 }
 
@@ -503,6 +524,7 @@ function nextAliveIndex(state: GameState, fromIndex: number): number {
  */
 function applyEndOfOwnTurnCounters(actor: PlayerState, triggeredFootStrength: boolean): void {
   if (!actor.alive) return;
+  actor.turnsTaken += 1;
   if (actor.invincibleTurns > 0) actor.invincibleTurns -= 1;
   actor.footStrengthUsedLastTurn = triggeredFootStrength;
 }
@@ -514,9 +536,17 @@ function applyEndOfOwnTurnCounters(actor: PlayerState, triggeredFootStrength: bo
  * - 若下一位玩家有眩晕跳过回合（stunSkipTurns>0），连续结算完全部跳过回合（仅双人模式会出现），
  *   再让该玩家正常行动；被跳过的回合只推进回合序号并公开日志，不改变其连续「了」、无敌等计数。
  */
+/** 把「自己的回合结束」结构化公开事件附加到本行动最后一条公开日志上（供观察者推导无敌剩余回合数）。 */
+function appendOwnTurnEndEvent(state: GameState, actorId: string): void {
+  const last = state.publicLog[state.publicLog.length - 1];
+  if (!last) return;
+  last.events = [...(last.events ?? []), { type: 'own_turn_end', actorId }];
+}
+
 function finishOwnTurn(state: GameState, triggeredFootStrength: boolean): void {
   const actor = getMainActor(state);
   applyEndOfOwnTurnCounters(actor, triggeredFootStrength);
+  if (actor.alive) appendOwnTurnEndEvent(state, actor.id);
   state.debugFootStrengthTriggered = false;
   state.pendingTurnEnd = false;
   state.pendingTurnEndFootStrength = false;
@@ -524,7 +554,8 @@ function finishOwnTurn(state: GameState, triggeredFootStrength: boolean): void {
 
   if (actor.alive && actor.extraTurns > 0) {
     actor.extraTurns -= 1;
-    return; // 同一玩家立即获得下一个行动回合
+    maybeApplyClassicShrink(state); // 同一玩家立即获得下一个行动回合；缩圈时点到达时照常缩圈
+    return;
   }
 
   const nextIndex = nextAliveIndex(state, state.currentPlayerIndex);
@@ -533,6 +564,7 @@ function finishOwnTurn(state: GameState, triggeredFootStrength: boolean): void {
   if (next && next.alive) {
     while (next.stunSkipTurns > 0) {
       next.stunSkipTurns -= 1;
+      next.turnsTaken += 1; // 被跳过的回合同样计入该玩家的回合数（与缩圈轮次一致）
       addPublicLog(
         state,
         'stun',
@@ -540,6 +572,128 @@ function finishOwnTurn(state: GameState, triggeredFootStrength: boolean): void {
       );
       state.turnNumber += 1;
     }
+  }
+  // 经典模式缩圈（v3.2）：交给下一位玩家时检查缩圈时点（仅在主棋盘阶段）。
+  maybeApplyClassicShrink(state);
+}
+
+// ---------------------------------------------------------------------------
+// 经典模式缩圈（v3.2）：与薛定谔模式相同的批次与节奏，逐层缩到中央 2×2
+// ---------------------------------------------------------------------------
+
+/** 按主行动顺序第一位仍存活的玩家（每一轮从他/她的回合开始）。 */
+export function getClassicShrinkLeader(state: GameState): PlayerState | null {
+  for (const id of state.turnOrder) {
+    const player = getPlayer(state, id);
+    if (player?.alive) return player;
+  }
+  return null;
+}
+
+/** 当前所处的「轮」号：以首位仍存活玩家的回合数为准（轮到该玩家时为其即将开始的回合数）。 */
+export function classicCurrentRoundNumber(state: GameState): number {
+  const leader = getClassicShrinkLeader(state);
+  if (!leader) return 1;
+  const currentId = state.turnOrder[state.currentPlayerIndex];
+  return leader.turnsTaken + (currentId === leader.id ? 1 : 0);
+}
+
+/** 下一批缩圈对应的轮次阈值（第 9、11、13… 轮）。 */
+export function nextClassicShrinkRoundNumber(state: GameState): number | null {
+  if (state.shrinkBatchesApplied >= state.shrinkBatches.length) return null;
+  return SHRINK_INITIAL_ROUNDS + 1 + SHRINK_ROUND_STEP * state.shrinkBatchesApplied;
+}
+
+/** 下一批将缩掉的格子。 */
+export function nextClassicShrinkCells(state: GameState): Coord[] {
+  return (state.shrinkBatches[state.shrinkBatchesApplied] ?? []).map((coord) => ({ ...coord }));
+}
+
+/** 下一次缩圈实际发生在首位存活玩家的第几个自己的回合开始前。 */
+export function nextClassicShrinkLeaderTurnNumber(state: GameState): number | null {
+  const round = nextClassicShrinkRoundNumber(state);
+  const leader = getClassicShrinkLeader(state);
+  if (round === null || !leader) return null;
+  return Math.max(round, leader.turnsTaken + 1);
+}
+
+/** 距下一次缩圈是否已进入「提前两轮预警」窗口。 */
+export function shouldWarnClassicShrink(state: GameState): boolean {
+  if (state.phase === 'gameOver') return false;
+  const round = nextClassicShrinkRoundNumber(state);
+  if (round === null) return false;
+  return classicCurrentRoundNumber(state) >= round - SHRINK_ROUND_STEP;
+}
+
+/** 是否到达缩圈时点：仅在主棋盘阶段、轮到首位存活玩家且其回合数即将达到阈值时触发（死斗期间不缩圈）。 */
+export function isClassicShrinkDue(state: GameState): boolean {
+  if (state.phase !== 'normal' || state.duel) return false;
+  const round = nextClassicShrinkRoundNumber(state);
+  const leader = getClassicShrinkLeader(state);
+  if (round === null || !leader) return false;
+  const currentId = state.turnOrder[state.currentPlayerIndex];
+  if (currentId !== leader.id) return false;
+  return leader.turnsTaken + 1 >= round;
+}
+
+/** 经典模式主棋盘某一格是否已经被缩圈移除（死斗 2×2 棋盘不受影响）。 */
+export function isClassicShrinkRemoved(state: GameState, coord: Coord): boolean {
+  if (state.removedCells.length === 0) return false;
+  if (state.phase === 'duel') return false;
+  return isShrinkRemoved(state.removedCells, coord);
+}
+
+/** 经典模式主棋盘当前仍可活动的格子（未缩掉）。 */
+export function classicPlayableCells(state: GameState): Coord[] {
+  const removed = shrinkRemovedKeySet(state.removedCells);
+  return allCoords(state.boardSize).filter((coord) => !removed.has(coordKey(coord)));
+}
+
+/**
+ * 应用下一批缩圈：停止在图中的玩家直接淘汰（hp=0）；公开日志与公开事件记录被缩掉的格子与淘汰者。
+ * 阵亡公开标记由 applyAction 在行动结束后统一按「行动中阵亡」写入；这里负责记录日志与结算胜负。
+ */
+function applyNextClassicShrink(state: GameState): void {
+  const batchIndex = state.shrinkBatchesApplied;
+  const batch = state.shrinkBatches[batchIndex];
+  if (!batch || batch.length === 0) return;
+  state.shrinkBatchesApplied += 1;
+  const batchKeys = new Set(batch.map(coordKey));
+  for (const coord of batch) {
+    if (!isShrinkRemoved(state.removedCells, coord)) state.removedCells.push({ ...coord });
+  }
+  const victims: Array<{ player: PlayerState; coord: Coord }> = [];
+  for (const player of state.players) {
+    if (!player.alive || player.inDuel) continue;
+    const pos = player.position;
+    if (pos && batchKeys.has(coordKey(pos))) {
+      player.alive = false;
+      player.hp = 0;
+      victims.push({ player, coord: { ...pos } });
+    }
+  }
+  const cellsText = batch.map(formatCoord).join('、');
+  const victimText =
+    victims.length > 0
+      ? `${victims
+          .map((v) => `${v.player.name} 未能进入安全区，被缩圈淘汰（位置 ${formatCoord(v.coord)}）`)
+          .join('；')}。`
+      : '所有存活玩家均在安全区内。';
+  addPublicLog(state, 'system', `缩圈：本批缩掉 ${cellsText}。${victimText}`, {
+    type: 'shrink',
+    batchIndex,
+    removed: batch.map((coord) => ({ ...coord })),
+    victims: victims.map((v) => ({ playerId: v.player.id, coord: { ...v.coord } })),
+  });
+  if (victims.length > 0) evaluateGameOver(state);
+}
+
+function maybeApplyClassicShrink(state: GameState): void {
+  let guard = 0;
+  while (guard < 8 && isClassicShrinkDue(state)) {
+    guard += 1;
+    applyNextClassicShrink(state);
+    if (state.phase !== 'normal') break;
   }
 }
 
@@ -1019,6 +1173,24 @@ export function confirmEndTurn(state: GameState): EngineResult {
 // 主棋盘：普通操作 1~5
 // ---------------------------------------------------------------------------
 
+/** 经典模式缩圈（v3.2）：已被缩掉的格子不可进入、不可停留，也不可作为攻击/诅咒目标。 */
+const SHRINK_REMOVED_MOVE_ERROR = '该格已被缩圈移除，无法进入。';
+const SHRINK_REMOVED_TARGET_ERROR = '该格已被缩圈移除，无法作为目标。';
+
+/** 走 2 步的两格路径：出发格与落点格共用两个相邻中间格（直行时只有一个），且落点本身不能已被缩掉。 */
+export function hasClassicWalkTwoPath(state: GameState, origin: Coord, to: Coord): boolean {
+  if (isClassicShrinkRemoved(state, to)) return false;
+  if (state.removedCells.length === 0) return true;
+  const originNeighbors = allCoords(state.boardSize).filter(
+    (cell) => Math.abs(cell.row - origin.row) + Math.abs(cell.col - origin.col) === 1,
+  );
+  const isMiddle = (cell: Coord): boolean =>
+    (cell.row !== to.row || cell.col !== to.col) &&
+    Math.abs(cell.row - to.row) + Math.abs(cell.col - to.col) === 1;
+  const middles = originNeighbors.filter(isMiddle);
+  return middles.some((cell) => !isClassicShrinkRemoved(state, cell));
+}
+
 function handleLe(
   state: GameState,
   actor: PlayerState,
@@ -1026,6 +1198,7 @@ function handleLe(
   footStrengthTwo: boolean,
 ): EngineResult {
   if (!isInsideBoard(to, state.boardSize)) return fail('目标格不在棋盘内。');
+  if (isClassicShrinkRemoved(state, to)) return fail(SHRINK_REMOVED_MOVE_ERROR);
   const error = validateLe(actor, to, footStrengthTwo);
   if (error) return fail(error);
 
@@ -1054,6 +1227,8 @@ function handleLe(
 function handleWalkTwo(state: GameState, actor: PlayerState, to: Coord): EngineResult {
   const origin = activePosition(actor);
   if (!origin) return fail('尚未选择初始位置，无法移动。');
+  if (to && isClassicShrinkRemoved(state, to)) return fail(SHRINK_REMOVED_MOVE_ERROR);
+  if (to && !hasClassicWalkTwoPath(state, origin, to)) return fail(SHRINK_REMOVED_MOVE_ERROR);
   const error = validateWalkTwo(actor, to);
   if (error) return fail(error);
 
@@ -1098,7 +1273,7 @@ function handleWalkTwo(state: GameState, actor: PlayerState, to: Coord): EngineR
  * 普通操作「呐喊」（v2.0）：
  * - 公开广播自己的真实坐标（进入公开日志与公开事件，对手立即得知确切位置）；
  * - 连续使用（中间不能穿插任何其他自己的行动）：从第 2 次起每次获得 1 个胜利点数；
- * - 必须先进行过至少 2 次普通攻击（补刀不额外计数）；
+ * - 必须进行过至少 SHOUT_NORMAL_ATTACKS_REQUIRED 次普通攻击（补刀不额外计数；v3.2 起为 1 次）；
  * - 连续使用（中间不能穿插其他自己的行动）：从第 2 次起每次获得 1 个胜利点数；
  * - 胜利点数达到所需点数（普通 3 点、拥有「眩晕」者 4 点）立即直接获胜，即使场上仍有多名存活者；
  * - 改变连续「了」计数（不属于「了」），也不公开其他信息；死斗中不可用。
@@ -1213,6 +1388,7 @@ function attackEmptyEvents(actor: PlayerState, cells: Coord[]): PublicEvent[] {
 function handleNormalAttack(state: GameState, actor: PlayerState, target: Coord): EngineResult {
   const error = validateNormalAttackTarget(actor, target);
   if (error) return fail(error);
+  if (isClassicShrinkRemoved(state, target)) return fail(SHRINK_REMOVED_TARGET_ERROR);
 
   resetLeStreak(actor);
   // 普通攻击计数（用于「呐喊」前置条件）：每次普通攻击 +1；其后的补刀不额外计数。
@@ -1270,6 +1446,7 @@ function handleFinisherAttack(state: GameState, actor: PlayerState, target: Coor
 
   const error = validateNormalAttackTarget(actor, target);
   if (error) return fail(error);
+  if (isClassicShrinkRemoved(state, target)) return fail(SHRINK_REMOVED_TARGET_ERROR);
 
   // 补刀只消耗补刀次数，不增加普通攻击计数（普通攻击 + 补刀合计仍只算 1 次普通攻击）。
   const remainingAfter = deductPlayerSkillUse(actor, 'finisher');
@@ -1357,10 +1534,12 @@ function handleHeavyStrike(state: GameState, actor: PlayerState): EngineResult {
   const pos = activePosition(actor);
   if (!pos) return fail('尚未选择初始位置，无法使用「重击」。');
 
+  // 已缩掉的格子不可能有玩家：范围只覆盖仍可活动的格子，避免把已缩掉的格子记为被攻击格。
+  const targets = getHeavyStrikeTargets(actor).filter((cell) => !isClassicShrinkRemoved(state, cell));
+  if (targets.length === 0) return fail('周围没有可攻击的格子（均已被缩圈移除）。');
   resetLeStreak(actor);
   publiclyRevealSkill(actor, 'heavyStrike');
   consumeSkillUse(state, actor, 'heavyStrike');
-  const targets = getHeavyStrikeTargets(actor);
   const outcome = resolveAreaAttack(state, actor, targets);
   const summary = describeAreaAttackOutcome(state, outcome);
 
@@ -1396,6 +1575,7 @@ function handleGoldenBlade(state: GameState, actor: PlayerState, target: Coord):
   if (skillError) return fail(skillError);
   const targetError = validateGoldenBladeTarget(actor, target);
   if (targetError) return fail(targetError);
+  if (isClassicShrinkRemoved(state, target)) return fail(SHRINK_REMOVED_TARGET_ERROR);
 
   resetLeStreak(actor);
   publiclyRevealSkill(actor, 'goldenBlade');
@@ -1432,6 +1612,7 @@ function handleBow(state: GameState, actor: PlayerState, target: Coord): EngineR
   if (skillError) return fail(skillError);
   const targetError = validateBowTarget(target, boardSizeFor(actor));
   if (targetError) return fail(targetError);
+  if (isClassicShrinkRemoved(state, target)) return fail(SHRINK_REMOVED_TARGET_ERROR);
 
   resetLeStreak(actor);
   publiclyRevealSkill(actor, 'bow');
@@ -1466,6 +1647,7 @@ function handleCurse(state: GameState, actor: PlayerState, target: Coord): Engin
   if (skillError) return fail(skillError);
   const targetError = validateCurseTarget(target, state.boardSize);
   if (targetError) return fail(targetError);
+  if (isClassicShrinkRemoved(state, target)) return fail(SHRINK_REMOVED_TARGET_ERROR);
 
   resetLeStreak(actor);
   publiclyRevealSkill(actor, 'curse');
@@ -1500,6 +1682,7 @@ function handleSprint(state: GameState, actor: PlayerState, to: Coord): EngineRe
   if (skillError) return fail(skillError);
   const origin = activePosition(actor);
   if (!origin) return fail('尚未选择初始位置，无法移动。');
+  if (isClassicShrinkRemoved(state, to)) return fail(SHRINK_REMOVED_MOVE_ERROR);
   const moveError = validateSprint(actor, to);
   if (moveError) return fail(moveError);
 
@@ -1566,10 +1749,11 @@ function handleSpikes(state: GameState, actor: PlayerState): EngineResult {
   const pos = activePosition(actor);
   if (!pos) return fail('尚未选择初始位置，无法使用「尖刺」。');
 
+  const targets = getSpikeTargets(actor).filter((cell) => !isClassicShrinkRemoved(state, cell));
+  if (targets.length === 0) return fail('周围没有可攻击的格子（均已被缩圈移除）。');
   resetLeStreak(actor);
   publiclyRevealSkill(actor, 'spikes');
   consumeSkillUse(state, actor, 'spikes');
-  const targets = getSpikeTargets(actor);
   const outcome = resolveAreaAttack(state, actor, targets);
   const summary = describeAreaAttackOutcome(state, outcome);
 
@@ -1606,10 +1790,14 @@ function handleCrush(state: GameState, actor: PlayerState, direction: Direction)
   if (!DIRECTIONS.includes(direction)) return fail('大压必须选择上下左右一个方向。');
   if (!activePosition(actor)) return fail('尚未选择初始位置，无法使用「大压」。');
 
+  const rawTargets = getCrushTargets(actor, direction);
+  const targets = rawTargets.filter((cell) => !isClassicShrinkRemoved(state, cell));
+  if (rawTargets.length > 0 && targets.length === 0) {
+    return fail('该方向上的格子均已被缩圈移除，无法攻击。');
+  }
   resetLeStreak(actor);
   publiclyRevealSkill(actor, 'crush');
   consumeSkillUse(state, actor, 'crush');
-  const targets = getCrushTargets(actor, direction);
   const outcome = resolveAreaAttack(state, actor, targets);
   const summary = describeAreaAttackOutcome(state, outcome);
   const targetText = targets.length > 0 ? `攻击 ${targets.map(formatCoord).join('、')}` : '该方向没有可攻击的格子';
@@ -1661,6 +1849,7 @@ function handleInvincible(state: GameState, actor: PlayerState): EngineResult {
     state,
     'skill',
     `${actor.name} 使用「无敌」：本回合立即免疫伤害，并连续 5 个自己的回合免疫伤害。`,
+    { type: 'invincible', actorId: actor.id, turns: actor.invincibleTurns },
   );
   addPrivateLog(
     state,
@@ -1908,6 +2097,7 @@ function concludeDuelAction(
   }
 
   applyEndOfOwnTurnCounters(actor, triggeredFootStrength);
+  if (actor.alive) appendOwnTurnEndEvent(state, actor.id);
 
   if (aliveDuelists.length > 1) {
     // 击杀奖励（或眩晕）带来的额外行动：同一玩家立即继续死斗回合，不切换行动者。

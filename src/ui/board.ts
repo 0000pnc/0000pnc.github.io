@@ -540,15 +540,21 @@ export function renderTurnBoard(
   size: number = BOARD_SIZE,
   marks?: BoardPublicMarks,
   fx?: BattleFx | null,
+  /** 经典模式缩圈（v3.2）：已缩掉的格子与下一批即将缩掉的格子（仅主棋盘；死斗 2×2 不受影响）。 */
+  shrink?: { removedKeys?: Set<string>; shrinkPreviewKeys?: Set<string> },
 ): string {
   const ownPos = activePosition(actor);
   if (!ownPos) return '';
   const cells: string[] = [];
+  const isDuelBoard = size === DUEL_SIZE;
 
   for (const coord of allCoords(size)) {
     const key = coordKey(coord);
     const highlight = highlights.get(key);
     const isPreview = previewKeys?.has(key) ?? false;
+    const isRemoved = !isDuelBoard && (shrink?.removedKeys?.has(key) ?? false);
+    const isShrinkPreview =
+      !isDuelBoard && !isRemoved && (shrink?.shrinkPreviewKeys?.has(key) ?? false);
     const isOwn = coordsEqual(ownPos, coord);
     const token = isOwn
       ? tokenMarkup(actor.name, seatIndex, {
@@ -560,7 +566,7 @@ export function renderTurnBoard(
     const publicMarks = publicMarkHtml(key, marks);
     const content = `${cellQuadrantHtml(coord, size)}${cellCoordHtml(key)}${publicMarks.x}${publicMarks.curse}<span class="cell-content">${publicMarks.tokens}${token}</span>`;
 
-    if (highlight && highlight.interactive !== false) {
+    if (highlight && highlight.interactive !== false && !isRemoved) {
       const toneLabel =
         highlight.tone === 'attack'
           ? '攻击'
@@ -577,6 +583,7 @@ export function renderTurnBoard(
             'cell--target',
             `hl-${highlight.tone}`,
             isPreview && 'is-preview',
+            isShrinkPreview && 'is-shrink-preview',
             isOwn && 'is-own',
             highlight.selected && 'is-selected',
             publicMarks.hasAttack && 'has-attack-mark',
@@ -601,6 +608,8 @@ export function renderTurnBoard(
             'cell--preview',
             'is-preview',
             `hl-${highlight.tone}`,
+            isShrinkPreview && 'is-shrink-preview',
+            isRemoved && 'is-removed',
             isOwn && 'is-own',
             highlight.selected && 'is-selected',
             publicMarks.hasAttack && 'has-attack-mark',
@@ -615,7 +624,7 @@ export function renderTurnBoard(
       `);
     } else {
       cells.push(`
-        <div class="${cx('cell', isPreview && 'is-preview', isOwn && 'is-own', publicMarks.hasAttack && 'has-attack-mark', publicMarks.hasCurse && 'has-curse-mark', publicMarks.hasDeath && 'has-death-mark')}" data-coord="${key}">
+        <div class="${cx('cell', isPreview && 'is-preview', isShrinkPreview && 'is-shrink-preview', isRemoved && 'is-removed', isOwn && 'is-own', publicMarks.hasAttack && 'has-attack-mark', publicMarks.hasCurse && 'has-curse-mark', publicMarks.hasDeath && 'has-death-mark')}" data-coord="${key}">
           ${content}
         </div>
       `);
@@ -796,6 +805,11 @@ export function renderReplayBoard(
   const isDuel = isReplayDuelSnapshot(snapshot);
   const size = isDuel ? DUEL_SIZE : snapshot.boardSize;
   const publicMarks = marks ?? replayMarksForSnapshot(snapshot, isDuel);
+  // 经典模式缩圈（v3.2）：主棋盘已缩掉的格子（斜纹）与下一批将缩掉的格子（琥珀虚线）。
+  const removedKeys = isDuel ? new Set<string>() : new Set((snapshot.removedCells ?? []).map(coordKey));
+  const shrinkPreviewKeys = isDuel
+    ? new Set<string>()
+    : new Set((snapshot.nextShrinkCells ?? []).map(coordKey));
   const byCoord = new Map<string, Array<{ player: ReplayPlayerSnapshot; seatIndex: number }>>();
 
   snapshot.players.forEach((player, seatIndex) => {
@@ -827,6 +841,7 @@ export function renderReplayBoard(
         }),
       )
       .join('');
+    const isRemoved = removedKeys.has(key);
     cells.push(`
       <div class="${cx(
         'cell',
@@ -836,6 +851,8 @@ export function renderReplayBoard(
         mark.hasAttack && 'has-attack-mark',
         mark.hasCurse && 'has-curse-mark',
         mark.hasDeath && 'has-death-mark',
+        isRemoved && 'is-removed',
+        !isRemoved && shrinkPreviewKeys.has(key) && 'is-shrink-preview',
       )}" data-coord="${key}">
         ${cellQuadrantHtml(coord, size)}
         ${cellCoordHtml(key)}

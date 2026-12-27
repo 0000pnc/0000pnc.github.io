@@ -46,7 +46,16 @@ import {
   getSpikeTargets,
 } from '../engine/attackRules';
 import { lineLabel } from '../engine/infoRules';
-import { getActiveBoardMarks } from '../engine/turnEngine';
+import {
+  classicCurrentRoundNumber,
+  getActiveBoardMarks,
+  getClassicShrinkLeader,
+  hasClassicWalkTwoPath,
+  nextClassicShrinkCells,
+  nextClassicShrinkLeaderTurnNumber,
+  nextClassicShrinkRoundNumber,
+  shouldWarnClassicShrink,
+} from '../engine/turnEngine';
 import {
   SKILL_ORDER,
   SKILLS,
@@ -641,12 +650,13 @@ export function renderSetupView(ui: UiState): string {
               : `
                 <p class="hero-lead">雾里看不见对手，也别让对手看见你。</p>
                 <p class="hero-desc">
-                  在 ${boardSizeText} 的雾中棋盘上秘密选位、试探、出手。机器裁判替你守住每一格秘密，
+                  在 ${boardSizeText} 的雾中棋盘上秘密选位、试探、出手。机器裁判替你守住每一格秘密；
+                  战场会从第 9 个自己的回合起逐层缩圈直到中央 2×2，留在被缩掉的格子上会被淘汰，
                   直到雾散，只剩最后一名存活者。
                 </p>
                 <div class="hero-chips">
                   <span class="hero-chip">${icon('grid')} ${boardSizeText} 雾中棋盘（可定制）</span>
-                  <span class="hero-chip">${icon('domain')} 2×2 死斗</span>
+                  <span class="hero-chip">${icon('domain')} 2×2 死斗 · 缩圈到 2×2</span>
                   <span class="hero-chip">${icon('le')} 6 种普通操作</span>
                   <span class="hero-chip">${icon('sparkles')} 15 种可选技能</span>
                   <span class="hero-chip">${icon('users')} AI 对手 · 信息对称</span>
@@ -658,7 +668,7 @@ export function renderSetupView(ui: UiState): string {
                   </div>
                   <div class="hero-point">
                     <span class="hero-point-icon">${icon('normalAttack')}</span>
-                    <div><b>一回合，一次行动；击杀可学技再动</b><p>普通操作或技能二选一；击杀玩家后秘密新增一个技能或叠加已有技能次数，并再行动一次；进行 2 次普通攻击后可「呐喊」，连续呐喊攒满胜利点数（普通 3 点 / 眩晕 4 点）也能直接获胜。</p></div>
+                    <div><b>一回合，一次行动；击杀可学技再动</b><p>普通操作或技能二选一；击杀玩家后秘密新增一个技能或叠加已有技能次数，并再行动一次；进行 1 次普通攻击后即可「呐喊」，连续呐喊攒满胜利点数（普通 3 点 / 眩晕 4 点）也能直接获胜；战场逐层缩圈到中央 2×2。</p></div>
                   </div>
                 </div>`
           }
@@ -788,7 +798,7 @@ export function renderSetupView(ui: UiState): string {
                 : isSchro
                   ? `<p class="setup-note">${icon('info')}<span>薛定谔模式：没有初始坐标，只有公开报告约束下的可能位置集合；所有玩家同屏操作，没有热座交接。每人 3 个不同技能（可多被动，眩晕仅双人）；无领域、无击杀奖励。报告不自洽扣 0.5 血并重报；第 9 轮开始前首次缩圈，提前两轮预警，最终安全区 2×2。</span></p>
                      <p class="setup-note setup-note--ai">${icon('users')}<span>AI 固定为困难难度，所有玩家信息完全相同；AI 填写 3 个技能仍由你在这里选择。</span></p>`
-                  : `<p class="setup-note">${icon('info')}<span>技能选择公开；初始位置按随机顺序秘密选择，可以重叠。选位顺序即行动顺序；「眩晕」仅双人局可选；棋盘大小可调（${MIN_BOARD_SIZE}~${MAX_BOARD_SIZE} 的偶数，默认 ${BOARD_SIZE}×${BOARD_SIZE}）。</span></p>
+                  : `<p class="setup-note">${icon('info')}<span>技能选择公开；初始位置按随机顺序秘密选择，可以重叠。选位顺序即行动顺序；「眩晕」仅双人局可选；棋盘大小可调（${MIN_BOARD_SIZE}~${MAX_BOARD_SIZE} 的偶数，默认 ${BOARD_SIZE}×${BOARD_SIZE}）。经典模式也会逐层缩圈到中央 2×2（首位存活玩家第 9 个自己的回合开始前首次缩圈，提前两轮预警）。</span></p>
                      <p class="setup-note setup-note--ai">${icon('users')}<span>AI 分为简单 / 普通 / 困难三档，均与人类信息对称：只读取公开日志、自己的位置与状态，不查看对手隐藏位置或裁判私记；轮到 AI 时会自动行动。</span></p>`
             }
             <button type="button" class="btn btn-primary btn-lg btn-block" data-action="start-game" data-focus-key="start-game">
@@ -1299,6 +1309,9 @@ function buildTurnVisual(game: GameState, actor: PlayerState, ui: UiState): Turn
   let caption = inDuel
     ? '死斗只显示你的位置；其他参与者的位置不会出现在棋盘上（被攻击格与阵亡位置会公开显示一轮）。'
     : '只显示你的位置；其他玩家的位置不会出现在棋盘上（被攻击格与阵亡位置会公开显示一轮）。';
+  // 经典模式缩圈（v3.2）：已被缩掉的格子不可作为移动/攻击/诅咒目标。
+  const removedKeySet =
+    !inDuel && game.removedCells.length > 0 ? new Set(game.removedCells.map(coordKey)) : null;
 
   const add = (
     coords: Coord[],
@@ -1308,6 +1321,7 @@ function buildTurnVisual(game: GameState, actor: PlayerState, ui: UiState): Turn
   ): void => {
     for (const coord of coords) {
       const key = coordKey(coord);
+      if (removedKeySet?.has(key)) continue;
       highlights.set(key, { tone, selected: key === selectedKey, interactive });
     }
   };
@@ -1336,9 +1350,10 @@ function buildTurnVisual(game: GameState, actor: PlayerState, ui: UiState): Turn
 
   switch (selection.type) {
     case 'le': {
-      const destinations = getMoveDestinations(
-        actor,
-        selection.footStrengthTwo && !inDuel ? 'leFootStrength' : 'le',
+      const leOrigin = activePosition(actor);
+      const twoStep = selection.footStrengthTwo && !inDuel;
+      const destinations = getMoveDestinations(actor, twoStep ? 'leFootStrength' : 'le').filter(
+        (coord) => (!twoStep || !leOrigin ? true : hasClassicWalkTwoPath(game, leOrigin, coord)),
       );
       add(destinations, 'move', selectedKey);
       caption = selection.footStrengthTwo
@@ -1347,7 +1362,14 @@ function buildTurnVisual(game: GameState, actor: PlayerState, ui: UiState): Turn
       break;
     }
     case 'walkTwo': {
-      add(getMoveDestinations(actor, 'walkTwo'), 'move', selectedKey);
+      const walkOrigin = activePosition(actor);
+      add(
+        getMoveDestinations(actor, 'walkTwo').filter((coord) =>
+          inDuel || !walkOrigin ? true : hasClassicWalkTwoPath(game, walkOrigin, coord),
+        ),
+        'move',
+        selectedKey,
+      );
       caption = inDuel
         ? '「走 2 步」：在 2×2 内选择恰好 2 步可达且不回到出发格的落点（只能到对角格）；公开出发位置，不公开落点。'
         : '「走 2 步」：选择恰好 2 步可达且不回到出发格的落点（可拐弯，不能原地折返）；执行后公开出发位置，不公开落点。';
@@ -2335,6 +2357,43 @@ function renderActionColumn(
 // 回合页
 // ---------------------------------------------------------------------------
 
+/**
+ * 经典模式缩圈预警条（v3.2）：与薛定谔模式相同的节奏——提前两轮提示下一次缩圈时点与即将缩掉的格子。
+ * 死斗 2×2 棋盘不受缩圈影响，死斗期间不显示。
+ */
+function renderClassicShrinkBanner(game: GameState, inDuel: boolean): string {
+  if (inDuel || game.shrinkBatches.length === 0) return '';
+  const round = nextClassicShrinkRoundNumber(game);
+  if (round === null) {
+    if (game.shrinkBatchesApplied === 0) return '';
+    return `<div class="shrink-banner shrink-banner--done shrink-banner--classic"><span class="shrink-badge">${icon('domain')} 安全区</span><span>所有缩圈已完成，剩余中央 2×2 安全区。</span></div>`;
+  }
+  if (!shouldWarnClassicShrink(game)) return '';
+  const cells = nextClassicShrinkCells(game);
+  if (cells.length === 0) return '';
+  const leader = getClassicShrinkLeader(game);
+  const leaderTurn = nextClassicShrinkLeaderTurnNumber(game) ?? round;
+  const imminent = round - classicCurrentRoundNumber(game) <= 1;
+  return `
+    <div class="shrink-banner shrink-banner--warning shrink-banner--classic" role="status">
+      <span class="shrink-badge">${icon('domain')} 缩圈预警</span>
+      <span>下一次缩圈：<b>${leader ? `${escapeHtml(leader.name)} 的` : '首位存活玩家的'}第 ${leaderTurn} 回合开始前（第 ${round} 轮开始前）</b>${imminent ? ' · <b>本轮结束后立即缩圈</b>' : ''}；本批将缩掉：<b class="shrink-preview-cells">${escapeHtml(cells.map(formatCoord).join('、'))}</b>。棋盘上已用琥珀虚线标出即将缩掉的格子；缩圈时停留在这些格子的玩家会被直接淘汰。</span>
+    </div>`;
+}
+
+/** 棋子棋盘上的缩圈图例（已缩掉 / 即将缩掉）。 */
+function shrinkLegendHtml(
+  removedCount: number,
+  previewCount: number,
+  extraClass = '',
+): string {
+  if (removedCount === 0 && previewCount === 0) return '';
+  return `<div class="shrink-legend${extraClass ? ` ${extraClass}` : ''}">
+    ${removedCount > 0 ? '<span><i class="lg-shrink-removed"></i> 已缩掉（不可进入）</span>' : ''}
+    ${previewCount > 0 ? '<span><i class="lg-shrink-preview"></i> 即将缩掉（缩圈时停留在此会被淘汰）</span>' : ''}
+  </div>`;
+}
+
 export function renderTurnView(game: GameState, ui: UiState): string {
   const current = getTurnPlayers(game);
   if (!current) return '';
@@ -2343,6 +2402,16 @@ export function renderTurnView(game: GameState, ui: UiState): string {
   const inDuel = actorState.inDuel;
   const duel = game.duel;
   const visual = buildTurnVisual(game, actorState, ui);
+  const removedKeys = !inDuel && game.removedCells.length > 0 ? new Set(game.removedCells.map(coordKey)) : undefined;
+  const shrinkPreviewKeys =
+    !inDuel && shouldWarnClassicShrink(game)
+      ? new Set(nextClassicShrinkCells(game).map(coordKey))
+      : undefined;
+  const shrinkBanner = renderClassicShrinkBanner(game, inDuel);
+  const shrinkLegend = shrinkLegendHtml(
+    removedKeys?.size ?? 0,
+    shrinkPreviewKeys ? [...shrinkPreviewKeys].filter((key) => !removedKeys?.has(key)).length : 0,
+  );
 
   const chip = inDuel ? `死斗 · 第 ${game.turnNumber} 回合` : `第 ${game.turnNumber} 回合`;
   const orderText =
@@ -2405,10 +2474,14 @@ export function renderTurnView(game: GameState, ui: UiState): string {
             </div>
             <span class="privacy-pill">${icon('lock')} 只显示你的位置</span>
           </div>
-          ${pendingEndBar}${debugBar}
+          ${pendingEndBar}${debugBar}${shrinkBanner}
           <div class="panel board-panel${inDuel ? ' board-panel--duel' : ''}">
-            ${renderTurnBoard(actorState, seat, visual.highlights, visual.previewKeys, boardSize, publicMarks, ui.battleFx)}
+            ${renderTurnBoard(actorState, seat, visual.highlights, visual.previewKeys, boardSize, publicMarks, ui.battleFx, {
+              removedKeys,
+              shrinkPreviewKeys,
+            })}
             ${boardMarksLegendHtml(publicMarks)}
+            ${shrinkLegend}
             <div class="board-caption">
               ${icon(inDuel ? 'domain' : 'info')}
               <span>${escapeHtml(visual.caption)}</span>
@@ -2722,7 +2795,7 @@ const RULES_OPS: Array<{ index: string; name: string; text: string }> = [
   {
     index: '6',
     name: '呐喊',
-    text: `必须先进行过至少 2 次普通攻击（补刀不额外计数）才能使用；公开广播自己的真实坐标；连续使用（中间不能穿插其他行动）从第 2 次起每次获得 1 个胜利点数，达到 ${VICTORY_POINTS_TO_WIN} 点立即直接获胜（选/拥有「眩晕」者需 4 点）；死斗中不可用。`,
+    text: `进行过至少 1 次普通攻击（补刀不额外计数）即可使用；公开广播自己的真实坐标；连续使用（中间不能穿插其他行动）从第 2 次起每次获得 1 个胜利点数，达到 ${VICTORY_POINTS_TO_WIN} 点立即直接获胜（选/拥有「眩晕」者需 4 点）；死斗中不可用。`,
   },
 ];
 
@@ -2842,7 +2915,7 @@ export function renderRulesModal(skillId?: SkillId | null, mode: GameMode = 'cla
               <span class="rules-num">02</span>
               <h3>每回合二选一：普通操作 或 技能</h3>
             </div>
-            <p class="rules-p">每回合只能执行一种行动；技能次数用完后，仍可继续使用普通操作。普通操作「走 2 步」与足力健的 2 格「了」都不能回到出发格；必须先进行 2 次普通攻击（补刀不额外计数）才能「呐喊」攒胜利点数直接获胜。</p>
+            <p class="rules-p">每回合只能执行一种行动；技能次数用完后，仍可继续使用普通操作。普通操作「走 2 步」与足力健的 2 格「了」都不能回到出发格；进行 1 次普通攻击（补刀不额外计数）后即可「呐喊」攒胜利点数直接获胜。</p>
             <ul class="rules-ops">${opsHtml}</ul>
           </section>
 
@@ -2864,13 +2937,26 @@ export function renderRulesModal(skillId?: SkillId | null, mode: GameMode = 'cla
               <li>发动「领域」：以你为中心的 3×3 内所有存活玩家被拉入 2×2 死斗；范围内只有自己时自己扣 0.5。</li>
               <li><b>死斗中只能使用「了」「走 2 步」「普通攻击」</b>；所有技能（含被动）以及搜区、查行列、呐喊都不可用。</li>
               <li>已生效的无敌仍可挡伤害；连续「了」计数重置；死亡永久。</li>
-              <li>只剩一人时死斗结束，存活者回到进入死斗前的原位置；若死斗中无人生还则直接平局。死斗中击杀同样会获得「秘密学习技能（新增/叠加）并再行动一次」的奖励（技能在死斗中仍不可用，回到主棋盘后生效）；死斗中的普通攻击也计入「呐喊」所需的 2 次普通攻击。</li>
+              <li>只剩一人时死斗结束，存活者回到进入死斗前的原位置；若死斗中无人生还则直接平局。死斗中击杀同样会获得「秘密学习技能（新增/叠加）并再行动一次」的奖励（技能在死斗中仍不可用，回到主棋盘后生效）；死斗中的普通攻击也计入「呐喊」所需的 1 次普通攻击。</li>
+            </ul>
+          </section>
+
+          <section class="rules-section rules-section--shrink">
+            <div class="rules-section-head">
+              <span class="rules-num">05</span>
+              <h3>缩圈：战场逐层缩到中央 2×2</h3>
+            </div>
+            <ul class="rules-list">
+              <li><b>时点</b>：按行动顺序首位存活玩家的第 <b>9</b> 个自己的回合开始前首次缩圈，之后每 2 轮（第 11、13… 个自己的回合开始前）一批；眩晕跳过与额外回合都计入该玩家的回合数；提前两轮预警并在棋盘上标出下一批将缩掉的格子；死斗期间不缩圈。</li>
+              <li><b>顺序</b>：逐层由外向内：先缩 4 个角 → 再缩与角正交相邻的 8 格 → 再按中心对称每批缩 8 格，缩完一层再进入下一层；4×4 也会先缩 4 个角再缩剩余 8 格，最终保留中央 <b>2×2</b> 安全区（${BOARD_SIZE}×${BOARD_SIZE} 共 5 批；8×8/10×10 逐层缩到 2×2）。</li>
+              <li><b>淘汰</b>：缩圈时停留在被缩掉格子上的玩家直接淘汰（血量归零并公开其位置一轮）；其余玩家不受影响。</li>
+              <li><b>限制</b>：已被缩掉的格子不可进入、不可停留，也不能作为普通攻击、金刀、弓箭、补刀、诅咒的目标；「走 2 步」的路径不能经过已缩掉的格子；范围技能只覆盖仍可活动的格子。</li>
             </ul>
           </section>
 
           <section class="rules-section">
             <div class="rules-section-head">
-              <span class="rules-num">05</span>
+              <span class="rules-num">06</span>
               <h3>伤害、无敌、补刀与击杀奖励</h3>
             </div>
             <ul class="rules-list">
@@ -2884,11 +2970,11 @@ export function renderRulesModal(skillId?: SkillId | null, mode: GameMode = 'cla
 
           <section class="rules-section">
             <div class="rules-section-head">
-              <span class="rules-num">06</span>
+              <span class="rules-num">07</span>
               <h3>呐喊与胜利点数</h3>
             </div>
             <ul class="rules-list">
-              <li><b>前置条件</b>：必须已经进行过至少 <b>2 次普通攻击</b>才能「呐喊」（普通攻击未命中后的「补刀」只算一次普通攻击，不额外计数；死斗中的普通攻击也计入）。</li>
+              <li><b>前置条件</b>：进行过至少 <b>1 次普通攻击</b>即可「呐喊」（普通攻击未命中后的「补刀」只算一次普通攻击，不额外计数；死斗中的普通攻击也计入）。</li>
               <li>「呐喊」是普通操作：公开广播自己的真实坐标，不造成伤害。</li>
               <li><b>连续使用</b>「呐喊」（中间不能穿插任何其他自己的行动）时，从第 2 次起每次获得 1 个胜利点数；第 1 次不得分。</li>
               <li>胜利点数达到 <b>${VICTORY_POINTS_TO_WIN} 点</b>立即直接获胜（选/拥有「眩晕」的玩家需要 <b>4 点</b>），即使场上仍有多名存活者；使用其他行动会打断连续计数，但已获得的胜利点数保留。</li>
@@ -2898,7 +2984,7 @@ export function renderRulesModal(skillId?: SkillId | null, mode: GameMode = 'cla
 
           <section class="rules-section rules-tips">
             <div class="rules-section-head">
-              <span class="rules-num">07</span>
+              <span class="rules-num">08</span>
               <h3>${icon('sparkles')} 雾中诀窍</h3>
             </div>
             <ul class="rules-list">
@@ -3194,6 +3280,15 @@ export function renderClassicSpectateView(game: GameState, _ui: UiState): string
           </div>
           ${renderReplayBoard(snapshot, marks, fx, infoHtml)}
           ${marks ? boardMarksLegendHtml(marks) : ''}
+          ${shrinkLegendHtml(
+            isDuelBoard ? 0 : (snapshot.removedCells?.length ?? 0),
+            isDuelBoard
+              ? 0
+              : (snapshot.nextShrinkCells ?? []).filter(
+                  (cell) =>
+                    !(snapshot.removedCells ?? []).some((gone) => gone.row === cell.row && gone.col === cell.col),
+                ).length,
+          )}
           <div class="board-caption">${icon('eye')}<span>与回放信息相同：显示所有存活 AI 的真实位置、阵亡公开标记与操作动态效果。</span></div>
         </section>
         <aside class="ai-spectate-side">
@@ -3283,6 +3378,15 @@ export function renderReplayModal(game: ClassicReplayView, ui: UiState): string 
   const atEnd = index >= total - 1;
   const isDuelBoard = isReplayDuelSnapshot(snapshot);
   const replayMarks = replayMarksForSnapshot(snapshot, isDuelBoard);
+  // 经典模式缩圈（v3.2）：回放同样显示已缩掉与即将缩掉的格子图例（死斗 2×2 棋盘除外）。
+  const replayRemovedCount = isDuelBoard ? 0 : (snapshot.removedCells?.length ?? 0);
+  const replayPreviewCount = isDuelBoard
+    ? 0
+    : (snapshot.nextShrinkCells ?? []).filter(
+        (cell) =>
+          !(snapshot.removedCells ?? []).some((gone) => gone.row === cell.row && gone.col === cell.col),
+      ).length;
+  const replayShrinkLegend = shrinkLegendHtml(replayRemovedCount, replayPreviewCount);
   const prevSnapshot = index > 0 ? steps[index - 1].snapshot : null;
   const replayFx = buildReplayBattleFx(step, prevSnapshot);
   const infoHtml = renderInfoHighlightLayer(
@@ -3396,6 +3500,7 @@ export function renderReplayModal(game: ClassicReplayView, ui: UiState): string 
               </div>
               ${renderReplayBoard(snapshot, replayMarks, replayFx, infoHtml)}
               ${boardMarksLegendHtml(replayMarks)}
+              ${replayShrinkLegend}
             </div>
 
             <div class="panel replay-controls">

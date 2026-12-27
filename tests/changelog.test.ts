@@ -82,6 +82,10 @@ describe('版本更新日志', () => {
     expect(v32Text).toContain('思考');
     expect(v32Text).toContain('阵亡');
     expect(v32Text).toContain('可行集合');
+    expect(v32Text).toContain('缩圈');
+    expect(v32Text).toContain('无敌');
+    expect(v32Text).toContain('1 次普通攻击');
+    expect(v32Text).toContain('回合提示');
     expect(v32Text).not.toContain('AI');
     expect(v32Text).not.toContain('测试');
     expect(v32Text).not.toContain('工程');

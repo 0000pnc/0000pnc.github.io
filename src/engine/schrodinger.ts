@@ -17,6 +17,7 @@ import {
   LogKind,
   PlayerController,
   Quadrant,
+  SHOUT_NORMAL_ATTACKS_REQUIRED,
   SkillId,
   allCoords,
   coordKey,
@@ -30,12 +31,19 @@ import {
 } from './state';
 import { SKILLS, SKILL_ORDER, initialSkillUses, isSkillId } from './skillRules';
 import { getWalkTwoDestinations, SPRINT_MAX_STEPS } from './moveRules';
+import {
+  SHRINK_INITIAL_ROUNDS,
+  SHRINK_ROUND_STEP,
+  generateShrinkBatches,
+} from './shrink';
 
 export const SCHRODINGER_MIN_PLAYERS = 2;
 export const SCHRODINGER_MAX_PLAYERS = 8;
 export const SCHRODINGER_MAX_SKILLS = 3;
-export const SCHRODINGER_INITIAL_ROUNDS = 8;
-export const SCHRODINGER_ROUND_STEP = 2;
+export const SCHRODINGER_INITIAL_ROUNDS = SHRINK_INITIAL_ROUNDS;
+export const SCHRODINGER_ROUND_STEP = SHRINK_ROUND_STEP;
+/** 与经典模式共用同一套缩圈批次（见 shrink.ts）；保留此导出以兼容既有引用。 */
+export { generateShrinkBatches };
 
 export type Rng = () => number;
 
@@ -374,78 +382,6 @@ function coordSetKey(coords: Coord[]): string {
   return uniqueSortedCoords(coords)
     .map((c) => coordKey(c))
     .join(',');
-}
-
-/** 生成缩圈批次：逐层（外→内）先 4 个角，再与角正交相邻的 8 格，再每次 8 格；最终留下中央 2×2。 */
-export function generateShrinkBatches(boardSize: number): Coord[][] {
-  const batches: Coord[][] = [];
-  // 4×4 也会继续缩圈：先缩 4 个角，再缩剩下 8 格，最终保留中央 2×2。
-  const layers = Math.max(0, boardSize / 2 - 1);
-  for (let layer = 0; layer < layers; layer += 1) {
-    const min = 1 + layer;
-    const max = boardSize - layer;
-    const ring: Coord[] = [];
-    const ringKeys = new Set<string>();
-    const add = (row: number, col: number): void => {
-      if (row < min || row > max || col < min - 1 || col > max - 1) return;
-      const coord = { row, col };
-      const key = coordKey(coord);
-      if (ringKeys.has(key)) return;
-      ringKeys.add(key);
-      ring.push(coord);
-    };
-    // 顺时针收集当前外圈
-    for (let col = min - 1; col <= max - 1; col += 1) add(min, col);
-    for (let row = min + 1; row <= max; row += 1) add(row, max - 1);
-    for (let col = max - 2; col >= min - 1; col -= 1) add(max, col);
-    for (let row = max - 1; row >= min + 1; row -= 1) add(row, min - 1);
-
-    const corners: Coord[] = [
-      { row: min, col: min - 1 },
-      { row: min, col: max - 1 },
-      { row: max, col: min - 1 },
-      { row: max, col: max - 1 },
-    ];
-    batches.push(corners);
-    const removed = new Set<string>(corners.map(coordKey));
-    // 与四个角正交相邻的 8 个格子
-    const adjacent: Coord[] = [];
-    for (const corner of corners) {
-      for (const neighbor of orthogonalNeighbors(corner, boardSize)) {
-        if (!ringKeys.has(coordKey(neighbor))) continue;
-        if (removed.has(coordKey(neighbor))) continue;
-        removed.add(coordKey(neighbor));
-        adjacent.push(neighbor);
-      }
-    }
-    if (adjacent.length > 0) batches.push(adjacent);
-    // 当前外圈剩余格子按中心对称配对，每批取 4 对（8 格）：
-    // 每一批都关于棋盘中心 180° 对称，且与预警/回放快照中的 nextShrinkCells 完全一致。
-    const remaining = ring.filter((coord) => !removed.has(coordKey(coord)));
-    const visited = new Set<string>();
-    const oppositePairs: Coord[][] = [];
-    for (const cell of remaining) {
-      const key = coordKey(cell);
-      if (visited.has(key)) continue;
-      visited.add(key);
-      const opposite: Coord = {
-        row: boardSize + 1 - cell.row,
-        col: boardSize - 1 - cell.col,
-      };
-      const oppositeKey = coordKey(opposite);
-      if (oppositeKey === key) {
-        oppositePairs.push([cell]);
-        continue;
-      }
-      visited.add(oppositeKey);
-      oppositePairs.push([cell, opposite]);
-    }
-    for (let i = 0; i < oppositePairs.length; i += 4) {
-      const batch = oppositePairs.slice(i, i + 4).flat();
-      if (batch.length > 0) batches.push(batch);
-    }
-  }
-  return batches;
 }
 
 export function createSchrodingerGame(config: SchrodingerConfig, rng: Rng = Math.random): SchrodingerState {
@@ -1030,6 +966,9 @@ export function canStartSchrodingerAction(
   }
   if (actionType === 'searchArea' && actor.searchUsesLeft <= 0) {
     return '本局搜区次数已用完。';
+  }
+  if (actionType === 'shout' && actor.normalAttacksPerformed < SHOUT_NORMAL_ATTACKS_REQUIRED) {
+    return `必须先进行至少 ${SHOUT_NORMAL_ATTACKS_REQUIRED} 次普通攻击才能「呐喊」（当前 ${actor.normalAttacksPerformed} 次；补刀不额外计数）。`;
   }
   if (actionType === 'declineFinisher') return null;
   return null;
