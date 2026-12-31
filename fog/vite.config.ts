@@ -6,8 +6,8 @@ export default defineConfig({
   root: 'src',
   base: './',
   publicDir: false,
-  // 先把 JS/CSS 内联到临时目录 .build-output/index.html；
-  // npm run build 随后由 scripts/finalize-build.mjs 将其移动到项目根目录 index.html 并清理临时目录。
+  // 先把 JS/CSS 内联到临时目录 fog/.build-output/index.html；
+  // 在 fog 目录执行 npm run build 后，由 scripts/finalize-build.mjs 将其移动到 fog/index.html 并清理临时目录。
   plugins: [viteSingleFile()],
   build: {
     target: 'es2022',

@@ -18,7 +18,7 @@
 
 ## 部署到 GitHub Pages
 
-站点根目录直接作为 GitHub Pages 发布目录：`/index.html` 是导航页，`/fog/index.html` 是雾里棋，其他游戏各自放到 `/游戏名/index.html` 并在导航页添加卡片即可。
+站点根目录直接作为 GitHub Pages 发布目录：`/index.html` 是导航页，`/fog/index.html` 是雾里棋，其他游戏各自放到 `/游戏名/index.html` 并在导航页添加卡片即可。**雾里棋的所有源码、测试、构建脚本、依赖与说明都集中在 `fog/` 目录内**；仓库根目录只有导航页 `index.html`、`.nojekyll` 和各个游戏/项目的独立文件夹，因此以后添加别的项目不会与雾里棋的文件冲突。
 
 1. 在项目根目录初始化 Git 仓库并推送到 GitHub（如果仓库已存在可跳过前两步）：
    ```bash
@@ -37,20 +37,21 @@
    - 首页显示导航页；
    - 点击「雾里棋」卡片进入 `/fog/`（即 `fog/index.html`）；
    - 也可直接访问 `.../fog/`。
-4. 以后添加其他游戏：新建 `游戏名/index.html`（例如 `snake/index.html`），在根目录 `index.html` 的 `.game-grid` 中复制一张 `<a class="game-card">` 卡片，把 `href` 改成 `./snake/index.html` 并修改标题、介绍和标签；提交并 push 后 GitHub Pages 会自动更新。
-5. 以后修改雾里棋源码：运行 `npm run build` 只会重新生成 `fog/index.html`，不会覆盖根目录导航页；再 `git add . && git commit -m "update" && git push` 即可。
+4. 以后添加其他游戏/项目：在仓库根目录新建独立的 `项目名/` 文件夹（例如 `snake/index.html`；如果它也需要构建，就把自己的 `package.json`、`src/`、`tests/` 等都放在 `snake/` 内，各自安装依赖和构建，互不共享文件），再在根目录 `index.html` 的 `.game-grid` 中复制一张 `<a class="game-card">` 卡片，把 `href` 改成 `./snake/index.html` 并修改标题、介绍和标签；提交并 push 后 GitHub Pages 会自动更新。
+5. 以后修改雾里棋源码：**先进入 `fog` 目录**再运行 `npm run build`，它只会重新生成 `fog/index.html`，不会覆盖根目录导航页；再在仓库根目录 `git add . && git commit -m "update" && git push` 即可。
 6. 项目已包含空的 `.nojekyll` 文件，告诉 GitHub Pages 不要用 Jekyll 处理这些纯静态文件；导航页与游戏全部使用相对路径（`./fog/index.html`），所以无论部署在根域名还是 `/仓库名/` 子路径下都能正常工作，无需修改链接。
 
 ### 开发与测试
 
-需要 Node.js（22.12+、24 或 26+，开发时使用 26.15.1）与 npm：
+雾里棋的所有开发文件都在 `fog/` 目录中；请先进入 `fog` 目录再执行以下命令。需要 Node.js（22.12+、24 或 26+，开发时使用 26.15.1）与 npm：
 
 ```bash
-npm install       # 安装依赖
+cd fog            # 进入雾里棋项目目录（仓库根目录只保留导航页与其他项目文件夹）
+npm install       # 安装依赖（生成 fog/node_modules）
 npm run dev       # 启动开发服务器：http://127.0.0.1:5173
 npm test          # 运行 Vitest 测试（20 个文件、347 个用例）
 npm run typecheck # TypeScript 严格类型检查（含 tests）
-npm run build     # 重新生成 fog/index.html 自包含单文件（根目录 index.html 导航页保持不变，无 dist/）
+npm run build     # 重新生成 fog/index.html 自包含单文件（不覆盖根目录导航页，无 dist/）
 ```
 
 ## 已实现范围
@@ -181,14 +182,18 @@ npm run build     # 重新生成 fog/index.html 自包含单文件（根目录 i
 ## 模块结构
 
 ```text
-rules-v1.0.md              规则与实现规格原文（含走 2 步公开出发位置的澄清）
-index.html                 手写的游戏导航页（GitHub Pages 首页；列出各游戏卡片，当前链接到 ./fog/index.html）
-fog/index.html             雾里棋自包含单文件（由 npm run build 生成，无需服务器；可直接双击或部署到 /fog/）
-.nojekyll                  GitHub Pages 标记文件，跳过 Jekyll 静态处理
-src/
-  index.html               页面源模板（Vite 开发服务器入口；构建时注入到 fog/index.html）
-  main.ts                  挂载
-  style.css                全部界面样式（响应式 / 动画 / 深色主题）
+仓库根目录/
+  index.html               手写的游戏导航页（GitHub Pages 首页；列出各游戏卡片，当前链接到 ./fog/index.html）
+  .nojekyll                GitHub Pages 标记文件，跳过 Jekyll 静态处理
+  fog/                     雾里棋项目目录（本 README 所在目录；以下源码/测试/构建/依赖都在这里，与其他项目互不冲突）
+    index.html             雾里棋自包含单文件（由 fog 目录下 npm run build 生成，无需服务器；可直接双击或部署到 /fog/）
+    package.json / package-lock.json / tsconfig.json / vite.config.ts / vitest.config.ts / .gitignore / README.md
+    rules-v1.0.md          规则与实现规格原文（含走 2 步公开出发位置的澄清）
+    node_modules/          本地安装的 npm 依赖（不提交到 Git）
+    src/
+      index.html           页面源模板（Vite 开发服务器入口；构建时注入到 fog/index.html）
+      main.ts              挂载
+      style.css            全部界面样式（响应式 / 动画 / 深色主题）
   engine/
     shrink.ts             缩圈共享规则（v3.2）：批次生成（逐层外→内，4 角 → 8 邻角 → 每批 8 格，最终中央 2×2）、缩圈节奏常量与已缩格子辅助（经典模式与薛定谔模式共用）
     schrodinger.ts        薛定谔模式引擎：可能位置集合、手动报告/自洽校验、3 技能、缩圈批次与回合、阵亡公开标记、回放快照
