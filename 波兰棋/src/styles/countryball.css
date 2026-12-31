@@ -1,0 +1,455 @@
+/* ============================================================
+   波兰球插画与全景卡通背景
+   ============================================================ */
+.countryball-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.cb-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.cb-blob {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(2px);
+}
+
+.cb-blob--sky {
+  width: 56vw;
+  height: 56vw;
+  left: -20vw;
+  top: -24vw;
+  background: radial-gradient(circle at 42% 42%, rgba(180, 225, 255, 0.72), rgba(180, 225, 255, 0) 68%);
+}
+
+.cb-blob--sun {
+  width: 44vw;
+  height: 44vw;
+  right: -16vw;
+  top: -20vw;
+  background: radial-gradient(circle at 50% 50%, rgba(255, 224, 122, 0.5), rgba(255, 224, 122, 0) 68%);
+}
+
+.cb-blob--mint {
+  width: 46vw;
+  height: 46vw;
+  left: -16vw;
+  bottom: -26vw;
+  background: radial-gradient(circle at 50% 50%, rgba(190, 242, 219, 0.55), rgba(190, 242, 219, 0) 68%);
+}
+
+.cb-blob--pink {
+  width: 40vw;
+  height: 40vw;
+  right: -12vw;
+  bottom: -22vw;
+  background: radial-gradient(circle at 50% 50%, rgba(255, 205, 222, 0.55), rgba(255, 205, 222, 0) 68%);
+}
+
+.cb-cloud {
+  position: absolute;
+  height: 28px;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: 0 10px 22px rgba(31, 36, 48, 0.07);
+  opacity: 0.62;
+}
+
+.cb-cloud::before,
+.cb-cloud::after {
+  content: "";
+  position: absolute;
+  border-radius: 50%;
+  background: inherit;
+  box-shadow: inherit;
+}
+
+.cb-cloud::before {
+  width: 46px;
+  height: 46px;
+  left: 22px;
+  top: -23px;
+}
+
+.cb-cloud::after {
+  width: 34px;
+  height: 34px;
+  left: 70px;
+  top: -15px;
+}
+
+.cb-cloud--one {
+  width: 130px;
+  left: 16vw;
+  top: 16vh;
+  transform: scale(0.9);
+}
+
+.cb-cloud--two {
+  width: 110px;
+  right: 18vw;
+  top: 9vh;
+  transform: scale(0.8);
+  opacity: 0.8;
+}
+
+.cb-cloud--three {
+  width: 120px;
+  left: 44vw;
+  bottom: 8vh;
+  transform: scale(0.75);
+  opacity: 0.7;
+}
+
+.cb-spark {
+  position: absolute;
+  font-family: var(--font-display);
+  line-height: 1;
+  opacity: 0.85;
+}
+
+.cb-spark--one {
+  left: 7vw;
+  top: 36vh;
+  color: var(--yellow-strong);
+  font-size: 26px;
+  transform: rotate(-12deg);
+}
+
+.cb-spark--two {
+  right: 12vw;
+  top: 46vh;
+  color: var(--blue);
+  font-size: 20px;
+  transform: rotate(14deg);
+}
+
+.cb-spark--three {
+  left: 28vw;
+  top: 8vh;
+  color: #ff9f43;
+  font-size: 18px;
+  transform: rotate(8deg);
+}
+
+.cb-spark--four {
+  right: 34vw;
+  top: 18vh;
+  color: #ff8fab;
+  font-size: 15px;
+}
+
+.cb-spark--five {
+  left: 54vw;
+  bottom: 16vh;
+  color: #47c690;
+  font-size: 16px;
+  transform: rotate(-16deg);
+}
+
+.cb-route {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0.6;
+}
+
+.cb-doodle {
+  position: absolute;
+  filter: drop-shadow(0 6px 0 rgba(31, 36, 48, 0.1));
+  will-change: transform;
+}
+
+.cb-doodle .countryball-svg {
+  width: 100%;
+  height: 100%;
+}
+
+.cb-doodle--poland {
+  left: clamp(-46px, -1.4vw, -12px);
+  bottom: clamp(-112px, -5vw, -56px);
+  z-index: 2;
+  width: clamp(176px, 18vw, 268px);
+  transform: rotate(-7deg);
+  animation: cbPeek 6.5s ease-in-out infinite alternate;
+}
+
+@keyframes cbPeek {
+  from {
+    transform: rotate(-7deg) translateY(0);
+  }
+  to {
+    transform: rotate(-4.5deg) translateY(-12px);
+  }
+}
+
+.cb-doodle--blue {
+  right: 1.5vw;
+  top: 11vh;
+  width: clamp(90px, 8.4vw, 128px);
+  transform: rotate(6deg);
+  animation: cbFloat 5.8s ease-in-out infinite alternate;
+}
+
+.cb-doodle--gold {
+  right: 5vw;
+  bottom: 5vh;
+  width: clamp(84px, 8vw, 122px);
+  transform: rotate(-5deg);
+  animation: cbFloat 6.8s ease-in-out -1.4s infinite alternate;
+}
+
+@keyframes cbFloat {
+  from {
+    translate: 0 0;
+  }
+  to {
+    translate: 0 -11px;
+  }
+}
+
+.cb-doodle--uk {
+  left: 17vw;
+  bottom: -30px;
+  width: 86px;
+  transform: rotate(8deg);
+  opacity: 0.88;
+}
+
+.cb-doodle--france {
+  left: 26vw;
+  bottom: -20px;
+  width: 64px;
+  transform: rotate(-10deg);
+  opacity: 0.8;
+}
+
+.cb-doodle--germany {
+  right: 22vw;
+  bottom: -28px;
+  width: 80px;
+  transform: rotate(5deg);
+  opacity: 0.86;
+}
+
+.cb-doodle--italy {
+  right: 31vw;
+  bottom: -18px;
+  width: 64px;
+  transform: rotate(9deg);
+  opacity: 0.8;
+}
+
+.cb-bubble {
+  position: absolute;
+  z-index: 3;
+  display: inline-block;
+  padding: 7px 12px;
+  border-radius: 16px;
+  border: 2px solid var(--ink);
+  background: #ffffff;
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  box-shadow: 3px 3px 0 rgba(31, 36, 48, 0.14);
+}
+
+.cb-bubble::after {
+  content: "";
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  background: inherit;
+  border-right: 2px solid var(--ink);
+  border-bottom: 2px solid var(--ink);
+  transform: rotate(45deg);
+  bottom: -7px;
+  left: 18px;
+}
+
+.cb-bubble--poland {
+  left: 68%;
+  bottom: 60%;
+  background: var(--yellow);
+  transform: rotate(-2deg);
+}
+
+.cb-bubble--blue {
+  right: 78%;
+  top: -20%;
+  background: var(--blue-soft);
+  transform: rotate(-4deg);
+}
+
+.cb-bubble--blue::after {
+  left: auto;
+  right: 16px;
+}
+
+.cb-bubble--gold {
+  right: 74%;
+  top: -6%;
+  background: var(--yellow-soft);
+  transform: rotate(3deg);
+}
+
+.cb-bubble--gold::after {
+  left: auto;
+  right: 18px;
+}
+
+/* 对局页：背景更轻、更靠边，避免干扰棋盘与面板 */
+.cb-backdrop--game .cb-doodle--poland {
+  width: clamp(138px, 13vw, 196px);
+  left: clamp(-46px, -1.6vw, -14px);
+  bottom: clamp(-92px, -4.6vw, -48px);
+  opacity: 0.74;
+}
+
+.cb-backdrop--game .cb-doodle--blue {
+  top: auto;
+  bottom: clamp(-36px, -1.6vw, -18px);
+  right: 2vw;
+  width: clamp(82px, 7.6vw, 116px);
+  opacity: 0.62;
+  transform: rotate(-6deg);
+}
+
+.cb-backdrop--game .cb-doodle--gold,
+.cb-backdrop--game .cb-doodle--uk,
+.cb-backdrop--game .cb-doodle--france,
+.cb-backdrop--game .cb-doodle--germany,
+.cb-backdrop--game .cb-doodle--italy {
+  display: none;
+}
+
+.cb-backdrop--game .cb-bubble--poland {
+  font-size: 11px;
+  padding: 5px 10px;
+  background: #ffffff;
+}
+
+.cb-backdrop--game .cb-cloud--one {
+  left: 10vw;
+  top: 80px;
+  opacity: 0.65;
+}
+
+.cb-backdrop--game .cb-cloud--two {
+  right: 24vw;
+  top: 86px;
+  opacity: 0.6;
+}
+
+.cb-backdrop--game .cb-route {
+  opacity: 0.45;
+}
+
+.cb-backdrop--game .cb-blob {
+  opacity: 0.7;
+}
+
+.cb-backdrop--game .cb-spark--one {
+  top: 80px;
+  left: 22vw;
+  font-size: 20px;
+}
+
+.cb-backdrop--game .cb-spark--two {
+  top: 72px;
+  right: 26vw;
+  font-size: 16px;
+}
+
+@media (max-width: 1080px) {
+  .cb-doodle--gold,
+  .cb-doodle--italy,
+  .cb-doodle--france {
+    display: none;
+  }
+
+  .cb-doodle--blue {
+    top: 30vh;
+    right: 1.5vw;
+  }
+}
+
+@media (max-width: 820px) {
+  .cb-doodle--blue {
+    top: 250px;
+  }
+}
+
+@media (max-width: 860px) {
+  .cb-doodle--uk,
+  .cb-doodle--germany,
+  .cb-spark--four,
+  .cb-spark--five,
+  .cb-cloud--three,
+  .cb-bubble--blue {
+    display: none;
+  }
+
+  .cb-doodle--poland {
+    width: 156px;
+    bottom: -78px;
+  }
+
+  .cb-bubble--poland {
+    font-size: 10px;
+    padding: 5px 9px;
+  }
+
+  .cb-doodle--blue {
+    top: 250px;
+    right: 2vw;
+    width: 86px;
+  }
+
+  .cb-backdrop--game .cb-doodle--poland {
+    width: 126px;
+    bottom: -70px;
+  }
+
+  .cb-backdrop--game .cb-bubble--poland {
+    display: none;
+  }
+
+  .cb-backdrop--game .cb-doodle--blue {
+    width: 78px;
+    bottom: -24px;
+  }
+}
+
+@media (max-width: 600px) {
+  .cb-doodle--blue,
+  .cb-spark,
+  .cb-blob--pink,
+  .cb-cloud--two {
+    display: none;
+  }
+
+  .cb-doodle--poland {
+    width: 132px;
+    opacity: 0.78;
+  }
+
+  .cb-bubble--poland {
+    display: none;
+  }
+}

@@ -1,0 +1,458 @@
+.board-frame {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  grid-template-rows: auto 18px;
+  column-gap: 7px;
+  row-gap: 4px;
+  width: 100%;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.board-ranks {
+  grid-column: 1;
+  grid-row: 1;
+  display: grid;
+  grid-template-rows: repeat(10, minmax(0, 1fr));
+  align-items: center;
+  justify-items: center;
+  color: #7c899c;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.board-files {
+  grid-column: 2;
+  grid-row: 2;
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  align-items: center;
+  justify-items: center;
+  color: #7c899c;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.board-grid {
+  grid-column: 2;
+  grid-row: 1;
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  grid-template-rows: repeat(10, minmax(0, 1fr));
+  gap: 4px;
+  width: 100%;
+  aspect-ratio: 8 / 10;
+  padding: 8px;
+  border-radius: 25px;
+  border: 3px solid var(--ink);
+  background: #ffffff;
+  box-shadow:
+    7px 8px 0 rgba(31, 36, 48, 0.14),
+    0 26px 44px -30px rgba(31, 36, 48, 0.32);
+}
+
+/* ---------- 格子 ---------- */
+.board-cell {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border-radius: 10px;
+  overflow: hidden;
+  container-type: size;
+  isolation: isolate;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    filter 0.16s ease,
+    box-shadow 0.16s ease;
+}
+
+.board-cell--light {
+  border: 1px solid #ecdcc0;
+  background:
+    radial-gradient(100% 80% at 20% 0%, rgba(255, 255, 255, 0.9), transparent 58%),
+    linear-gradient(155deg, #fffdf6 0%, #f7ecd5 100%);
+  color: var(--ink);
+}
+
+.board-cell--dark {
+  border: 1px solid #b5d4ee;
+  background:
+    radial-gradient(100% 80% at 20% 0%, rgba(255, 255, 255, 0.62), transparent 58%),
+    linear-gradient(155deg, #e8f4ff 0%, #c9e2f8 100%);
+  color: var(--ink);
+}
+
+.board-cell:hover {
+  filter: brightness(1.025);
+}
+
+.board-cell:focus-visible {
+  outline: 3px solid var(--blue);
+  outline-offset: -3px;
+  z-index: 10;
+}
+
+.cell-corner {
+  position: absolute;
+  top: 4px;
+  left: 5px;
+  z-index: 1;
+  color: #8a7b64;
+  font-family: var(--font-mono);
+  font-size: clamp(6.5px, 1.12vmin, 9.5px);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  opacity: 0.72;
+  pointer-events: none;
+}
+
+.board-cell--dark .cell-corner {
+  color: #4f7598;
+}
+
+/* ---------- 上一手与事件效果 ---------- */
+.board-cell.is-last-from::after,
+.board-cell.is-last-to::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.board-cell.is-last-from::after {
+  background: rgba(47, 128, 237, 0.12);
+  box-shadow: inset 0 0 0 2.5px rgba(47, 128, 237, 0.55);
+}
+
+.board-cell.is-last-to::after {
+  background: rgba(255, 212, 71, 0.14);
+  box-shadow: inset 0 0 0 3px var(--yellow-strong);
+}
+
+.board-cell.cell-fx--capture {
+  animation: cellFlashCapture 0.75s ease-out both;
+}
+
+.board-cell.cell-fx--direct {
+  animation: cellFlashDirect 0.85s ease-out both;
+}
+
+.board-cell.cell-fx--fusion {
+  animation: cellFlashFusion 0.95s ease-out both;
+}
+
+.board-cell.cell-fx--transform {
+  animation: cellFlashTransform 0.95s ease-out both;
+}
+
+@keyframes cellFlashCapture {
+  0% {
+    box-shadow:
+      inset 0 0 0 4px var(--coral),
+      inset 0 0 26px rgba(255, 107, 107, 0.55);
+  }
+  100% {
+    box-shadow:
+      inset 0 0 0 0 rgba(255, 107, 107, 0),
+      inset 0 0 0 rgba(255, 107, 107, 0);
+  }
+}
+
+@keyframes cellFlashDirect {
+  0% {
+    box-shadow:
+      inset 0 0 0 4px #ff9f43,
+      inset 0 0 28px rgba(255, 159, 67, 0.6);
+  }
+  45% {
+    box-shadow:
+      inset 0 0 0 3px var(--coral),
+      inset 0 0 22px rgba(255, 107, 107, 0.42);
+  }
+  100% {
+    box-shadow:
+      inset 0 0 0 0 rgba(255, 159, 67, 0),
+      inset 0 0 0 rgba(255, 107, 107, 0);
+  }
+}
+
+@keyframes cellFlashFusion {
+  0% {
+    box-shadow:
+      inset 0 0 0 4px var(--yellow-strong),
+      inset 0 0 30px rgba(255, 212, 71, 0.68);
+  }
+  100% {
+    box-shadow:
+      inset 0 0 0 0 rgba(255, 212, 71, 0),
+      inset 0 0 0 rgba(255, 212, 71, 0);
+  }
+}
+
+@keyframes cellFlashTransform {
+  0% {
+    box-shadow:
+      inset 0 0 0 4px #8b5cf6,
+      inset 0 0 30px rgba(139, 92, 246, 0.55);
+  }
+  100% {
+    box-shadow:
+      inset 0 0 0 0 rgba(139, 92, 246, 0),
+      inset 0 0 0 rgba(139, 92, 246, 0);
+  }
+}
+
+.cell-fx-label {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  z-index: 7;
+  padding: 1px 6px;
+  border-radius: 7px;
+  border: 1.5px solid var(--ink);
+  background: var(--yellow);
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: clamp(7px, 1.15vmin, 9.5px);
+  font-weight: 800;
+  line-height: 1.55;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+  box-shadow: 0 2px 0 rgba(31, 36, 48, 0.14);
+  animation: fxLabelIn 0.3s ease-out both;
+}
+
+.cell-fx-label--danger {
+  background: #ffd2cc;
+  color: #9f2c27;
+}
+
+@keyframes fxLabelIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ---------- 波兰球棋子 ---------- */
+.cell-pieces {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  transition: transform 0.16s ease;
+}
+
+.board-cell:hover .cell-pieces {
+  transform: scale(1.035);
+}
+
+.piece-token {
+  --seat-ring: var(--seat-blue);
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 96%;
+  aspect-ratio: 1 / 1;
+}
+
+.piece-token[data-owner='blue'] {
+  --seat-ring: var(--seat-blue);
+}
+
+.piece-token[data-owner='yellow'] {
+  --seat-ring: var(--seat-yellow);
+}
+
+/* 棋子底座光环：白色小底盘 + 座位色圆环，同阵营镜像测试时仍能区分归属 */
+.piece-token::before {
+  content: "";
+  position: absolute;
+  inset: 6%;
+  z-index: 0;
+  border-radius: 50%;
+  border: 4px solid var(--seat-ring);
+  background: rgba(255, 255, 255, 0.68);
+  box-shadow:
+    0 0 0 1.5px rgba(31, 36, 48, 0.18),
+    0 4px 0 rgba(31, 36, 48, 0.12);
+}
+
+.piece-token > .countryball-svg {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  filter: drop-shadow(0 2px 0 rgba(31, 36, 48, 0.12));
+}
+
+/* 黄方席位（棋盘上侧）的棋子倒着摆放：对手视角看到的是倒置的波兰球。 */
+.piece-token[data-owner='yellow'] > .countryball-svg {
+  transform: rotate(180deg);
+}
+
+.piece-token--small {
+  width: 64%;
+}
+
+.piece-token--small::before {
+  inset: 4%;
+  border-width: 3px;
+  box-shadow:
+    0 0 0 1px rgba(31, 36, 48, 0.16),
+    0 3px 0 rgba(31, 36, 48, 0.12);
+}
+
+.cell-pieces--stack .piece-token:nth-child(1) {
+  z-index: 1;
+}
+
+.cell-pieces--stack .piece-token:nth-child(2) {
+  z-index: 2;
+  margin-left: -17%;
+  margin-top: 11%;
+}
+
+.cell-pieces--stack .piece-token:nth-child(3) {
+  z-index: 3;
+  margin-left: -17%;
+  margin-top: 11%;
+}
+
+/* ---------- 选中与合法落点 ---------- */
+.board-cell.is-selected {
+  z-index: 5;
+}
+
+.cell-selected-frame {
+  position: absolute;
+  inset: 2%;
+  z-index: 8;
+  border-radius: 11px;
+  border: 3.5px solid var(--ink);
+  box-shadow:
+    inset 0 0 0 3px var(--yellow),
+    0 0 0 3px rgba(255, 212, 71, 0.72);
+  pointer-events: none;
+  animation: selectedPulse 1.7s ease-in-out infinite;
+}
+
+@keyframes selectedPulse {
+  0%,
+  100% {
+    box-shadow:
+      inset 0 0 0 3px var(--yellow),
+      0 0 0 2px rgba(255, 212, 71, 0.62);
+  }
+  50% {
+    box-shadow:
+      inset 0 0 0 3px var(--yellow),
+      0 0 0 5px rgba(255, 212, 71, 0.42);
+  }
+}
+
+.board-cell.is-target {
+  cursor: pointer;
+}
+
+.cell-target-dot {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 7;
+  width: 25%;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 2.5px solid var(--ink);
+  background: radial-gradient(circle at 34% 28%, #b9f6d5, #35c27a 62%, #16a34a 100%);
+  box-shadow:
+    0 3px 0 rgba(31, 36, 48, 0.2),
+    inset 0 2px 0 rgba(255, 255, 255, 0.45);
+  pointer-events: none;
+  animation: targetDotPulse 1.7s ease-in-out infinite;
+}
+
+@keyframes targetDotPulse {
+  0%,
+  100% {
+    transform: translate(-50%, -50%) scale(0.92);
+  }
+  50% {
+    transform: translate(-50%, -50%) scale(1.1);
+  }
+}
+
+.cell-capture-ring {
+  position: absolute;
+  inset: 4%;
+  z-index: 7;
+  border-radius: 10px;
+  border: 3px solid #f05252;
+  background:
+    radial-gradient(circle at 50% 50%, transparent 42%, rgba(255, 107, 107, 0.24) 100%);
+  box-shadow:
+    inset 0 0 0 2px rgba(255, 255, 255, 0.7),
+    0 0 0 1.5px rgba(31, 36, 48, 0.16);
+  pointer-events: none;
+  animation: captureRingPulse 1.4s ease-in-out infinite;
+}
+
+@keyframes captureRingPulse {
+  0%,
+  100% {
+    opacity: 0.86;
+    transform: scale(0.98);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.025);
+  }
+}
+
+.cell-multi-badge {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  z-index: 9;
+  display: grid;
+  place-items: center;
+  min-width: clamp(16px, 2.5vmin, 21px);
+  height: clamp(16px, 2.5vmin, 21px);
+  padding: 0 4px;
+  border-radius: 999px;
+  border: 2px solid var(--ink);
+  background: var(--yellow);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: clamp(8.5px, 1.35vmin, 11px);
+  font-weight: 800;
+  line-height: 1;
+  box-shadow: 0 2px 0 rgba(31, 36, 48, 0.18);
+  pointer-events: none;
+}
+
+.board-cell.is-multi.is-target {
+  box-shadow: inset 0 0 0 2px rgba(255, 191, 31, 0.65);
+}

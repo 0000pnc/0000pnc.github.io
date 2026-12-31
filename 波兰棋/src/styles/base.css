@@ -1,0 +1,415 @@
+:root {
+  color-scheme: light;
+  --bg: #fffdf8;
+  --bg-soft: #f4f9ff;
+  --paper: #ffffff;
+  --paper-tint: #f8fbff;
+  --ink: #1f2430;
+  --ink-soft: #3d4658;
+  --muted: #667085;
+  --muted-2: #8a94a6;
+  --line: #dce4ee;
+  --line-strong: #b9c6d8;
+  --yellow: #ffd447;
+  --yellow-strong: #ffbf1f;
+  --yellow-soft: #fff3bd;
+  --yellow-pale: #fffaE6;
+  --blue: #2f80ed;
+  --blue-strong: #1f6fe5;
+  --blue-soft: #e4f0ff;
+  --blue-pale: #f2f8ff;
+  --sky: #c4e8ff;
+  --mint: #d8f7e8;
+  --green: #16a34a;
+  --green-soft: #e5f8ee;
+  --coral: #ff6b6b;
+  --coral-soft: #ffecea;
+  --red: #e5484d;
+  --purple: #8b5cf6;
+  --purple-soft: #f0eaff;
+  --pink: #ffd6e2;
+  --orange: #ff9f43;
+  --seat-blue: #2f80ed;
+  --seat-yellow: #f5a300;
+  --faction-color: #2f80ed;
+  --font-sans: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Segoe UI", system-ui, -apple-system,
+    sans-serif;
+  --font-display: "Arial Rounded MT Bold", "PingFang SC", "Microsoft YaHei", "Noto Sans SC",
+    "Segoe UI", system-ui, sans-serif;
+  --font-serif: "Arial Rounded MT Bold", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", serif;
+  --font-mono: "SFMono-Regular", "Cascadia Code", Consolas, "Liberation Mono", monospace;
+  --radius-lg: 28px;
+  --radius-md: 20px;
+  --radius-sm: 14px;
+  --shadow-card: 5px 6px 0 rgba(31, 36, 48, 0.07), 0 22px 40px -28px rgba(31, 36, 48, 0.28);
+  --shadow-pop: 0 5px 0 rgba(31, 36, 48, 0.16);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  min-height: 100%;
+  scroll-behavior: smooth;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+  overflow-x: hidden;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.6;
+  background:
+    radial-gradient(900px 560px at 8% -10%, rgba(196, 232, 255, 0.55), transparent 62%),
+    radial-gradient(900px 560px at 96% 2%, rgba(255, 212, 71, 0.24), transparent 62%),
+    radial-gradient(900px 640px at 50% 112%, rgba(255, 214, 226, 0.28), transparent 66%),
+    linear-gradient(180deg, #fbfdff 0%, #fffdf8 60%, #fffaf0 100%);
+  background-attachment: fixed;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+#root {
+  min-height: 100vh;
+}
+
+h1,
+h2,
+h3,
+h4,
+p,
+ul,
+ol {
+  margin-top: 0;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button {
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+code {
+  padding: 0.1em 0.44em;
+  border-radius: 7px;
+  border: 1px solid #cddffb;
+  background: #eef5ff;
+  color: #1f4fa8;
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  font-weight: 600;
+}
+
+::selection {
+  background: var(--yellow);
+  color: var(--ink);
+}
+
+:focus-visible {
+  outline: 3px solid var(--blue);
+  outline-offset: 2px;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #b9c6d8 transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: #c2cedd;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.eyebrow {
+  margin: 0 0 5px;
+  color: #b56500;
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 10px 21px;
+  border-radius: 999px;
+  border: 2px solid var(--ink);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: 13.5px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  box-shadow: 0 4px 0 rgba(31, 36, 48, 0.16);
+  transition:
+    transform 0.16s ease,
+    box-shadow 0.16s ease,
+    background 0.16s ease,
+    opacity 0.16s ease;
+}
+
+.btn:hover:not(:disabled) {
+  transform: translateY(-2px);
+  box-shadow: 0 6px 0 rgba(31, 36, 48, 0.16);
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 2px 0 rgba(31, 36, 48, 0.16);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  filter: grayscale(0.5);
+  box-shadow: none;
+}
+
+.btn--primary {
+  background: linear-gradient(180deg, #ffe16a 0%, var(--yellow) 55%, #ffc93c 100%);
+  color: var(--ink);
+}
+
+.btn--primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, #ffe680 0%, #ffd755 55%, #ffd04a 100%);
+}
+
+.btn--ghost {
+  border-color: var(--ink);
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.btn--ghost:hover:not(:disabled) {
+  background: var(--blue-pale);
+}
+
+.btn--danger {
+  border-color: var(--ink);
+  background: linear-gradient(180deg, #ff8f8f, var(--coral));
+  color: var(--ink);
+}
+
+.btn--large {
+  min-height: 52px;
+  padding: 13px 27px;
+  font-size: 14.5px;
+}
+
+.btn--small {
+  min-height: 36px;
+  padding: 7px 15px;
+  font-size: 12.5px;
+  box-shadow: 0 3px 0 rgba(31, 36, 48, 0.16);
+}
+
+.text-btn {
+  padding: 4px 2px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-color: rgba(102, 112, 133, 0.45);
+  text-underline-offset: 4px;
+  transition: color 0.2s ease;
+}
+
+.text-btn:hover {
+  color: var(--blue-strong);
+}
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1.5px solid var(--line-strong);
+  background: var(--paper);
+  color: var(--ink-soft);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.tag--test {
+  border-color: #e0a400;
+  background: var(--yellow-soft);
+  color: #7a4d00;
+}
+
+.tag--faction {
+  border-color: color-mix(in srgb, var(--seat-faction, #8fb7ff) 55%, var(--ink));
+  background: color-mix(in srgb, var(--seat-faction, #8fb7ff) 16%, #ffffff);
+  color: var(--ink);
+}
+
+.tag--soft {
+  border-color: var(--line-strong);
+  background: #f7fafc;
+  color: var(--ink-soft);
+}
+
+.seat-chip {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 29px;
+  height: 29px;
+  border-radius: 10px;
+  border: 2px solid var(--ink);
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1;
+  box-shadow: 0 2px 0 rgba(31, 36, 48, 0.18);
+}
+
+.seat-chip--blue {
+  background: linear-gradient(160deg, #7cc4ff, #2f80ed);
+  color: #ffffff;
+}
+
+.seat-chip--yellow {
+  background: linear-gradient(160deg, #ffe47a, #f5a300);
+  color: var(--ink);
+}
+
+.role-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 7px;
+  border: 1.5px solid var(--ink);
+  background: var(--yellow-soft);
+  color: var(--ink);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.55;
+  white-space: nowrap;
+}
+
+.muted-line {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+
+/* 面向玩家的详细说明列表：棋子的走法、吃子、技能与限制逐条列出 */
+.detail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.detail-list li {
+  position: relative;
+  padding-left: 14px;
+  color: var(--ink-soft);
+  font-size: 11.8px;
+  line-height: 1.72;
+}
+
+.detail-list li::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 0.62em;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  border: 1px solid var(--ink);
+  background: var(--blue);
+}
+
+.detail-list li:nth-child(4n + 2)::before {
+  background: var(--yellow);
+}
+
+.detail-list li:nth-child(4n + 3)::before {
+  background: #ff8fa3;
+}
+
+.detail-list li:nth-child(4n + 4)::before {
+  background: #47c690;
+}
+
+.card-outline {
+  border: 2px solid var(--ink);
+  box-shadow: var(--shadow-card);
+}
+
+@keyframes fadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes popIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.82);
+  }
+  70% {
+    transform: scale(1.04);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
