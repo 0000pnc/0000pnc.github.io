@@ -8,12 +8,38 @@
 
 ## 立即游玩
 
-**推荐：直接双击打开项目根目录的 `index.html`。**
+**推荐：直接双击打开项目根目录的 `index.html`（游戏导航页），再点击「雾里棋」卡片进入 `fog/index.html`。**
 
-- 这是一个把 JS/CSS 全部内联后的自包含单文件，离线可用，不需要安装 Node.js 或启动服务器。
+- 根目录 `index.html` 是**独立的手写导航页**（后续可继续添加其他游戏入口），不会在构建时被覆盖；游戏本体位于 `fog/index.html`，对应 GitHub Pages 的 `/fog/` 路径。
+- `fog/index.html` 是把 JS/CSS 全部内联后的自包含单文件，离线可用，不需要安装 Node.js 或启动服务器；也可以直接双击 `fog/index.html` 进入游戏。
 - 默认 2 人局是 **玩家1（人类 · 弓箭） vs 玩家2（AI · 金刀）**，直接点「开始对局」即可与 AI 对战；每位玩家的控制方式（人类 / AI）都可以在设置页切换，AI 难度可选 **简单 / 普通 / 困难**（默认普通，对所有 AI 座位生效）。
 - 已通过 `file://` 方式在 Edge 中验证可正常游玩，包括完整死斗流程与 AI 自动选位/行动流程。
 - 刷新页面会重新开始对局（对局状态仅保存在当前页面内存中）。
+
+## 部署到 GitHub Pages
+
+站点根目录直接作为 GitHub Pages 发布目录：`/index.html` 是导航页，`/fog/index.html` 是雾里棋，其他游戏各自放到 `/游戏名/index.html` 并在导航页添加卡片即可。
+
+1. 在项目根目录初始化 Git 仓库并推送到 GitHub（如果仓库已存在可跳过前两步）：
+   ```bash
+   git init
+   git add .
+   git commit -m "deploy game site"
+   git branch -M main
+   git remote add origin https://github.com/<你的用户名>/<仓库名>.git
+   git push -u origin main
+   ```
+   仓库名可以是 `你的用户名.github.io`（个人主页站，访问 `https://你的用户名.github.io/`），也可以是任意项目仓库（访问 `https://你的用户名.github.io/仓库名/`）。
+2. 打开 GitHub 仓库页面：**Settings → Pages → Build and deployment**。
+   - **Source** 选择 `Deploy from a branch`。
+   - **Branch** 选择 `main`，目录选择 `/(root)`，点击 **Save**。
+3. 等待 1~3 分钟，访问 `https://你的用户名.github.io/`（或 `https://你的用户名.github.io/仓库名/`）：
+   - 首页显示导航页；
+   - 点击「雾里棋」卡片进入 `/fog/`（即 `fog/index.html`）；
+   - 也可直接访问 `.../fog/`。
+4. 以后添加其他游戏：新建 `游戏名/index.html`（例如 `snake/index.html`），在根目录 `index.html` 的 `.game-grid` 中复制一张 `<a class="game-card">` 卡片，把 `href` 改成 `./snake/index.html` 并修改标题、介绍和标签；提交并 push 后 GitHub Pages 会自动更新。
+5. 以后修改雾里棋源码：运行 `npm run build` 只会重新生成 `fog/index.html`，不会覆盖根目录导航页；再 `git add . && git commit -m "update" && git push` 即可。
+6. 项目已包含空的 `.nojekyll` 文件，告诉 GitHub Pages 不要用 Jekyll 处理这些纯静态文件；导航页与游戏全部使用相对路径（`./fog/index.html`），所以无论部署在根域名还是 `/仓库名/` 子路径下都能正常工作，无需修改链接。
 
 ### 开发与测试
 
@@ -24,7 +50,7 @@ npm install       # 安装依赖
 npm run dev       # 启动开发服务器：http://127.0.0.1:5173
 npm test          # 运行 Vitest 测试（20 个文件、347 个用例）
 npm run typecheck # TypeScript 严格类型检查（含 tests）
-npm run build     # 重新生成根目录的自包含单文件 index.html（无 dist/）
+npm run build     # 重新生成 fog/index.html 自包含单文件（根目录 index.html 导航页保持不变，无 dist/）
 ```
 
 ## 已实现范围
@@ -156,9 +182,11 @@ npm run build     # 重新生成根目录的自包含单文件 index.html（无 
 
 ```text
 rules-v1.0.md              规则与实现规格原文（含走 2 步公开出发位置的澄清）
-index.html                 可直接双击打开的自包含单文件（由 npm run build 生成，无需服务器）
+index.html                 手写的游戏导航页（GitHub Pages 首页；列出各游戏卡片，当前链接到 ./fog/index.html）
+fog/index.html             雾里棋自包含单文件（由 npm run build 生成，无需服务器；可直接双击或部署到 /fog/）
+.nojekyll                  GitHub Pages 标记文件，跳过 Jekyll 静态处理
 src/
-  index.html               页面源模板（Vite 开发服务器入口；构建时注入到根目录 index.html）
+  index.html               页面源模板（Vite 开发服务器入口；构建时注入到 fog/index.html）
   main.ts                  挂载
   style.css                全部界面样式（响应式 / 动画 / 深色主题）
   engine/
@@ -221,14 +249,14 @@ tests/
                            观察公开缩圈与无敌回合推导、AI 无敌识别/缩圈撤离/呐喊门槛、回合页与回放界面、规则文本
   tutorial.test.ts         v3.3：三模式新手教程课程覆盖（普通操作/全部技能/死亡结算/多人模式）、步骤与棋格合法性、
                            演示→亲手操作→完成全流程、错误点击提示、重做/目录/切换模式、完成页提示与主界面入口替换
-scripts/finalize-build.mjs 把单文件构建结果从临时目录移到根目录 index.html 并清理临时目录
+scripts/finalize-build.mjs 把单文件构建结果从临时目录移到 fog/index.html 并清理临时目录（不覆盖根目录导航页）
 vite.config.ts             开发/构建配置（Vite 根为 src，单文件内联，无 dist 输出）
 vitest.config.ts           测试配置（tests/**/*.test.ts）
 ```
 
 引擎与 UI 分离：`src/engine/**` 不依赖 DOM，可以直接在 Node/Vitest 中测试。领域/死斗子状态机实现于 `turnEngine.ts` 的死斗部分，没有单独创建 `duelEngine.ts` 文件。AI 决策模块 `src/ai/agent.ts` 只导入 `Observation` 的类型，不导入也不接触 `GameState`；`src/ai/observation.ts` 是 AI 与真实对局状态之间的唯一桥梁。
 
-构建产物只有一个自包含的根目录 `index.html`（JS/CSS 全部内联，页面源模板在 `src/index.html`，入口脚本为 `src/main.ts`）；构建时使用临时目录 `.build-output/`，完成后由 `scripts/finalize-build.mjs` 移动并清理，因此仓库中不需要也不保留 `dist/` 文件夹。
+站点根目录是手写导航页 `index.html`；游戏构建产物只有一个位于 `fog/index.html` 的自包含单文件（JS/CSS 全部内联，页面源模板在 `src/index.html`，入口脚本为 `src/main.ts`）；构建时使用临时目录 `.build-output/`，完成后由 `scripts/finalize-build.mjs` 移动并清理，因此仓库中不需要也不保留 `dist/` 文件夹。若直接用 Vite 开发服务器调试，可访问 `http://127.0.0.1:5173/` 预览游戏本体。
 
 ## 测试说明
 
